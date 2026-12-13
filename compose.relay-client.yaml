@@ -1,0 +1,28 @@
+services:
+  hub:
+    environment:
+      AGENTTETHER_MOBILE_WEB_URL: ${AGENTTETHER_MOBILE_WEB_URL:?Set the relay mobile Web origin}
+      AGENTTETHER_MOBILE_WEB_SOCKET: /run/agenttether-mobile/web.sock
+    volumes:
+      - mobile-web-socket:/run/agenttether-mobile
+
+  relay-client:
+    image: ghcr.io/fatedier/frpc:v0.72.0@sha256:c447f0c3572a02bd3da5677f249db3b62cb02d7367d1d5bb420678ce092d65c8
+    restart: unless-stopped
+    command: ["-c", "/etc/frp/frpc.toml"]
+    depends_on:
+      hub:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${AGENTTETHER_SETUP_DIR:?Set the deployment directory}/frpc.toml
+        target: /etc/frp/frpc.toml
+        read_only: true
+      - mobile-web-socket:/run/agenttether-mobile:ro
+    group_add:
+      - "65532"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  mobile-web-socket:

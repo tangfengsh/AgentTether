@@ -1,0 +1,29 @@
+{
+  "RT_GROUP_ICON": {
+    "AGENTTETHER": {
+      "0000": "icon.png"
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0409": {
+        "info": {
+          "0409": {
+            "CompanyName": "AgentTether",
+            "FileDescription": "AgentTether Desktop",
+            "ProductName": "AgentTether Desktop"
+          }
+        }
+      }
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "minimum-os": "win10",
+        "execution-level": "as invoker",
+        "dpi-awareness": "per monitor v2"
+      }
+    }
+  }
+}

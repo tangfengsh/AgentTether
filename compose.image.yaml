@@ -1,0 +1,4 @@
+services:
+  hub:
+    build: !reset null
+    image: ${AGENTTETHER_HUB_IMAGE:?Set the Hub image reference}

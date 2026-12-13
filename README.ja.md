@@ -1,0 +1,97 @@
+# AgentTether
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [MIT](LICENSE)
+
+AgentTether は、自分で運用する Hub と Windows・macOS 上の Worker を接続します。ブラウザーやスマートフォンからセッションを確認し、タスクを割り当て、承認に対応し、進捗をリアルタイムで追跡できます。タスクは対象のコンピューターで実行されます。Web、iOS、Android、HarmonyOS NEXT に対応しています。
+
+[クイックインストール](README.md#quick-start-from-source) · [更新方法](README.md#how-updates-work) · [構成別のインストールコマンド（英語）](README.md#install-the-hub-or-worker)
+
+## Windows デスクトップ版
+
+`AgentTether-Windows-Desktop.zip` を任意のフォルダーに展開します。Intel または AMD の x64 PC では `AgentTether.exe`、ARM64 PC では `AgentTether-arm64.exe` を開きます。実行ファイルと同じフォルダーの `hub-url.txt` に Hub の HTTPS アドレスを設定します。ログイン後、右上のスペース名から切り替えや管理ができます。更新時は既存の `hub-url.txt` を残してください。[ビルド方法（英語）](README.md#windows-desktop-console)
+
+## 接続方式を選ぶ
+
+| 方式 | 適した用途 | データの保存先 |
+| --- | --- | --- |
+| ローカルまたは LAN の Hub | 端末からプライベートネットワークで Hub に到達できる | その Hub |
+| Tailscale Serve | クライアントと Worker が同じ tailnet に参加している | 同じ Hub |
+| Tailscale Funnel | プライベートな Hub のスマートフォン用 Web 画面を公開する | 同じ Hub |
+| 公開 IP での HTTPS 直結 | 公開マシンを Hub として動かし、セッションを管理する | 公開マシン上の Hub |
+| 自前リレー | 公開マシンを経由してプライベートな Hub に接続する | プライベートな Hub |
+| 独自の HTTPS リバースプロキシ | TLS と WebSocket の転送を用意済み | プロキシの奥にある Hub |
+| 2 台の Hub による高可用性 | 一方の拠点停止後も、接続可能な Worker を利用する | 各 Hub の SQLite に同期済みの履歴を保存 |
+
+**高可用性**は障害時にも提供できる機能を示し、**クラスター**は連携するノードの構成を指します。1 台の Hub に複数の入口を用意すると、入口を冗長化できます。2 台の Hub による高可用性には、状態のレプリケーションと引き継ぎが必要です。公開マシンが Hub を実行する構成は**セルフホスト Hub**、別の Hub に通信を転送する構成は**自前リレー**です。
+
+## インストール方法とローカルポート
+
+汎用のセットアップ ZIP には Windows、Linux、macOS 用の[ネイティブ Hub](README.md#native-single-hub) が含まれます。`AGENTTETHER_LISTEN` でローカルの待受アドレスとポートを指定します。Windows のネイティブプライマリでは `-ProxyPort` がローカル HTTP、`-AdminPort` が管理画面のポートです。 [Docker のローカルポートとリバースプロキシの設定例](README.md#choose-local-service-ports)
+
+以下は Docker を使う場合の手順です。
+
+リポジトリのルートで実行します。Bash、OpenSSL、curl、Docker、Docker Compose v2.24.4 以降が必要です。Windows ホストでは Docker Desktop と WSL の連携を有効にし、WSL の Bash を使えます。専用の Compose プロジェクトが作成され、管理 URL、プライベート CA 証明書と管理者トークンファイルの場所が表示されます。
+
+### ローカルまたは LAN の Hub
+
+```sh
+./scripts/self-host.sh local
+```
+
+既定の管理 URL は `https://localhost:8443` です。自分の管理端末で出力された CA 証明書を信頼し、トークンファイルの値でログインします。**设备 → 添加电脑** から Worker をペアリングします。新規セットアップで LAN に公開する場合は、Hub ホストのプライベート IPv4 アドレスを指定します。
+
+```sh
+AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 ./scripts/self-host.sh local
+```
+
+ペアリングに使ったプライベート URL を維持してください。同じコマンドを再実行するとデータ、トークン、証明書が再利用されます。
+
+### 公開 IP での HTTPS 直結
+
+スマートフォン用ドメインを Hub ホストの公開 IP に向け、外部から TCP 80 と 443 が到達できるようにします。家庭用ルーターの NAT 配下ではポートを Hub ホストへ転送します。DNS のみを使うレコードなら直接接続できます。Caddy が公開証明書を取得、更新します。
+
+```sh
+./scripts/self-host.sh public phone.example.com
+```
+
+別のネットワーク上の Worker にも公開 HTTPS 接続を用意するには、同じ公開 IP を指す専用ドメインを追加します。
+
+```sh
+./scripts/self-host.sh public phone.example.com worker.example.com
+```
+
+プライベートな管理画面の **设置 → 连接手机 → 外网手机浏览器** で QR コードを発行します。Worker は招待でペアリングします。ブラウザー用、Worker 用、管理用の入口は個別に提供されます。DNS と公開証明書の準備後、外部ネットワークからスマートフォン用 URL を確認します。
+
+### 自前リレー
+
+`phone.example.com` を公開ゲートウェイの IP に向け、TCP 80 と 443 を公開した上で、ゲートウェイで実行します。
+
+```sh
+./scripts/self-host.sh relay phone.example.com
+```
+
+表示された `relay.invite` は認証トークンを含みます。安全な経路でプライベート側の Hub ホストへ転送して実行します。
+
+```sh
+./scripts/self-host.sh connect /path/to/relay.invite
+```
+
+プライベート側からリレーへ WSS 443 で発信し、スマートフォン用 Web とリアルタイム通信を転送します。管理と Worker の接続はプライベート Hub が提供します。既存環境には [リレー接続の手順](README.md#relay-phone-traffic-to-a-private-hub) に従い、同じ Compose プロジェクトとデータボリュームのまま接続を追加できます。
+
+## Tailscale と独自 HTTPS
+
+- **Serve**。[手動 Hub セットアップ](README.md#start-the-hub)で `AGENTTETHER_PUBLIC_URL` をノードの `https://<node>.<tailnet>.ts.net` に設定します。tailnet で HTTPS を有効にし、Hub ホストで `tailscale serve --bg http://127.0.0.1:8080` を実行します。[公式ドキュメント](https://tailscale.com/docs/features/tailscale-serve)
+- **Funnel**。[公開手順](README.md#publish-the-phone-browser-entrance-with-tailscale-funnel)に従ってノードを tailnet に登録し、専用の公開 `.ts.net` アドレスをスマートフォン用 Web ソケットに接続します。プライベート側でログイン QR コードを発行します。
+- **独自 HTTPS**。[手動 Hub セットアップ](README.md#start-the-hub)のループバック HTTP に対して、指定の HTTPS オリジンと WebSocket アップグレードを扱うプロキシを用意します。
+
+## スマートフォンと Worker
+
+- ブラウザーと HarmonyOS NEXT は公開モバイル Web を利用できます。iOS と Android のネイティブクライアントはプライベート Hub でペアリングします。[スマートフォン接続](README.md#open-the-control-console)
+- [Worker のペアリング](README.md#pair-and-authorize-a-computer)に従い、プロジェクトにアクセスできるユーザーで実行します。
+- Hub から[署名付きの Worker 更新](README.md#manage-signed-worker-updates)を配信できます。[英語の完全版](README.md)には、セッション、承認、通知、検証手順も記載しています。
+
+## 2 台の Hub による高可用性
+
+各 Hub は独自の SQLite データベースを持ち、セッション、添付ファイル、タスクと受領状況を同期します。新しい Hub に障害が起きた場合、既存の Hub が接続可能な Worker を引き継ぎます。
+
+登録済みの Worker は同期されます。新しい Worker の招待は、ペアリングする Hub で発行します。 [インストール手順](README.md#dual-hub-high-availability)

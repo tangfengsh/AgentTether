@@ -1,0 +1,29 @@
+services:
+  edge:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${AGENTTETHER_SETUP_DIR:?Set the deployment directory}/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+      - edge-data:/data
+      - edge-config:/config
+    security_opt:
+      - no-new-privileges:true
+
+  relay-server:
+    image: ghcr.io/fatedier/frps:v0.72.0@sha256:17abb20dd392557a44070d9726954630c0eb1f7a9bd6ead5ae9150d165179ea4
+    restart: unless-stopped
+    command: ["-c", "/etc/frp/frps.toml"]
+    volumes:
+      - type: bind
+        source: ${AGENTTETHER_SETUP_DIR:?Set the deployment directory}/frps.toml
+        target: /etc/frp/frps.toml
+        read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  edge-data:
+  edge-config:

@@ -1,0 +1,76 @@
+name: Build beta mobile clients
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Rolling beta build number
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: android
+          - os: macos-26
+            platform: ios
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      BUILD_INPUT: ${{ inputs.build }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Prepare Expo project
+        run: |
+          code=$BUILD_INPUT
+          [[ $code =~ ^[1-9][0-9]{0,8}$ ]]
+          export AGENTTETHER_MOBILE_BUILD=$code
+          echo "AGENTTETHER_MOBILE_BUILD=$code" >> "$GITHUB_ENV"
+          npm ci --no-audit --no-fund
+          npx --no-install expo prebuild --no-install --platform ${{ matrix.platform }}
+          mkdir -p out
+      - name: Build unsigned Android release
+        if: matrix.platform == 'android'
+        run: |
+          cd android
+          sed -i '/signingConfig signingConfigs.debug/d' app/build.gradle
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          ./gradlew --no-daemon --max-workers=2 -PreactNativeArchitectures=arm64-v8a :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "../out/AgentTether-Android-arm64-$AGENTTETHER_MOBILE_BUILD-unsigned.apk"
+      - name: Build unsigned iPhone release
+        if: matrix.platform == 'ios'
+        run: |
+          xcodebuild -version
+          (cd ios && pod install)
+          set -o pipefail
+          xcodebuild -workspace ios/AgentTether.xcworkspace -scheme AgentTether -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/appbuild" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
+            COMPILER_INDEX_STORE_ENABLE=NO build | tee "$RUNNER_TEMP/build.log" | tail -80
+          mkdir Payload
+          cp -R "$RUNNER_TEMP/appbuild/Build/Products/Release-iphoneos/AgentTether.app" Payload/
+          test -s Payload/AgentTether.app/main.jsbundle
+          test "$(plutil -extract CFBundleVersion raw Payload/AgentTether.app/Info.plist)" = "$AGENTTETHER_MOBILE_BUILD"
+          zip -qry "out/AgentTether-iPhone-$AGENTTETHER_MOBILE_BUILD-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mobile-${{ matrix.platform }}
+          path: frontend/out/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5

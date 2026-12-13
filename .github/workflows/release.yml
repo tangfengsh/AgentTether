@@ -1,0 +1,97 @@
+name: Release AgentTether
+
+on:
+  push:
+    tags: ["v*.*.*", "!v0.1.0-beta"]
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+      - name: Verify native Hub boot task, legacy upgrades and rollback
+        shell: powershell
+        run: ./scripts/tests/windows-primary-hub.ps1
+
+  release:
+    needs: windows-installer
+    runs-on: ubuntu-latest
+    env:
+      AGENTTETHER_WORKER_RELEASE_PUBLIC_KEY: ${{ vars.AGENTTETHER_WORKER_RELEASE_PUBLIC_KEY }}
+      AGENTTETHER_PRIMARY_RELEASE_PUBLIC_KEY: ${{ vars.AGENTTETHER_PRIMARY_RELEASE_PUBLIC_KEY }}
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Resolve release version and image name
+        id: release
+        shell: bash
+        run: |
+          if [[ ! $GITHUB_REF_NAME =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Use a release tag such as v0.3.40.' >&2
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Test Go packages
+        run: go test ./...
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Sign in to the GitHub Container Registry
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the Hub image
+        id: hub
+        uses: docker/build-push-action@ee4ca427a2f43b6a16632044ca514c076267da23 # v6.19.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.release.outputs.image }}:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+          build-args: |
+            AGENTTETHER_BUILD_VERSION=${{ steps.release.outputs.version }}
+            AGENTTETHER_WORKER_RELEASE_PUBLIC_KEY=${{ env.AGENTTETHER_WORKER_RELEASE_PUBLIC_KEY }}
+            AGENTTETHER_PRIMARY_RELEASE_PUBLIC_KEY=${{ env.AGENTTETHER_PRIMARY_RELEASE_PUBLIC_KEY }}
+
+      - name: Package the installer and native Workers
+        env:
+          AGENTTETHER_BUILD_VERSION: ${{ steps.release.outputs.version }}
+          HUB_IMAGE: ${{ steps.release.outputs.image }}@${{ steps.hub.outputs.digest }}
+        run: ./scripts/package-release.sh "$HUB_IMAGE"
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" dist/AgentTether-Setup.zip --verify-tag --generate-notes

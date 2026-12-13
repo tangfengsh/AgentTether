@@ -1,0 +1,37 @@
+services:
+  hub:
+    ports: !reset []
+    environment:
+      AGENTTETHER_MOBILE_WEB_URL: ${AGENTTETHER_MOBILE_WEB_URL:-}
+      AGENTTETHER_MOBILE_WEB_SOCKET: /run/agenttether-mobile/web.sock
+      AGENTTETHER_WORKER_TUNNEL_SOCKET: /run/agenttether-mobile/worker.sock
+      AGENTTETHER_WORKER_INVITE_CERT: /run/hub-trust/root.crt
+    volumes:
+      - mobile-web-socket:/run/agenttether-mobile
+      - type: bind
+        source: ${AGENTTETHER_SETUP_DIR:?Set the deployment directory}/trust
+        target: /run/hub-trust
+        read_only: true
+
+  edge:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${AGENTTETHER_SETUP_PRIVATE_IP:-127.0.0.1}:${AGENTTETHER_SETUP_ADMIN_PORT:-8443}:8443"
+    volumes:
+      - type: bind
+        source: ${AGENTTETHER_SETUP_DIR:?Set the deployment directory}/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+      - edge-data:/data
+      - edge-config:/config
+      - mobile-web-socket:/run/agenttether-mobile:ro
+    group_add:
+      - "65532"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  mobile-web-socket:
+  edge-data:
+  edge-config:

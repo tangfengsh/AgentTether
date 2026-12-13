@@ -1,0 +1,8 @@
+{
+  "name": "agenttether-harmony",
+  "version": "0.1.4",
+  "modelVersion": "5.0.0",
+  "description": "AgentTether HarmonyOS NEXT client",
+  "dependencies": {},
+  "devDependencies": {}
+}

@@ -1,0 +1,97 @@
+# AgentTether
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [MIT](LICENSE)
+
+AgentTether는 직접 운영하는 Hub와 Windows 및 macOS의 Worker를 연결합니다. 웹이나 휴대전화에서 세션을 열고, 작업을 보내고, 승인 요청을 처리하고, 실시간 진행 상황을 확인할 수 있습니다. 작업은 대상 컴퓨터에서 실행됩니다. 웹, iOS, Android, HarmonyOS NEXT를 지원합니다.
+
+[빠른 설치](README.md#quick-start-from-source) · [업데이트 방법](README.md#how-updates-work) · [배포 구성별 설치 명령어 (영어)](README.md#install-the-hub-or-worker)
+
+## Windows 데스크톱 버전
+
+`AgentTether-Windows-Desktop.zip`의 압축을 원하는 폴더에 풉니다. Intel 또는 AMD x64 PC에서는 `AgentTether.exe`, ARM64 PC에서는 `AgentTether-arm64.exe`를 실행합니다. 실행 파일 옆의 `hub-url.txt`에 Hub의 HTTPS 주소를 입력합니다. 로그인 후 오른쪽 위의 공간 이름에서 공간을 전환하거나 관리할 수 있습니다. 업데이트할 때는 기존 `hub-url.txt`를 유지하세요. [빌드 방법 (영어)](README.md#windows-desktop-console)
+
+## 연결 방식 선택
+
+| 방식 | 적합한 경우 | 데이터 저장 위치 |
+| --- | --- | --- |
+| 로컬 또는 LAN Hub | 기기에서 사설 네트워크로 Hub에 접근할 수 있음 | 해당 Hub |
+| Tailscale Serve | 클라이언트와 Worker가 같은 tailnet에 속함 | 기존 Hub |
+| Tailscale Funnel | 사설 Hub의 모바일 웹을 인터넷에 공개하고 싶음 | 기존 Hub |
+| 공인 IP로 HTTPS 직접 접속 | 공인 IP가 있는 컴퓨터에서 Hub를 직접 운영 | 공개 컴퓨터의 Hub |
+| 자체 호스팅 릴레이 | 공개 컴퓨터를 통해 기존 사설 Hub에 연결 | 사설 Hub |
+| 사용자 지정 HTTPS 리버스 프록시 | TLS 및 WebSocket 프록시를 이미 운영 중 | 프록시 뒤의 Hub |
+| 이중 Hub 고가용성 | 한 사이트에 장애가 나도 연결 가능한 Worker를 계속 사용 | 각 Hub의 SQLite에 동기화된 전체 기록 저장 |
+
+**고가용성**은 장애 상황에서 어떤 서비스를 유지할 수 있는지 설명합니다. **클러스터**는 함께 동작하는 여러 노드의 구성입니다. 한 Hub로 연결되는 여러 입구를 두면 접속 경로를 이중화할 수 있습니다. 두 Hub의 장애 조치에는 상태 복제와 인계가 필요합니다. 공개 컴퓨터에서 Hub를 실행하면 **자체 호스팅 Hub**, 다른 Hub로 연결을 전달하면 **자체 호스팅 릴레이**입니다.
+
+## 설치 방식과 로컬 포트
+
+일반 설치 ZIP에는 Windows, Linux, macOS용 [네이티브 Hub](README.md#native-single-hub)가 들어 있습니다. `AGENTTETHER_LISTEN`으로 로컬 수신 주소와 포트를 지정합니다. Windows 네이티브 주 Hub에서는 `-ProxyPort`로 로컬 HTTP 포트를, `-AdminPort`로 관리 포트를 지정합니다. [Docker 로컬 포트 및 리버스 프록시 설정 예시](README.md#choose-local-service-ports)
+
+아래는 Docker 설치 절차입니다.
+
+저장소 루트에서 실행합니다. Bash, OpenSSL, curl, Docker, Docker Compose v2.24.4 이상이 필요합니다. Windows 호스트에서는 Docker Desktop 연동을 켠 WSL의 Bash를 사용할 수 있습니다. 스크립트가 별도 Compose 프로젝트를 만들고 사설 관리 URL, CA 인증서, 관리자 토큰 파일 경로를 출력합니다.
+
+### 로컬 또는 LAN Hub
+
+```sh
+./scripts/self-host.sh local
+```
+
+기본 관리 URL은 `https://localhost:8443`입니다. 관리할 기기에서 생성된 CA 인증서를 신뢰하도록 설정한 뒤, 관리자 토큰 파일의 값으로 로그인합니다. **设备 → 添加电脑**에서 Worker를 페어링합니다. 새로 설치할 때 LAN에서 접속할 수 있게 하려면 Hub 호스트의 사설 IPv4 주소를 지정합니다.
+
+```sh
+AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 ./scripts/self-host.sh local
+```
+
+페어링할 때 사용한 사설 주소를 유지하세요. 같은 명령을 다시 실행하면 데이터, 토큰, 인증서를 재사용합니다.
+
+### 공인 IP로 HTTPS 직접 접속
+
+휴대전화용 도메인이 Hub 호스트의 공인 IP를 가리키도록 설정하고 외부의 TCP 80, 443 접속을 허용합니다. 공유기 NAT 뒤에 있다면 Hub 컴퓨터로 두 포트를 포워딩합니다. DNS 전용 레코드를 사용하면 휴대전화에서 직접 접속합니다. Caddy가 공개 인증서를 발급하고 갱신합니다.
+
+```sh
+./scripts/self-host.sh public phone.example.com
+```
+
+다른 네트워크의 Worker도 직접 접속해야 하면 같은 공인 IP를 가리키는 Worker 전용 도메인을 추가합니다.
+
+```sh
+./scripts/self-host.sh public phone.example.com worker.example.com
+```
+
+사설 관리 화면의 **设置 → 连接手机 → 外网手机浏览器**에서 QR 코드를 만든 뒤 휴대전화로 스캔합니다. Worker는 기기 초대로 페어링합니다. 모바일 웹, Worker, 사설 관리 인터페이스는 각각 전용 주소를 사용합니다. DNS와 인증서가 준비되면 외부 네트워크에서 모바일 URL을 확인하세요.
+
+### 자체 호스팅 릴레이
+
+`phone.example.com`을 공개 게이트웨이의 IP로 설정하고 TCP 80, 443을 열어 둡니다. 게이트웨이에서 실행합니다.
+
+```sh
+./scripts/self-host.sh relay phone.example.com
+```
+
+릴레이 토큰이 있는 `relay.invite` 파일을 사설 Hub로 비공개 전송한 뒤 그 컴퓨터에서 실행합니다.
+
+```sh
+./scripts/self-host.sh connect /path/to/relay.invite
+```
+
+사설 Hub의 커넥터가 WSS 443으로 공개 게이트웨이에 연결합니다. 게이트웨이는 모바일 웹과 실시간 연결을 전달합니다. 관리자와 Worker 인터페이스는 사설 Hub에서 제공됩니다. 기존 Hub는 원래 Compose 프로젝트와 데이터 볼륨을 유지하면서 [릴레이 연결 절차](README.md#relay-phone-traffic-to-a-private-hub)를 따르세요.
+
+## Tailscale 및 사용자 지정 HTTPS
+
+- **Serve**. [수동 Hub 설치](README.md#start-the-hub)에서 `AGENTTETHER_PUBLIC_URL`을 노드의 `https://<node>.<tailnet>.ts.net`으로 설정합니다. tailnet HTTPS를 활성화한 뒤 Hub 호스트에서 `tailscale serve --bg http://127.0.0.1:8080`을 실행합니다. [공식 문서](https://tailscale.com/docs/features/tailscale-serve)
+- **Funnel**. [공개 절차](README.md#publish-the-phone-browser-entrance-with-tailscale-funnel)에 따라 tailnet에 노드를 등록한 뒤 전용 `.ts.net` 주소를 모바일 Web 소켓에 연결합니다. 사설 관리 콘솔에서 QR 코드를 생성합니다.
+- **사용자 지정 HTTPS**. [수동 Hub 설치](README.md#start-the-hub)의 루프백 HTTP 서비스 앞에 HTTPS 프록시를 두고 WebSocket 업그레이드를 전달합니다.
+
+## 휴대전화와 Worker
+
+- 브라우저와 HarmonyOS NEXT에서는 공개 모바일 웹을 사용할 수 있습니다. iOS와 Android 네이티브 앱은 사설 Hub에서 페어링합니다. [휴대전화 연결](README.md#open-the-control-console)
+- [Worker 페어링 안내](README.md#pair-and-authorize-a-computer)에 따라 작업 디렉터리 권한이 있는 사용자 계정으로 설치하고 실행합니다.
+- Hub에서 [서명된 Worker 업데이트](README.md#manage-signed-worker-updates)를 배포할 수 있습니다. [영어 전체 문서](README.md)에는 세션, 승인, 알림 및 검증 절차가 있습니다.
+
+## 이중 Hub 고가용성
+
+각 Hub는 별도의 SQLite 데이터베이스를 사용하며 세션, 첨부 파일, 작업 및 수신 확인을 동기화합니다. 새 Hub가 오프라인이면 기존 Hub가 연결할 수 있는 Worker를 인계받습니다.
+
+기존 Worker 등록 정보는 동기화됩니다. 새 Worker는 페어링하려는 Hub에서 초대를 생성합니다. [설치 방법](README.md#dual-hub-high-availability)

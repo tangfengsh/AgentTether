@@ -1,0 +1,10 @@
+{
+  "name": "AgentTether",
+  "short_name": "AgentTether",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#f4f6f2",
+  "background_color": "#f4f6f2",
+  "icons": [{ "src": "/icon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any" }]
+}

@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "app_name", "value": "AgentTether" },
+    { "name": "microphone_reason", "value": "按住说话时在手机上将普通话转成文本" }
+  ]
+}

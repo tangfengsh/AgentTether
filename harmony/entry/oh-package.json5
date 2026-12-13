@@ -1,0 +1,6 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "Native container for the AgentTether Expo interface",
+  "dependencies": {}
+}

@@ -1,0 +1,9 @@
+services:
+  edge:
+    ports:
+      - "${AGENTTETHER_SETUP_PUBLIC_IP:-0.0.0.0}:${AGENTTETHER_SETUP_PUBLIC_HTTPS_PORT:-443}:443"
+    volumes:
+      - type: bind
+        source: ${AGENTTETHER_SETUP_DIR:?Set the deployment directory}/public-tls
+        target: /run/agenttether-public-tls
+        read_only: true

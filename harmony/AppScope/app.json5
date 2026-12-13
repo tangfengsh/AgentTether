@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.agenttether.harmony",
+    "vendor": "AgentTether",
+    "versionCode": 110,
+    "versionName": "0.1.9",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

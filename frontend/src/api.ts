@@ -1,0 +1,330 @@
+import type { PairLink } from "./links";
+import type { ReportTarget } from "./reportLinks";
+import { requestHTTPS } from "./transport";
+
+export type NativeClient = "ios" | "android";
+export type HubPair = { id: string; home: string; office: string; node: "home" | "office"; browserReady?: boolean };
+export type HubJoinStatus = { expiresAt?: number; lastSyncAt?: number; approved?: string;
+  pending: { id: string; code: string; name: string; identity: string; web: string; worker: string; lan: string }[] };
+export type PrimaryUpdateStatus = {
+  version: string; checkedAt: number; ready: boolean; canUpgrade: boolean;
+  release?: { version: string; sha256: string };
+  job?: {
+    state: "queued" | "installing" | "succeeded" | "failed" | "rolled_back" | "unavailable" | "expired";
+    release: { version: string };
+    progress?: { step: string; startedAt: number; failedStep?: string };
+  };
+};
+export type Connection = { origin: string; token?: string; hubPair?: HubPair; storageOrigin?: string };
+export type Provider = "web" | "expo" | "harmony";
+type DeviceVersions = {
+  hubVersion?: string;
+  latestWorkerVersion?: string;
+  windowsWorkerPackage?: boolean;
+  windowsWorkerVersion?: string;
+};
+export type Profile = DeviceVersions & {
+  client: "web" | "mobile-web" | NativeClient;
+  expiresAt: number;
+  pushProviders: Provider[];
+  webPushKey?: string;
+  mobileWebOrigin?: string;
+  lanPhoneOrigin?: string;
+  macWorkerVersions?: { arch: "amd64" | "arm64"; version: string }[];
+  replyScope?: string;
+  hubPair?: HubPair;
+  workflows?: boolean;
+  workflowAcceptance?: boolean;
+  linkedDispatches?: boolean;
+  managedFollowups?: boolean;
+  persistentLive?: boolean;
+};
+export type LoginSession = {
+  id: string; client: Profile["client"]; expiresAt: number; current?: boolean;
+  createdAt?: number; lastActiveAt?: number; label?: string; name?: string;
+  device?: {
+    browser?: string; browserVersion?: string; system?: string; systemVersion?: string;
+    type?: "phone" | "tablet" | "desktop"; family?: string; model?: string;
+  };
+};
+export type LoginManagementAccess = { token: string; expiresAt: number };
+export type Registration = { provider: Provider; address: string; key?: string; auth?: string };
+export type LinkCode = PairLink & { expiresAt: number };
+export type LinkTarget = "mobile-app" | "lan-web" | "mobile-web";
+export type ProjectFolderRoot = { id: string; name: string; location: string };
+export type Project = { id: string; name: string; observeOnly?: boolean; canCreateProjects?: boolean; canUseAsSource?: boolean; canBrowseFolders?: boolean; folderRoots?: ProjectFolderRoot[]; recent?: boolean; location?: string };
+export type ProjectSourceFolder = { projectId: string; path: string };
+export type ProjectCreation = {
+  id: string;
+  deviceId: string;
+  project: Project;
+  sourceProjectId?: string;
+  sourcePath?: string;
+  state: "pending" | "ready" | "failed" | "expired";
+  error?: string;
+  expiresAt: number;
+};
+export type Device = { id: string; spaceId?: string; name: string; platform: "windows" | "darwin"; online: boolean; standby?: boolean; peerOnline?: boolean; connection?: "direct" | "tunnel"; revoked: boolean; lastSeen?: number; workerVersion?: string; workerReleases?: { arch: "amd64" | "arm64"; version: string }[]; projects: Project[]; dispatchAgents?: Agent[]; workflowTasks?: boolean };
+export type Space = { id: string; name: string };
+export type SpaceList = { items: Space[]; selectedId: string; editable: boolean; currentDeleted?: boolean; notifications?: Record<string, "on" | "off"> };
+export type WorkerCode = { code: string; expiresAt: number; invite?: string; endpoints?: { lan?: string; tunnel?: string } };
+export type WorkerUpdateMode = "auto" | "manual";
+export type WorkerUpdateJob = { id: string; version: string; state: "queued" | "downloading" | "waiting" | "installing" | "succeeded" | "failed" | "rolled_back" | "canceled"; detail?: string };
+export type WorkerUpdateStatus = { capable: boolean; checkedAt?: number; availableVersion?: string; job?: WorkerUpdateJob };
+export type WorkerUpdates = { defaultMode: WorkerUpdateMode; configured: boolean; devices: Record<string, WorkerUpdateStatus> };
+export type Agent = string;
+export const allAgentSessionsID = "_agent_sessions";
+export const defaultWorkspaceID = "_default_workspace";
+const historyPageSize = 40;
+export type SessionDeletion = { id: string; state: "queued" | "sending" | "deleted" | "failed" | "unknown"; detail?: string };
+export type Session = { id: string; spaceId?: string; deviceId: string; projectId: string; source: "manual" | "managed" | "workflow"; workflowId?: string; originSessionId?: string; agent?: Agent; workspace?: string; reference: string; title?: string; preview?: string; status: string; updatedAt: number; online: boolean; canReply?: boolean; codexService?: "checking" | "desktop" | "worker" | "unavailable"; replyNeedsUpdate?: boolean; activeTurnId?: string; textReplyOnly?: boolean; canDelete?: boolean; deletion?: SessionDeletion };
+export type SessionProject = { key: string; deviceId: string; name: string; location?: string; count: number; updatedAt: number };
+export type SessionSubagent = { id: string; name?: string; preview?: string; status: string; updatedAt: number };
+export type HistoryFilter = { deviceId?: string; agent?: Agent; search?: string; project?: string; space?: string; source?: "conversation" | "managed" };
+export type Question = { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean };
+export type Approval = { sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; expiresAt: number; liveStatus?: boolean; decisionState?: string };
+export type Attachment = { id: string; name: string; mediaType: string; size: number };
+export type CodexModel = { id: string; name: string; images: boolean; reasoningEfforts?: string[]; defaultReasoningEffort?: string };
+export type ReplyStage = "queued" | "waiting_terminal" | "sending" | "received" | "accepted" | "completed" | "interrupted" | "failed" | "expired" | "unknown" | "cancelled";
+export type ReplyStatus = { id: string; state: ReplyStage; revision: number; detail?: string; canHandoff?: boolean; expiresAt: number; workerReceivedAt?: number; agentReceivedAt?: number; finishedAt?: number };
+export type TimelineEvent = { seq: number; kind: string; text?: string; tool?: string; toolTarget?: string; createdAt?: number; turnId?: string; approvalId?: string; questions?: Question[]; controlId?: string; replyState?: ReplyStage; success?: boolean; attachments?: Attachment[] };
+export type TimelineCursor = { createdAt: number; seq: number };
+export type TimelinePage = { events: TimelineEvent[]; before?: TimelineCursor; through: number; byTime?: boolean };
+export type SessionDiff = { base?: string; taskBase?: boolean; patch: string; untracked?: string[]; truncated?: boolean };
+export type SessionReport = { seq: number; createdAt: number; title?: string } & (ReportTarget | { file: Attachment });
+export type SessionReportPage = { items: SessionReport[]; nextBefore?: number };
+export type SessionDispatch = {
+  id: string; title?: string; device: string; agent: Agent; status: string; initiator: "agent" | "operator";
+  initiatorAgent: Agent; result?: string; pendingApproval?: boolean; createdAt: number;
+};
+export type Task = { id: string; deviceId: string; projectId: string; agent: Agent; prompt: string; status: string };
+export type WorkflowRole = "develop" | "review" | "regression";
+export type WorkflowBot = {
+  id: string; name: string; role: WorkflowRole; deviceId: string; agent: Agent; instructions?: string; model?: string; reasoningEffort?: string;
+};
+export type WorkflowLocation = { deviceId: string; projectId: string; repository?: string };
+export type WorkflowSelection = WorkflowLocation & { botId: string };
+export type WorkflowInput = { id: string; spaceId: string; prompt: string; module?: string; baseRef: string; steps: WorkflowSelection[] };
+export type WorkflowStep = {
+  role: WorkflowRole; taskId: string; sessionId: string; bot: string; agent: Agent; deviceId: string; device: string;
+  project: string; repository?: string; status: string; checkedCommit?: string; detail?: string; preview?: string; online: boolean;
+};
+export type WorkflowDecision = "accepted" | "changes_requested";
+export type WorkflowAcceptance = {
+  candidate: string; decision?: WorkflowDecision; note?: string; revisionId?: string; writable: boolean;
+};
+export type WorkflowAcceptanceItem = { id: string; title: string; candidate: string };
+export type WorkflowRun = {
+  peerSyncPending?: boolean;
+  id: string; sessionId: string; spaceId: string; status: string; prompt: string; module?: string;
+  baseRef: string; base?: string; candidate?: string; steps: WorkflowStep[];
+  revisionOf?: string; acceptance?: WorkflowAcceptance;
+};
+export type Control = { id: string } & (
+  { kind: "steer"; text: string } | { kind: "stop" } | { kind: "approve"; approvalId: string; decision: "accept" | "decline" } |
+  { kind: "answer"; approvalId: string; answers: string[] }
+);
+
+export class APIError extends Error {
+  constructor(readonly status: number, message: string, readonly mobileWeb = false) { super(message); }
+}
+
+export function apiFor(connection: Connection) {
+  async function responseFor(path: string, options: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(options.headers);
+    if (connection.token) headers.set("Authorization", `Bearer ${connection.token}`);
+    const response = await requestHTTPS(connection.origin + "/v1/app" + path, {
+      ...options,
+      headers,
+      credentials: connection.token ? "omit" : "same-origin",
+      redirect: "error",
+    });
+    if (!response.ok) {
+      let reason = `Hub 请求失败（${response.status}）`;
+      try {
+        const body = await response.json();
+        if (typeof body?.error === "string") reason = body.error;
+      } catch { /* The error may originate at the HTTPS ingress. */ }
+      throw new APIError(response.status, reason, response.headers.get("X-AgentTether-Mobile-Web") === "1");
+    }
+    return response;
+  }
+  async function request<T>(path: string, options?: RequestInit): Promise<T> {
+    const response = await responseFor(path, options);
+    if (response.status === 204) return undefined as T;
+    return response.json() as Promise<T>;
+  }
+  const post = <T>(path: string, body?: unknown, signal?: AbortSignal) => request<T>(path, {
+    method: "POST", signal, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+  });
+  const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`;
+  const spacePath = (id: string) => `/spaces/${encodeURIComponent(id)}`;
+  const querySpace = (id?: string) => id ? `?space=${encodeURIComponent(id)}` : "";
+  const change = (path: string, method: "PATCH" | "PUT", data: object) => request<void>(path, {
+    method, body: JSON.stringify(data), headers: { "Content-Type": "application/json" },
+  });
+  const attachmentPath = (id: string, file: string) => `${sessionPath(id)}/attachments/${encodeURIComponent(file)}`;
+  const localReportLink = (sessionId: string, target: ReportTarget, seq?: number) => {
+    const query = new URLSearchParams(
+      target.localFile !== undefined ? { localFile: target.localFile } :
+        target.artifact !== undefined ? { artifact: target.artifact } : { url: target.url },
+    );
+    if (seq !== undefined) query.set("seq", String(seq));
+    return `${connection.origin}/v1/app${sessionPath(sessionId)}/local-report?${query}`;
+  };
+  const managementHeaders = (access?: LoginManagementAccess) => access ? { "X-AgentTether-Login-Management": access.token } : undefined;
+  return {
+    origin: connection.origin,
+    storageOrigin: connection.storageOrigin ?? connection.origin,
+    me: (signal?: AbortSignal) => request<Profile>("/me", { signal }),
+    login: (credential: string) => post<Profile>("/login", { token: credential }),
+    pair: (code: string, client: "web" | NativeClient) => post<Profile & { token?: string }>("/pair", { code, client }),
+    logout: () => post<void>("/logout"),
+    browserHandoff: () => post<{ origin: string; code: string }>("/hub-pair/browser-link"),
+    desktopHandoff: () => post<{ origin: string; code: string }>("/hub-pair/desktop-link"),
+    acceptBrowserHandoff: (code: string) => post<void>("/hub-pair/browser", { code }),
+    hubJoinStatus: (signal?: AbortSignal) => request<HubJoinStatus>("/hub-pair/enrollment", { signal }),
+    changeHubJoin: (action: "open" | "close" | "approve", id?: string, code?: string) =>
+      post<HubJoinStatus>("/hub-pair/enrollment", { action, id, code }),
+    primaryUpdateStatus: (signal?: AbortSignal) => request<PrimaryUpdateStatus>("/hub-pair/primary-update", { signal }),
+    requestPrimaryUpdate: (sha256: string) => post<PrimaryUpdateStatus>("/hub-pair/primary-update", { sha256 }),
+    ownLoginSession: (signal?: AbortSignal) => request<LoginSession>("/login-session", { signal }),
+    nameLoginSession: (name: string) => post<void>("/login-session/name", { name }),
+    unlockLoginManagement: (credential: string) => post<LoginManagementAccess>("/login-management/unlock", { credential }),
+    changeAdminPassword: (current: string, password: string) => post<void>("/login-management/password", { current, password }),
+    loginSessions: (signal?: AbortSignal) => request<LoginSession[]>("/login-sessions", { signal }),
+    revokeLoginSession: (id: string, access?: LoginManagementAccess) =>
+      request<void>(`/login-sessions/${encodeURIComponent(id)}`, { method: "DELETE", headers: managementHeaders(access) }),
+    link: (target?: LinkTarget) => post<LinkCode>(target ? `/link-codes?target=${target}` : "/link-codes"),
+    desktopDecision: (sessionId: string, approval: string, decision: "accept" | "decline") =>
+      post<{ queued: boolean }>(`${sessionPath(sessionId)}/approvals/${encodeURIComponent(approval)}/decision`, { decision }),
+    workerCode: () => post<WorkerCode>("/worker-codes"),
+    workerUpdates: (signal?: AbortSignal) => request<WorkerUpdates>("/worker-updates", { signal }),
+    workerUpdatePolicy: (mode: WorkerUpdateMode) => post<void>("/worker-updates/policy", { mode }),
+    requestWorkerUpdate: (device: string, version: string) =>
+      post<WorkerUpdateJob>(`/devices/${encodeURIComponent(device)}/updates`, { version }),
+    ping: (signal?: AbortSignal) => request<{ status: "ok" }>("/ping", { signal, cache: "no-store" }),
+    liveTicket: (signal?: AbortSignal) => post<{ ticket: string }>("/live-ticket", undefined, signal),
+    spaces: (selected?: string, signal?: AbortSignal) => request<SpaceList>(`/spaces${querySpace(selected)}`, { signal }),
+    devices: (space?: string, signal?: AbortSignal) => request<Device[]>(`/devices${querySpace(space)}`, { signal }),
+    createSpace: (id: string, name: string, deviceIds: string[]) => post<Space>("/spaces", { id, name, deviceIds }),
+    renameSpace: (id: string, name: string) => change(spacePath(id), "PATCH", { name }),
+    deleteSpace: (id: string, target: string) => request<void>(`${spacePath(id)}?moveTo=${encodeURIComponent(target)}`, { method: "DELETE" }),
+    assignSpaceDevices: (id: string, deviceIds: string[]) => post<void>(`${spacePath(id)}/devices`, { deviceIds }),
+    saveSpaceView: (spaceId: string) => change("/space-view", "PUT", { spaceId }),
+    spaceNotifications: (space: string, mode: "on" | "off") => change(`${spacePath(space)}/notifications`, "PUT", { mode }),
+    deviceOverview: async (space?: string, signal?: AbortSignal) => {
+      const segment = querySpace(space);
+      const path = `/devices${segment ? `${segment}&view=overview` : "?view=overview"}`;
+      const snapshot = await request<Device[] | { devices: Device[]; versions: DeviceVersions }>(path, { signal });
+      return Array.isArray(snapshot) ? { devices: snapshot, versions: undefined } : snapshot;
+    },
+    approvals: (space?: string, signal?: AbortSignal) => request<Approval[]>(`/approvals${querySpace(space)}`, { signal }),
+    sessionAgents: (space?: string, signal?: AbortSignal) =>
+      request<Record<string, Agent[]>>(`/session-agents${querySpace(space)}`, { signal }),
+    sessionProjects: (deviceId?: string, signal?: AbortSignal, space?: string) => {
+      const query = new URLSearchParams({ excludeManaged: "1" });
+      if (deviceId) query.set("deviceId", deviceId);
+      if (space) query.set("space", space);
+      const params = query.toString();
+      return request<SessionProject[]>(`/session-projects${params ? `?${params}` : ""}`, { signal });
+    },
+    history: async (filter: HistoryFilter, before?: Session, signal?: AbortSignal, size = historyPageSize) => {
+      const query = new URLSearchParams({ limit: String(size + 1) });
+      if (filter.deviceId) query.set("deviceId", filter.deviceId);
+      if (filter.space) query.set("space", filter.space);
+      if (filter.agent) query.set("agent", filter.agent);
+      if (filter.search) query.set("q", filter.search);
+      if (filter.project) query.set("project", filter.project);
+      if (filter.source === "conversation") query.set("excludeManaged", "1");
+      if (filter.source === "managed") query.set("source", "managed");
+      if (before) query.set("before", `${before.updatedAt}.${before.id}`);
+      const page = await request<Session[]>(`/sessions?${query}`, { signal });
+      return { items: page.slice(0, size), more: page.length > size };
+    },
+    summary: (sessionId: string, signal?: AbortSignal) => request<Session>(sessionPath(sessionId), { signal }),
+    sessionDispatches: (id: string, signal: AbortSignal) => request<SessionDispatch[]>(`${sessionPath(id)}/dispatches`, { signal }),
+    subagents: (sessionId: string, signal: AbortSignal) => request<SessionSubagent[]>(`${sessionPath(sessionId)}/subagents`, { signal }),
+    timeline: (sessionId: string, before?: TimelineCursor, signal?: AbortSignal) =>
+      request<TimelinePage>(`${sessionPath(sessionId)}/timeline${before ? `?before=${before.createdAt}.${before.seq}` : ""}`, { signal }),
+    sessionDiff: (sessionId: string, signal: AbortSignal) => request<SessionDiff>(`${sessionPath(sessionId)}/diff`, { signal }),
+    sessionReports: (sessionId: string, signal: AbortSignal, before?: number) =>
+      request<SessionReportPage>(`${sessionPath(sessionId)}/reports${before ? `?before=${before}` : ""}`, { signal }),
+    localReportLink,
+    reportImageSource: (sessionId: string, target: ReportTarget, seq?: number) => ({
+      uri: localReportLink(sessionId, target, seq),
+      ...(connection.token ? { headers: { Authorization: `Bearer ${connection.token}` } } : {}),
+    }),
+    openLocalReport: (sessionId: string, target: ReportTarget, seq?: number, signal?: AbortSignal) =>
+      post<{ path: string }>(`${sessionPath(sessionId)}/local-report`, { url: target.url, artifact: target.artifact, localFile: target.localFile, seq }, signal),
+    reply: (sessionId: string, id: string, text: string, attachments: string[], model: string, reasoningEffort: string | undefined, steerOnly: boolean, expectedTurnId: string, signal?: AbortSignal) =>
+      post<ReplyStatus>(`${sessionPath(sessionId)}/replies`, { id, text, attachments, model, reasoningEffort: reasoningEffort || undefined, steerOnly, expectedTurnId, durable: true }, signal),
+    replyStatus: (sessionId: string, id: string, signal?: AbortSignal) =>
+      request<ReplyStatus>(`${sessionPath(sessionId)}/replies/${encodeURIComponent(id)}`, { signal }),
+    cancelReply: (sessionId: string, id: string) =>
+      request<ReplyStatus>(`${sessionPath(sessionId)}/replies/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    handoffReply: (sessionId: string, id: string) =>
+      post<ReplyStatus>(`${sessionPath(sessionId)}/replies/${encodeURIComponent(id)}/handoff`),
+    sessionAction: (sessionId: string, id: string, kind: "stop", turnId: string) =>
+      post<{ id: string; expiresAt: number }>(`${sessionPath(sessionId)}/actions`, { id, kind, turnId }),
+    deleteSession: (sessionId: string, id: string, updatedAt: number, signal?: AbortSignal) =>
+      post<SessionDeletion>(`${sessionPath(sessionId)}/deletion`, { id, updatedAt }, signal),
+    sessionDeletion: (sessionId: string, signal?: AbortSignal) =>
+      request<SessionDeletion>(`${sessionPath(sessionId)}/deletion`, { signal }),
+    models: (sessionId: string, signal?: AbortSignal) => request<CodexModel[]>(`${sessionPath(sessionId)}/models`, { signal }),
+    upload: (sessionId: string, name: string, body: BodyInit, signal?: AbortSignal) =>
+      request<Attachment>(`${sessionPath(sessionId)}/attachments?name=${encodeURIComponent(name)}`, {
+        method: "POST", body, signal, headers: { "Content-Type": "application/octet-stream" },
+      }),
+    attachmentSource: (sessionId: string, id: string, download = false) => ({
+      uri: `${connection.origin}/v1/app${attachmentPath(sessionId, id)}${download ? "?download=1" : ""}`,
+      ...(connection.token ? { headers: { Authorization: `Bearer ${connection.token}` } } : {}),
+    }),
+    attachmentBytes: async (sessionId: string, id: string) =>
+      (await responseFor(attachmentPath(sessionId, id))).arrayBuffer(),
+    projectFolders: (device: string, source: ProjectSourceFolder, after: string, signal: AbortSignal) => {
+      const query = new URLSearchParams({ source: source.projectId, path: source.path, after });
+      return request<{ folders: string[]; more?: boolean; selectionError?: string }>(`/devices/${encodeURIComponent(device)}/project-folders?${query}`, { signal });
+    },
+    createProject: (device: string, id: string, name: string, source?: ProjectSourceFolder) =>
+      post<ProjectCreation>(`/devices/${encodeURIComponent(device)}/projects`, { id, name, sourceProjectId: source?.projectId, sourcePath: source?.path || undefined }),
+    projectCreation: (device: string, id: string, signal: AbortSignal) =>
+      request<ProjectCreation>(`/devices/${encodeURIComponent(device)}/project-creations/${encodeURIComponent(id)}`, { signal }),
+    create: (task: Omit<Task, "status"> & { spaceId?: string; continueFrom?: string; originSessionId?: string }) => post<Task>("/tasks", task),
+    workflowBots: (space: string, signal?: AbortSignal) => request<WorkflowBot[]>(`/workflow-bots${querySpace(space)}`, { signal }),
+    saveWorkflowBot: (bot: WorkflowBot) => request<WorkflowBot>(`/workflow-bots/${encodeURIComponent(bot.id)}`, {
+      method: "PUT", body: JSON.stringify(bot), headers: { "Content-Type": "application/json" },
+    }),
+    removeWorkflowBot: (id: string) => request<void>(`/workflow-bots/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    workflowLocations: (space: string, source: WorkflowLocation, signal?: AbortSignal) => {
+      const query = new URLSearchParams({ space, deviceId: source.deviceId, projectId: source.projectId, repository: source.repository ?? "" });
+      return request<WorkflowLocation[]>(`/workflow-project-locations?${query}`, { signal });
+    },
+    createWorkflow: (input: WorkflowInput) => post<WorkflowRun>("/workflows", input),
+    workflow: (id: string, signal?: AbortSignal) => request<WorkflowRun>(`/workflows/${encodeURIComponent(id)}`, { signal }),
+    workflowAcceptances: (space?: string, signal?: AbortSignal) =>
+      request<WorkflowAcceptanceItem[]>(`/workflow-acceptances${querySpace(space)}`, { signal }),
+    decideWorkflowAcceptance: (id: string, candidate: string, decision: WorkflowDecision, note: string, signal?: AbortSignal) =>
+      post<WorkflowAcceptance>(`/workflows/${encodeURIComponent(id)}/acceptance`, { candidate, decision, note }, signal),
+    task: (id: string, signal?: AbortSignal) => request<Task>(`/tasks/${encodeURIComponent(id)}`, { signal }),
+    control: (id: string, data: Control) => post<{ id: string }>(`/tasks/${encodeURIComponent(id)}/controls`, data),
+    register: (data: Registration) => post<void>("/notifications", data),
+    removePush: (provider: Provider) => request<void>(`/notifications/${provider}`, { method: "DELETE" }),
+  };
+}
+
+export type API = ReturnType<typeof apiFor>;
+export type DeviceOverview = Awaited<ReturnType<API["deviceOverview"]>>;
+
+export function randomID(prefix: string): string {
+  // These are idempotency labels, not credentials.
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof APIError) return error.message;
+  if (error instanceof Error && /network request failed|failed to fetch|load failed/i.test(error.message)) {
+    return "无法连接 Hub，请检查 HTTPS 地址和网络连接";
+  }
+  return error instanceof Error ? error.message : "操作失败";
+}

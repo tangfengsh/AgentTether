@@ -1,0 +1,847 @@
+import { http } from '@kit.NetworkKit';
+import { bundleManager, common } from '@kit.AbilityKit';
+import { updateManager } from '@kit.AppGalleryKit';
+import { webview, WebNetErrorList } from '@kit.ArkWeb';
+import { preferences } from '@kit.ArkData';
+import { window } from '@kit.ArkUI';
+import { url, util } from '@kit.ArkTS';
+import { notificationManager } from '@kit.NotificationKit';
+import { pushService } from '@kit.PushKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { AppRelease, appUpdateRequest, parseAppRelease, UpdateChannel, updateChannel,
+  DEFAULT_GITHUB_REPOSITORY, githubRepository, latestGithubUpdate, GithubUpdate } from '../shared/AppUpdates';
+import { ShellPalette, shellAppearance, shellPalette, validAppearance } from '../shared/Appearance';
+import { Dictation, SpeechEvent } from '../shared/Dictation';
+import { hubOrigin, parsePair, trustedNavigation, PairLink } from '../shared/Routes';
+
+interface PushReply {
+  token?: string;
+  error?: string;
+}
+
+class HarmonyBridge {
+  private readonly enable: () => void;
+  private readonly dictation: Dictation;
+  private readonly update: (id: number, status: number, body: string) => void;
+  private readonly settings: () => void;
+  private readonly changeAppearance: (mode: string) => void;
+
+  constructor(enable: () => void, dictation: Dictation, update: (id: number, status: number, body: string) => void,
+    changeAppearance: (mode: string) => void, settings: () => void) {
+    this.settings = settings;
+    this.enable = enable;
+    this.dictation = dictation;
+    this.update = update;
+    this.changeAppearance = changeAppearance;
+  }
+
+  openAppSettings(): void { this.settings(); }
+
+  requestNotifications(): void {
+    this.enable();
+  }
+
+  startDictation(id: string): void { this.dictation.start(id); }
+  finishDictation(id: string): void { this.dictation.finish(id); }
+  cancelDictation(id: string): void { this.dictation.cancel(id); }
+  receiveAppUpdate(id: number, status: number, body: string): void { this.update(id, status, body); }
+  setAppearance(mode: string): void { this.changeAppearance(mode); }
+}
+
+@Entry
+@Component
+struct Index {
+  @State origin: string = '';
+  @State draft: string = '';
+  @State source: string = '';
+  @State error: string = '';
+  @State loading: boolean = false;
+  @State scanning: boolean = false;
+  @State showAppUpdates: boolean = false;
+  @State checkingAppUpdate: boolean = false;
+  @State openingInstaller: boolean = false;
+  @State updateStatus: string = '';
+  @State availableVersion: string = '';
+  @State @Watch('appearanceChanged') appearance: string = '';
+  @StorageProp('agenttetherSystemDark') @Watch('appearanceChanged') systemDark: boolean = false;
+  @StorageLink('agenttetherPushRoute') @Watch('receivedRoute') pendingRoute: string = '';
+  private loadTimeout?: number;
+  private attached: boolean = false;
+  private pageVisible: boolean = true;
+  private registering: boolean = false;
+  private controller: webview.WebviewController = new webview.WebviewController();
+  private speechScript: string = '';
+  private installedVersion: string = '';
+  private installedCode: number = 0;
+  private channel: UpdateChannel = UpdateChannel.Local;
+  @State repository: string = '';
+  @State repositoryDraft: string = '';
+  private githubUpdate?: GithubUpdate;
+  private githubRequest?: http.HttpRequest;
+  private galleryPrompt: string = '';
+  private appRelease?: AppRelease;
+  private updateSequence: number = 0;
+  private updateRequest: number = 0;
+  private updateCheckedAt: number = 0;
+  private updateTimeout?: number;
+  private nextCheck?: number;
+  private checkBackoff: number = 15000;
+  private promptedCode: number = 0;
+  private dictation: Dictation = new Dictation(() => this.context(),
+    () => this.pageVisible && this.trustedPage(),
+    (event: SpeechEvent) => this.sendToPage('agenttether-harmony-speech', JSON.stringify(event)),
+    () => this.getUIContext().getPromptAction().showToast({ message: '请在系统设置中允许 AgentTether 使用麦克风。' }));
+  private bridge: HarmonyBridge = new HarmonyBridge(() => { this.enableNotifications(); }, this.dictation,
+    (id: number, status: number, body: string) => {
+      if (this.channel === UpdateChannel.Internal && this.trustedPage()) this.receiveAppUpdate(id, status, body);
+    }, (mode: string) => { this.setAppearance(mode); }, () => {
+      if (this.pageVisible && this.trustedPage()) this.openAppSettings();
+    });
+  private store?: preferences.Preferences;
+
+  aboutToAppear(): void {
+    try {
+      const app = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+      this.installedVersion = app.versionName;
+      this.installedCode = app.versionCode;
+      this.channel = updateChannel(app.appInfo.debug, app.appInfo.appDistributionType);
+    } catch (_) {}
+    try {
+      const script = this.context().resourceManager.getRawFileContentSync('harmony-speech.js');
+      this.speechScript = util.TextDecoder.create('utf-8').decodeToString(script) + `(${this.dictation.supported});`;
+    } catch (_) {}
+    this.appearanceChanged();
+    if (this.channel === UpdateChannel.Local) {
+      this.repository = githubRepository(DEFAULT_GITHUB_REPOSITORY);
+      try {
+        this.store = preferences.getPreferencesSync(this.context(), { name: 'agenttether' });
+        const saved = this.store.getSync('githubRepository', this.repository);
+        if (typeof saved === 'string') this.repository = githubRepository(saved);
+      } catch (_) { /* Keep the build default if preferences are unavailable. */ }
+      this.repositoryDraft = this.repository;
+    }
+    this.restore();
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+    this.appearanceChanged();
+    this.checkAppUpdate(false);
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
+    this.cancelNextCheck();
+    this.stopAppUpdateCheck();
+    this.dictation.cancelActive();
+  }
+
+  onBackPress(): boolean {
+    if (this.showAppUpdates) {
+      this.showAppUpdates = false;
+      return true;
+    }
+    if (!this.source && this.origin) {
+      this.draft = this.origin;
+      this.navigate('/');
+      return true;
+    }
+    if (this.trustedPage()) {
+      try {
+        const current = url.URL.parseURL(this.controller.getUrl());
+        if (current.pathname !== '/' || current.searchParams.has('session')) {
+          this.dictation.cancelActive();
+          if (this.controller.accessBackward()) {
+            this.controller.backward();
+          } else {
+            this.navigate('/');
+          }
+        } else {
+          // Older Hubs and the reconnect screen may not have a settings entry.
+          this.openAppSettings();
+        }
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  aboutToDisappear(): void {
+    this.cancelNextCheck();
+    this.stopAppUpdateCheck();
+    this.stopLoading();
+    this.detachBridge();
+  }
+
+  private detachBridge(): void {
+    this.dictation.cancelActive();
+    if (!this.attached) {
+      return;
+    }
+    this.attached = false;
+    try { this.controller.deleteJavaScriptRegister('AgentTetherHarmony'); } catch (_) {}
+  }
+
+  private context(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  private palette(): ShellPalette {
+    return shellPalette(this.appearance, this.systemDark);
+  }
+
+  private setAppearance(mode: string): void {
+    if (!this.trustedPage() || !validAppearance(mode) || mode === this.appearance) return;
+    this.appearance = mode;
+    this.persistAppearance(mode);
+  }
+
+  private async persistAppearance(mode: string): Promise<void> {
+    try {
+      await this.store?.put('appearance', mode);
+      await this.store?.flush();
+    } catch (_) { /* This window keeps the chosen appearance. */ }
+  }
+
+  private appearanceChanged(): void {
+    this.sendToPage('agenttether-shell-appearance', shellAppearance(this.appearance, this.systemDark));
+    window.getLastWindow(this.context()).then((surface: window.Window) => {
+      const palette = this.palette();
+      surface.setWindowBackgroundColor(palette.background);
+      return surface.setWindowSystemBarProperties({
+        statusBarColor: palette.panel, statusBarContentColor: palette.foreground,
+        navigationBarColor: palette.background, navigationBarContentColor: palette.foreground
+      });
+    }).catch(() => {});
+  }
+
+  private openAppSettings(): void {
+    this.showAppUpdates = true;
+    this.checkAppUpdate(true);
+  }
+
+  private cancelNextCheck(): void {
+    if (this.nextCheck !== undefined) {
+      clearTimeout(this.nextCheck);
+      this.nextCheck = undefined;
+    }
+  }
+
+  private scheduleCheck(delay: number): void {
+    this.cancelNextCheck();
+    if (!this.pageVisible || (this.channel === UpdateChannel.Internal && !this.source)) return;
+    this.nextCheck = setTimeout(() => this.checkAppUpdate(false), delay);
+  }
+
+  private checkAppUpdate(manual: boolean): void {
+    if (this.channel === UpdateChannel.Local && !this.repository) {
+      this.updateStatus = '自行编译版可填写可信的公开 GitHub 仓库，保存后自动检查更新。';
+      return;
+    }
+    if (this.checkingAppUpdate || !this.pageVisible) return;
+    if (this.openingInstaller) {
+      this.scheduleCheck(600000);
+      return;
+    }
+    const interval = this.channel === UpdateChannel.Local ? 6 * 3600000 : 600000;
+    const remaining = this.updateCheckedAt + interval - Date.now();
+    if (!manual && remaining > 0 && remaining <= interval) {
+      this.scheduleCheck(remaining);
+      return;
+    }
+    if (this.channel === UpdateChannel.Internal && (this.loading || !this.trustedPage())) {
+      if (manual) this.updateStatus = '连接 Hub 后即可检查更新。';
+      return;
+    }
+    if (!this.installedCode) {
+      this.updateStatus = '无法读取当前 App 版本。';
+      return;
+    }
+    this.cancelNextCheck();
+    const id = ++this.updateSequence;
+    this.updateRequest = id;
+    this.checkingAppUpdate = true;
+    if (this.channel === UpdateChannel.Local) {
+      this.updateStatus = '正在检查 GitHub Releases…';
+      this.updateTimeout = setTimeout(() => this.githubFailed(id, 0), 15000);
+      this.checkGithub(id, manual, this.repository);
+      return;
+    }
+    if (this.channel === UpdateChannel.Gallery) {
+      this.updateStatus = '正在检查应用市场更新…';
+      this.updateTimeout = setTimeout(() => this.galleryFailed(id), 15000);
+      this.checkGallery(id, manual);
+      return;
+    }
+    this.updateStatus = '正在向 Hub 检查…';
+    this.updateTimeout = setTimeout(() => this.receiveAppUpdate(id, 0, ''), 10000);
+    try {
+      this.controller.runJavaScript(appUpdateRequest(id)).catch(() => this.receiveAppUpdate(id, 0, ''));
+    } catch (_) {
+      this.receiveAppUpdate(id, 0, '');
+    }
+  }
+
+  private saveRepository(): void {
+    const slug = githubRepository(this.repositoryDraft);
+    if (!slug && this.repositoryDraft.trim()) {
+      this.updateStatus = '请填写 GitHub 仓库名，格式为 owner/repo。';
+      return;
+    }
+    try {
+      if (!this.store) throw new Error('No preferences');
+      this.store.putSync('githubRepository', slug);
+      this.store.flush().catch(() => {
+        this.getUIContext().getPromptAction().showToast({ message: '更新来源仅在本次运行生效。' });
+      });
+    } catch (_) {
+      this.updateStatus = '无法保存更新来源，请重试。';
+      return;
+    }
+    this.cancelNextCheck();
+    this.stopAppUpdateCheck();
+    this.repository = slug;
+    this.repositoryDraft = slug;
+    this.githubUpdate = undefined;
+    this.availableVersion = '';
+    this.updateCheckedAt = 0;
+    this.promptedCode = 0;
+    this.checkAppUpdate(true);
+  }
+
+  private githubFailed(id: number, status: number): void {
+    if (id !== this.updateRequest) return;
+    this.stopAppUpdateCheck();
+    this.updateStatus = status === 404 ? '未找到公开仓库，请核对更新来源。' :
+      status === 403 || status === 429 ? 'GitHub 暂时限制访问，请稍后重试。' : '暂时无法读取 GitHub Releases，稍后将自动重试。';
+    this.scheduleCheck(30 * 60000);
+  }
+
+  private async checkGithub(id: number, manual: boolean, repository: string): Promise<void> {
+    try {
+      const request = http.createHttp();
+      this.githubRequest = request;
+      const response = await request.request(`https://api.github.com/repos/${repository}/releases?per_page=30`, {
+        method: http.RequestMethod.GET,
+        header: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'AgentTether-Harmony' },
+        expectDataType: http.HttpDataType.STRING, usingCache: false, maxLimit: 2097152,
+        connectTimeout: 6000, readTimeout: 10000
+      });
+      if (id !== this.updateRequest) return;
+      if (response.responseCode !== 200 || typeof response.result !== 'string') {
+        this.githubFailed(id, response.responseCode);
+        return;
+      }
+      const release = latestGithubUpdate(repository, response.result);
+      this.stopAppUpdateCheck();
+      this.updateCheckedAt = Date.now();
+      this.scheduleCheck(6 * 3600000);
+      this.githubUpdate = undefined;
+      this.availableVersion = '';
+      if (!release || release.versionCode <= this.installedCode) {
+        this.updateStatus = release ? 'GitHub 暂无更高版本。' : '最近 30 条发布中没有匹配的鸿蒙安装包。';
+        return;
+      }
+      this.githubUpdate = release;
+      this.availableVersion = release.versionName;
+      const label = release.beta ? '测试版' : '新版';
+      const notice = release.unsigned ? '此 HAP 未签名，需在电脑上签名后安装。' : '下载后需使用匹配的签名和设备安装。';
+      this.updateStatus = `发现鸿蒙${label} v${release.versionName}（构建 ${release.versionCode}）。${notice}`;
+      if (!manual && this.pageVisible && this.promptedCode !== release.versionCode) this.showAppUpdates = true;
+      this.promptedCode = release.versionCode;
+    } catch (_) {
+      this.githubFailed(id, 0);
+    }
+  }
+
+  private async downloadGithubUpdate(): Promise<void> {
+    const release = this.githubUpdate;
+    if (!release || this.openingInstaller || this.checkingAppUpdate || release.versionCode <= this.installedCode) return;
+    this.openingInstaller = true;
+    try {
+      await this.context().openLink(release.download);
+      if (this.githubUpdate === release) {
+        this.updateStatus = release.unsigned ? '已打开未签名 HAP 下载链接。请在电脑上完成签名后安装。' :
+          '已打开 GitHub 下载链接。调试包请用 DevEco Studio 或 hdc 安装。';
+      }
+    } catch (_) {
+      if (this.githubUpdate === release) this.updateStatus = '无法打开下载链接，请在浏览器中访问该仓库的 Releases 页面。';
+    } finally {
+      this.openingInstaller = false;
+    }
+  }
+
+  private galleryFailed(id: number): void {
+    if (this.updateRequest !== id) return;
+    this.stopAppUpdateCheck();
+    this.updateStatus = '暂时无法检查更新，请稍后重试或在华为应用市场查看。';
+    this.scheduleCheck(600000);
+  }
+
+  private async checkGallery(id: number, manual: boolean): Promise<void> {
+    try {
+      const result = await updateManager.checkAppUpdate(this.context());
+      if (this.updateRequest !== id) return;
+      this.stopAppUpdateCheck();
+      this.updateCheckedAt = Date.now();
+      this.scheduleCheck(600000);
+      if (result.updateAvailable !== updateManager.UpdateAvailableCode.LATER_VERSION_EXIST ||
+        (result.versionCode !== undefined && result.versionCode <= this.installedCode)) {
+        this.availableVersion = '';
+        this.updateStatus = '应用市场暂无可用更新。';
+        return;
+      }
+      this.availableVersion = result.versionName || '新版';
+      this.updateStatus = result.versionName ? `应用市场提供新版 v${result.versionName}。` : '应用市场有可用更新。';
+      const key = result.versionCode !== undefined ? String(result.versionCode) : this.availableVersion;
+      // A manual check already displays the version in the settings sheet.
+      if (this.galleryPrompt === key || !this.pageVisible) return;
+      this.galleryPrompt = key;
+      if (!manual && !this.showAppUpdates) await this.showGalleryUpdate();
+    } catch (_) {
+      this.galleryFailed(id);
+    }
+  }
+
+  private async showGalleryUpdate(): Promise<void> {
+    if (!this.pageVisible || this.openingInstaller) return;
+    this.openingInstaller = true;
+    try {
+      const result = await updateManager.showUpdateDialog(this.context());
+      if (result === updateManager.ShowUpdateResultCode.SHOW_DIALOG_SUCCESS) return;
+    } catch (_) {
+      // Both a rejected call and SHOW_DIALOG_FAILURE allow a later retry.
+    } finally {
+      this.openingInstaller = false;
+    }
+    this.updateStatus = '无法打开升级窗口，请在华为应用市场查看。';
+    this.galleryPrompt = '';
+  }
+
+  private stopAppUpdateCheck(): void {
+    this.checkingAppUpdate = false;
+    this.updateRequest = 0;
+    this.githubRequest?.destroy();
+    this.githubRequest = undefined;
+    if (this.updateTimeout !== undefined) {
+      clearTimeout(this.updateTimeout);
+      this.updateTimeout = undefined;
+    }
+  }
+
+  private receiveAppUpdate(id: number, status: number, body: string): void {
+    if (!id || id !== this.updateRequest) {
+      return;
+    }
+    this.stopAppUpdateCheck();
+    const release = status === 200 ? parseAppRelease(body) : null;
+    if (status === 204 || release) {
+      this.updateCheckedAt = Date.now();
+      this.checkBackoff = 15000;
+      this.scheduleCheck(600000);
+    } else {
+      this.updateCheckedAt = 0;
+      this.scheduleCheck(this.checkBackoff);
+      this.checkBackoff = Math.min(300000, this.checkBackoff * 2);
+    }
+    this.appRelease = undefined;
+    this.availableVersion = '';
+    if (status === 401) {
+      this.updateStatus = '登录 Hub 后即可检查更新。';
+    } else if (status === 404) {
+      this.updateStatus = '当前 Hub 没有提供更新接口，请检查 Hub 版本。';
+    } else if (status === 204) {
+      this.updateStatus = 'Hub 尚未发布鸿蒙 App 更新。';
+    } else if (status === 0) {
+      this.updateStatus = '连接 Hub 检查更新失败，请重试。';
+    } else {
+      if (!release) {
+        this.updateStatus = '无法读取 Hub 的 App 更新，请重试。';
+        return;
+      }
+      if (release.versionCode <= this.installedCode) {
+        this.updateStatus = '当前 App 已是最新版本。';
+        return;
+      }
+      this.appRelease = release;
+      this.availableVersion = release.versionName;
+      this.updateStatus = `Hub 提供新版 v${release.versionName}。点安装更新后，请在系统界面确认。`;
+      if (this.pageVisible && this.trustedPage() && this.promptedCode !== release.versionCode) {
+        this.promptedCode = release.versionCode;
+        this.showAppUpdates = true;
+      }
+    }
+  }
+
+  private async installAppUpdate(): Promise<void> {
+    if (this.channel === UpdateChannel.Local) {
+      await this.downloadGithubUpdate();
+      return;
+    }
+    if (this.channel === UpdateChannel.Gallery) {
+      await this.showGalleryUpdate();
+      return;
+    }
+    const release = this.appRelease;
+    if (this.openingInstaller || this.checkingAppUpdate || !release || !this.trustedPage()) {
+      return;
+    }
+    this.openingInstaller = true;
+    const origin = this.origin;
+    try {
+      const manifest = origin + release.manifest;
+      await this.context().openLink('store://enterprise/manifest?url=' + encodeURIComponent(manifest));
+      if (this.origin === origin) this.updateStatus = '已打开鸿蒙安装界面，请在系统界面确认。';
+    } catch (_) {
+      if (this.origin === origin) this.updateStatus = '无法打开鸿蒙安装界面。请确认此设备可安装 Hub 发布的签名包。';
+    } finally {
+      this.openingInstaller = false;
+    }
+  }
+
+  private async restore(): Promise<void> {
+    try {
+      if (!this.store) this.store = await preferences.getPreferences(this.context(), { name: 'agenttether' });
+      const appearance = await this.store.get('appearance', '');
+      if (typeof appearance === 'string' && validAppearance(appearance)) this.appearance = appearance;
+      const value = await this.store.get('origin', '');
+      if (typeof value === 'string') {
+        this.origin = hubOrigin(value);
+        this.draft = this.origin;
+        if (this.origin) {
+          this.navigate(this.pendingRoute || '/');
+        }
+      }
+    } catch (_) {
+      this.error = '无法读取已保存的 Hub 地址';
+    }
+  }
+
+  private receivedRoute(): void {
+    if (this.origin && this.pendingRoute) {
+      this.navigate(this.pendingRoute);
+    }
+  }
+
+  private stopLoading(): void {
+    this.loading = false;
+    if (this.loadTimeout !== undefined) {
+      clearTimeout(this.loadTimeout);
+      this.loadTimeout = undefined;
+    }
+  }
+
+  private startLoading(): void {
+    this.stopLoading();
+    this.error = '';
+    this.loading = true;
+    this.loadTimeout = setTimeout(() => {
+      this.failLoading('Hub 加载超时。请检查网络，或切换到手机可以访问的 HTTPS 地址。');
+    }, 15000);
+  }
+
+  private failLoading(message: string): void {
+    this.stopLoading();
+    this.error = message;
+  }
+
+  private reportNetworkError(code: number): void {
+    if (code === WebNetErrorList.ERR_ABORTED || this.error) {
+      return;
+    }
+    if (code === WebNetErrorList.ERR_NAME_NOT_RESOLVED) {
+      this.failLoading('手机无法解析 Hub 地址。请切换到可访问的 HTTPS 地址，或扫描外网手机登录二维码。');
+      return;
+    }
+    this.failLoading(`无法连接 Hub（网络错误 ${code}）。请检查网络或切换 Hub。`);
+  }
+
+  private navigate(path: string): void {
+    const target = this.origin + path;
+    if (!trustedNavigation(target, this.origin)) {
+      return;
+    }
+    if (!this.attached) {
+      this.startLoading();
+    }
+    this.source = target;
+    if (this.attached) {
+      try { this.controller.loadUrl(target); } catch (_) { this.failLoading('无法打开 Hub。'); }
+    }
+    if (this.pendingRoute === path) {
+      this.pendingRoute = '';
+    }
+  }
+
+  private retryHub(): void {
+    this.startLoading();
+    try { this.controller.loadUrl(this.source); } catch (_) { this.failLoading('无法打开 Hub。'); }
+  }
+
+  private async connect(origin: string, code: string = ''): Promise<void> {
+    try {
+      if (!this.store) {
+        if (!this.store) this.store = await preferences.getPreferences(this.context(), { name: 'agenttether' });
+      }
+      await this.store.put('origin', origin);
+      await this.store.flush();
+      this.origin = origin;
+      this.draft = origin;
+      this.error = '';
+      this.navigate(code ? '/#pair=' + encodeURIComponent(code) : this.pendingRoute || '/');
+    } catch (_) {
+      this.error = '无法保存 Hub 地址';
+    }
+  }
+
+  private openAddress(): void {
+    const origin = hubOrigin(this.draft);
+    if (!origin) {
+      this.error = '请输入不含路径和凭据的 HTTPS 地址';
+      return;
+    }
+    this.connect(origin);
+  }
+
+  private async scan(): Promise<void> {
+    if (this.scanning) {
+      return;
+    }
+    this.scanning = true;
+    this.error = '';
+    try {
+      const result = await scanBarcode.startScanForResult(this.context(), {
+        scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: false, enableAlbum: false
+      });
+      const link = parsePair(result.originalValue);
+      if (!link) {
+        this.error = '请扫描 AgentTether 登录二维码';
+        return;
+      }
+      this.confirmLink(link);
+    } catch (_) {
+      this.error = '扫码已取消或相机不可用';
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  private confirmLink(link: PairLink): void {
+    AlertDialog.show({
+      title: '确认连接 Hub',
+      message: link.origin,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '继续', action: () => { this.connect(link.origin, link.code); } }
+    });
+  }
+
+  private showPushReply(reply: PushReply): void {
+    this.sendToPage('agenttether-harmony-push', JSON.stringify(reply));
+  }
+
+  private trustedPage(): boolean {
+    try { return this.attached && trustedNavigation(this.controller.getUrl(), this.origin); } catch (_) { return false; }
+  }
+
+  private bridgePermission(): string {
+    const hub = url.URL.parseURL(this.origin);
+    const host = JSON.stringify(hub.hostname);
+    // ArkWeb sees an omitted HTTPS port as empty. Explicit Hub ports still require an exact match.
+    const port = JSON.stringify(hub.port);
+    return `{"javascriptProxyPermission":{"urlPermissionList":[{"scheme":"https","host":${host},"port":${port},"path":""}]}}`;
+  }
+
+  private sendToPage(name: string, detail: string): void {
+    if (!this.trustedPage()) {
+      return;
+    }
+    try {
+      this.controller.runJavaScript(
+        'window.dispatchEvent(new CustomEvent(' + JSON.stringify(name) + ',{detail:' + detail + '}))'
+      ).catch(() => {});
+    } catch (_) {}
+  }
+
+  private async enableNotifications(): Promise<void> {
+    if (this.registering || !this.trustedPage()) {
+      return;
+    }
+    const expectedOrigin = this.origin;
+    this.registering = true;
+    try {
+      if (!(await notificationManager.isNotificationEnabled())) {
+        await notificationManager.requestEnableNotification(this.context());
+      }
+      const token = await pushService.getToken();
+      if (this.origin === expectedOrigin) {
+        this.showPushReply({ token });
+      }
+    } catch (_) {
+      if (this.origin === expectedOrigin) {
+        this.showPushReply({ error: '鸿蒙通知授权或 Push Kit 登记失败' });
+      }
+    } finally {
+      this.registering = false;
+    }
+  }
+
+  private editHub(): void {
+    this.stopLoading();
+    this.detachBridge();
+    this.showAppUpdates = false;
+    if (this.channel === UpdateChannel.Internal) {
+      this.cancelNextCheck();
+      this.stopAppUpdateCheck();
+      this.updateCheckedAt = 0;
+      this.promptedCode = 0;
+      this.checkBackoff = 15000;
+      this.appRelease = undefined;
+      this.availableVersion = '';
+      this.updateStatus = '';
+    }
+    this.source = '';
+    this.error = '';
+    this.controller = new webview.WebviewController();
+  }
+
+  @Builder
+  appUpdatePanel() {
+    Column({ space: 14 }) {
+      Row() {
+        Text('应用设置').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground).layoutWeight(1)
+        Button('关闭', { type: ButtonType.Normal }).height(44).borderRadius(9)
+          .backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
+          .onClick(() => { this.showAppUpdates = false; })
+      }.width('100%')
+      Row() {
+        Text('当前安装版本').fontSize(14).fontColor(this.palette().muted).layoutWeight(1)
+        Text(this.installedVersion ? `v${this.installedVersion} · #${this.installedCode}` : '未知')
+          .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
+      }.width('100%')
+      Column({ space: 4 }) {
+        Text('更新来源').fontSize(12).fontColor(this.palette().muted)
+        Text(this.channel === UpdateChannel.Gallery ? '华为应用市场' :
+          this.channel === UpdateChannel.Internal ? this.origin : (this.repository ? 'GitHub · ' + this.repository : '未配置 GitHub')).fontSize(14).fontColor(this.palette().foreground).maxLines(2)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      if (this.channel === UpdateChannel.Local) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.repositoryDraft, placeholder: 'owner/repo' }).layoutWeight(1).height(44)
+            .maxLength(170).fontColor(this.palette().foreground).backgroundColor(this.palette().raised)
+            .onChange((value: string) => { this.repositoryDraft = value; })
+          Button(this.repositoryDraft.trim() ? '保存并检查' : '停用', { type: ButtonType.Normal })
+            .height(44).borderRadius(9).backgroundColor(this.palette().selected).fontColor(this.palette().accent)
+            .enabled(this.repositoryDraft !== this.repository && !this.openingInstaller)
+            .onClick(() => this.saveRepository())
+        }.width('100%')
+      }
+      Text(this.updateStatus || '正在检查更新…')
+        .fontSize(14).fontColor(this.palette().foreground).width('100%').padding(12)
+        .borderRadius(10).backgroundColor(this.palette().selected)
+      if (this.channel !== UpdateChannel.Local || this.repository) {
+        Row({ space: 10 }) {
+          Button(this.checkingAppUpdate ? '检查中…' : '检查更新', { type: ButtonType.Normal })
+            .height(44).borderRadius(10).layoutWeight(1)
+            .backgroundColor(this.availableVersion ? this.palette().selected : this.palette().accent)
+            .fontColor(this.availableVersion ? this.palette().accent : this.palette().accentInk)
+            .enabled(!this.checkingAppUpdate && !this.openingInstaller)
+            .onClick(() => this.checkAppUpdate(true))
+          if (this.availableVersion) {
+            Button(this.channel === UpdateChannel.Gallery ? '去应用市场更新' :
+              this.channel === UpdateChannel.Local ? '下载 HAP' : '安装更新', { type: ButtonType.Normal }).height(44).borderRadius(10).layoutWeight(1)
+              .backgroundColor(this.palette().accent).fontColor(this.palette().accentInk)
+              .enabled(!this.checkingAppUpdate && !this.openingInstaller)
+              .onClick(() => { this.installAppUpdate(); })
+          }
+        }.width('100%')
+      }
+      if (this.source) {
+        Button('切换 Hub', { type: ButtonType.Normal }).width('100%').height(44).borderRadius(10)
+          .fontColor(this.palette().foreground).backgroundColor(this.palette().raised)
+          .onClick(() => this.editHub())
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 20, right: 20, top: 8, bottom: 24 })
+  }
+
+  build() {
+    Column() {
+      if (this.source) {
+        if (this.loading) {
+          Text('正在连接 Hub…').fontColor(this.palette().foreground).padding({ left: 12, right: 12, bottom: 6 })
+        }
+        if (this.error) {
+          Column({ space: 8 }) {
+            Text(this.error).fontColor(this.palette().danger)
+            Row({ space: 10 }) {
+              Button('重试').backgroundColor(this.palette().accent).fontColor(this.palette().accentInk).onClick(() => this.retryHub())
+              Button('切换 Hub').backgroundColor(this.palette().raised).fontColor(this.palette().foreground).onClick(() => this.editHub())
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 8 })
+        }
+        Web({ src: this.source, controller: this.controller })
+          .backgroundColor(this.palette().background)
+          .darkMode(WebDarkMode.Auto)
+          .forceDarkAccess(false)
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .fileAccess(false)
+          .mixedMode(MixedMode.None)
+          .multiWindowAccess(false)
+          .javaScriptProxy({ object: this.bridge, name: 'AgentTetherHarmony',
+            methodList: ['requestNotifications', 'startDictation', 'finishDictation', 'cancelDictation', 'receiveAppUpdate', 'setAppearance', 'openAppSettings'],
+            controller: this.controller, permission: this.bridgePermission() })
+          .javaScriptOnDocumentStart([{ script: 'window.AgentTetherShellAppearance = ' +
+            shellAppearance(this.appearance, this.systemDark) + ';\n' + this.speechScript, scriptRules: [this.origin] }])
+          .onControllerAttached(() => { this.attached = true; })
+          .onLoadIntercept((event) => !event || !trustedNavigation(event.data.getRequestUrl(), this.origin))
+          .onPageBegin((event) => {
+            if (trustedNavigation(event.url, this.origin)) {
+              this.dictation.cancelActive();
+              if (this.channel === UpdateChannel.Internal) this.stopAppUpdateCheck();
+              this.startLoading();
+            }
+          })
+          .onPageEnd((event) => {
+            if (trustedNavigation(event.url, this.origin)) {
+              this.stopLoading();
+              this.appearanceChanged();
+              if (this.channel === UpdateChannel.Internal) this.checkAppUpdate(false);
+            }
+          })
+          .onErrorReceive((event) => {
+            if (event.request.isMainFrame() && trustedNavigation(event.request.getRequestUrl(), this.origin)) {
+              this.reportNetworkError(event.error.getErrorCode());
+            }
+          })
+          .onHttpErrorReceive((event) => {
+            if (event.request.isMainFrame() && trustedNavigation(event.request.getRequestUrl(), this.origin)) {
+              this.failLoading(`Hub 返回 HTTP ${event.response.getResponseCode()}。`);
+            }
+          })
+          .onSslErrorEventReceive((event) => {
+            event.handler.handleCancel();
+            this.failLoading('Hub 的 HTTPS 证书未通过验证。请切换到手机信任的 HTTPS 地址。');
+          })
+          .layoutWeight(1)
+          .width('100%')
+      } else {
+        Column({ space: 14 }) {
+          Text('AgentTether').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
+          if (this.installedVersion) Text(`App v${this.installedVersion}`).fontSize(13).fontColor(this.palette().muted)
+          Text('连接自托管 Hub').fontColor(this.palette().muted)
+          TextInput({ text: this.draft, placeholder: 'https://你的-hub' })
+            .type(InputType.Normal).backgroundColor(this.palette().panel).fontColor(this.palette().foreground)
+            .placeholderColor(this.palette().muted).onChange((value: string) => { this.draft = value; })
+          Button('打开 Hub').backgroundColor(this.palette().accent).fontColor(this.palette().accentInk).onClick(() => this.openAddress())
+          Button('扫码登录').backgroundColor(this.palette().raised).fontColor(this.palette().foreground).enabled(!this.scanning).onClick(() => { this.scan(); })
+          Button('应用设置').backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
+            .onClick(() => this.openAppSettings())
+          if (this.error) {
+            Text(this.error).fontColor(this.palette().danger)
+          }
+        }.padding(20).width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+      }
+    }.width('100%').height('100%').backgroundColor(this.palette().background)
+      .bindSheet($$this.showAppUpdates, this.appUpdatePanel(), {
+        height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false, backgroundColor: this.palette().panel
+      })
+  }
+}

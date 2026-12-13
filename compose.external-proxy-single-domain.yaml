@@ -1,0 +1,7 @@
+services:
+  hub:
+    environment:
+      AGENTTETHER_WORKER_TUNNEL_LISTEN: ""
+    ports: !override
+      - "${AGENTTETHER_SETUP_PRIVATE_IP:-127.0.0.1}:${AGENTTETHER_SETUP_ADMIN_PORT:-18443}:18443"
+      - "127.0.0.1:${AGENTTETHER_SETUP_PROXY_PORT:-18081}:18081"

@@ -1,0 +1,130 @@
+package hub
+
+import (
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (s *Server) ServeWeb(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	files := os.DirFS(dir)
+	info, err := fs.Stat(files, "index.html")
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("web index must be a regular file")
+	}
+	server := http.FileServerFS(files)
+	s.assets = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Accept-CH", browserDeviceHints)
+			server.ServeHTTP(w, r)
+			return
+		}
+		if !fs.ValidPath(name) {
+			http.NotFound(w, r)
+			return
+		}
+		for _, part := range strings.Split(name, "/") {
+			if strings.HasPrefix(part, ".") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		info, err := fs.Stat(files, name)
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(name, "_expo/static/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if filename, ok := strings.CutPrefix(name, "desktop-releases/"); ok {
+			digest, suffix, _ := strings.Cut(filename, ".")
+			hash, err := hex.DecodeString(digest)
+			signedBinary := err == nil && len(hash) == 32 && (suffix == "bin" || suffix == "bin.gz")
+			repairTool := filename == "AgentTether-Upgrade.exe"
+			if signedBinary || repairTool || filename == "AgentTether-Upgrade.exe.gz" {
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
+				if suffix == "bin" || repairTool {
+					w.Header().Add("Vary", "Accept-Encoding")
+					if r.Header.Get("Range") == "" && acceptsDesktopGzip(r) && serveCompressedDesktop(w, r, files, name) {
+						return
+					}
+				}
+			}
+		}
+		server.ServeHTTP(w, r)
+	})
+	return nil
+}
+
+func acceptsDesktopGzip(r *http.Request) bool {
+	for _, coding := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		encoding, parameters, _ := strings.Cut(coding, ";")
+		if !strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+			continue
+		}
+		quality, hasQuality := strings.CutPrefix(strings.TrimSpace(parameters), "q=")
+		if !hasQuality {
+			return true
+		}
+		value, err := strconv.ParseFloat(strings.TrimSpace(quality), 64)
+		return err == nil && value > 0 && value <= 1
+	}
+	return false
+}
+
+func serveCompressedDesktop(w http.ResponseWriter, r *http.Request, files fs.FS, name string) bool {
+	file, err := files.Open(name + ".gz")
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	reader, seekable := file.(io.ReadSeeker)
+	if err != nil || !info.Mode().IsRegular() || !seekable {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Encoding", "gzip")
+	http.ServeContent(w, r, path.Base(name), info.ModTime(), reader)
+	return true
+}
+
+func securityHeaders(origin string, next http.Handler, peers ...string) http.HandlerFunc {
+	connect := "'self' " + strings.Replace(origin, "https:", "wss:", 1)
+	for _, peer := range peers {
+		if peer != "" {
+			connect += " " + peer
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
+		// React Native Web injects styles at runtime. The application has no inline scripts.
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src "+connect+"; img-src 'self' data:; font-src 'self' data:; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	}
+}
