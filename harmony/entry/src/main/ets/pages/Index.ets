@@ -12,7 +12,7 @@ import { AppRelease, appUpdateRequest, parseAppRelease, UpdateChannel, updateCha
   DEFAULT_GITHUB_REPOSITORY, githubRepository, latestGithubUpdate, GithubUpdate } from '../shared/AppUpdates';
 import { ShellPalette, shellAppearance, shellPalette, validAppearance } from '../shared/Appearance';
 import { Dictation, SpeechEvent } from '../shared/Dictation';
-import { hubOrigin, parsePair, trustedNavigation, PairLink } from '../shared/Routes';
+import { hubOrigin, parsePair, parsePairedHubSwitch, trustedNavigation, PairLink } from '../shared/Routes';
 
 interface PushReply {
   token?: string;
@@ -25,17 +25,21 @@ class HarmonyBridge {
   private readonly update: (id: number, status: number, body: string) => void;
   private readonly settings: () => void;
   private readonly changeAppearance: (mode: string) => void;
+  private readonly switchHub: (target: string, pairID: string) => Promise<boolean>;
 
   constructor(enable: () => void, dictation: Dictation, update: (id: number, status: number, body: string) => void,
-    changeAppearance: (mode: string) => void, settings: () => void) {
+    changeAppearance: (mode: string) => void, settings: () => void,
+    switchHub: (target: string, pairID: string) => Promise<boolean>) {
     this.settings = settings;
     this.enable = enable;
     this.dictation = dictation;
     this.update = update;
     this.changeAppearance = changeAppearance;
+    this.switchHub = switchHub;
   }
 
   openAppSettings(): void { this.settings(); }
+  switchPairedHub(target: string, pairID: string): Promise<boolean> { return this.switchHub(target, pairID); }
 
   requestNotifications(): void {
     this.enable();
@@ -69,6 +73,7 @@ struct Index {
   private attached: boolean = false;
   private pageVisible: boolean = true;
   private registering: boolean = false;
+  private switchingHub: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
   private speechScript: string = '';
   private installedVersion: string = '';
@@ -96,7 +101,7 @@ struct Index {
       if (this.channel === UpdateChannel.Internal && this.trustedPage()) this.receiveAppUpdate(id, status, body);
     }, (mode: string) => { this.setAppearance(mode); }, () => {
       if (this.pageVisible && this.trustedPage()) this.openAppSettings();
-    });
+    }, (target: string, pairID: string) => this.switchPairedHub(target, pairID));
   private store?: preferences.Preferences;
 
   aboutToAppear(): void {
@@ -579,17 +584,50 @@ struct Index {
 
   private async connect(origin: string, code: string = ''): Promise<void> {
     try {
-      if (!this.store) {
-        if (!this.store) this.store = await preferences.getPreferences(this.context(), { name: 'agenttether' });
-      }
-      await this.store.put('origin', origin);
-      await this.store.flush();
+      await this.saveHubOrigin(origin);
       this.origin = origin;
       this.draft = origin;
       this.error = '';
       this.navigate(code ? '/#pair=' + encodeURIComponent(code) : this.pendingRoute || '/');
     } catch (_) {
       this.error = '无法保存 Hub 地址';
+    }
+  }
+
+  private async saveHubOrigin(origin: string): Promise<void> {
+    if (!this.store) this.store = await preferences.getPreferences(this.context(), { name: 'agenttether' });
+    await this.store.put('origin', origin);
+    await this.store.flush();
+  }
+
+  private async switchPairedHub(target: string, pairID: string): Promise<boolean> {
+    if (this.switchingHub || !this.pageVisible || !this.trustedPage()) return false;
+    const origin = this.origin;
+    const controller = this.controller;
+    this.switchingHub = true;
+    const request = http.createHttp();
+    try {
+      // Verify the peer from the configured Hub before changing ArkWeb's allowlist.
+      const status = await request.request(origin + '/v1/app/hub-pair/status', {
+        method: http.RequestMethod.GET, expectDataType: http.HttpDataType.STRING, usingCache: false,
+        connectTimeout: 4000, readTimeout: 4000, maxLimit: 16384
+      });
+      if (status.responseCode !== 200 || typeof status.result !== 'string') return false;
+      const peer = parsePairedHubSwitch(target, origin, pairID, status.result);
+      if (!peer || this.controller !== controller || !this.pageVisible || !this.trustedPage()) return false;
+      await this.saveHubOrigin(peer.origin);
+      this.detachBridge();
+      this.resetHubUpdate();
+      this.controller = new webview.WebviewController();
+      this.origin = peer.origin;
+      this.draft = peer.origin;
+      this.navigate(peer.path);
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      request.destroy();
+      this.switchingHub = false;
     }
   }
 
@@ -684,10 +722,7 @@ struct Index {
     }
   }
 
-  private editHub(): void {
-    this.stopLoading();
-    this.detachBridge();
-    this.showAppUpdates = false;
+  private resetHubUpdate(): void {
     if (this.channel === UpdateChannel.Internal) {
       this.cancelNextCheck();
       this.stopAppUpdateCheck();
@@ -698,6 +733,13 @@ struct Index {
       this.availableVersion = '';
       this.updateStatus = '';
     }
+  }
+
+  private editHub(): void {
+    this.stopLoading();
+    this.detachBridge();
+    this.showAppUpdates = false;
+    this.resetHubUpdate();
     this.source = '';
     this.error = '';
     this.controller = new webview.WebviewController();
@@ -776,52 +818,9 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 8 })
         }
-        Web({ src: this.source, controller: this.controller })
-          .backgroundColor(this.palette().background)
-          .darkMode(WebDarkMode.Auto)
-          .forceDarkAccess(false)
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
-          .fileAccess(false)
-          .mixedMode(MixedMode.None)
-          .multiWindowAccess(false)
-          .javaScriptProxy({ object: this.bridge, name: 'AgentTetherHarmony',
-            methodList: ['requestNotifications', 'startDictation', 'finishDictation', 'cancelDictation', 'receiveAppUpdate', 'setAppearance', 'openAppSettings'],
-            controller: this.controller, permission: this.bridgePermission() })
-          .javaScriptOnDocumentStart([{ script: 'window.AgentTetherShellAppearance = ' +
-            shellAppearance(this.appearance, this.systemDark) + ';\n' + this.speechScript, scriptRules: [this.origin] }])
-          .onControllerAttached(() => { this.attached = true; })
-          .onLoadIntercept((event) => !event || !trustedNavigation(event.data.getRequestUrl(), this.origin))
-          .onPageBegin((event) => {
-            if (trustedNavigation(event.url, this.origin)) {
-              this.dictation.cancelActive();
-              if (this.channel === UpdateChannel.Internal) this.stopAppUpdateCheck();
-              this.startLoading();
-            }
-          })
-          .onPageEnd((event) => {
-            if (trustedNavigation(event.url, this.origin)) {
-              this.stopLoading();
-              this.appearanceChanged();
-              if (this.channel === UpdateChannel.Internal) this.checkAppUpdate(false);
-            }
-          })
-          .onErrorReceive((event) => {
-            if (event.request.isMainFrame() && trustedNavigation(event.request.getRequestUrl(), this.origin)) {
-              this.reportNetworkError(event.error.getErrorCode());
-            }
-          })
-          .onHttpErrorReceive((event) => {
-            if (event.request.isMainFrame() && trustedNavigation(event.request.getRequestUrl(), this.origin)) {
-              this.failLoading(`Hub 返回 HTTP ${event.response.getResponseCode()}。`);
-            }
-          })
-          .onSslErrorEventReceive((event) => {
-            event.handler.handleCancel();
-            this.failLoading('Hub 的 HTTPS 证书未通过验证。请切换到手机信任的 HTTPS 地址。');
-          })
-          .layoutWeight(1)
-          .width('100%')
+        ForEach([this.origin], () => {
+          this.hubPage();
+        }, (origin: string) => origin)
       } else {
         Column({ space: 14 }) {
           Text('AgentTether').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
@@ -843,5 +842,55 @@ struct Index {
       .bindSheet($$this.showAppUpdates, this.appUpdatePanel(), {
         height: SheetSize.FIT_CONTENT, dragBar: false, showClose: false, backgroundColor: this.palette().panel
       })
+  }
+
+  @Builder
+  hubPage() {
+    Web({ src: this.source, controller: this.controller })
+      .backgroundColor(this.palette().background)
+      .darkMode(WebDarkMode.Auto)
+      .forceDarkAccess(false)
+      .javaScriptAccess(true)
+      .domStorageAccess(true)
+      .fileAccess(false)
+      .mixedMode(MixedMode.None)
+      .multiWindowAccess(false)
+      .javaScriptProxy({ object: this.bridge, name: 'AgentTetherHarmony',
+        methodList: ['requestNotifications', 'startDictation', 'finishDictation', 'cancelDictation', 'receiveAppUpdate', 'setAppearance', 'openAppSettings', 'switchPairedHub'],
+        controller: this.controller, permission: this.bridgePermission() })
+      .javaScriptOnDocumentStart([{ script: 'window.AgentTetherShellAppearance = ' +
+        shellAppearance(this.appearance, this.systemDark) + ';\n' + this.speechScript, scriptRules: [this.origin] }])
+      .onControllerAttached(() => { this.attached = true; })
+      .onLoadIntercept((event) => !event || !trustedNavigation(event.data.getRequestUrl(), this.origin))
+      .onPageBegin((event) => {
+        if (trustedNavigation(event.url, this.origin)) {
+          this.dictation.cancelActive();
+          if (this.channel === UpdateChannel.Internal) this.stopAppUpdateCheck();
+          this.startLoading();
+        }
+      })
+      .onPageEnd((event) => {
+        if (trustedNavigation(event.url, this.origin)) {
+          this.stopLoading();
+          this.appearanceChanged();
+          if (this.channel === UpdateChannel.Internal) this.checkAppUpdate(false);
+        }
+      })
+      .onErrorReceive((event) => {
+        if (event.request.isMainFrame() && trustedNavigation(event.request.getRequestUrl(), this.origin)) {
+          this.reportNetworkError(event.error.getErrorCode());
+        }
+      })
+      .onHttpErrorReceive((event) => {
+        if (event.request.isMainFrame() && trustedNavigation(event.request.getRequestUrl(), this.origin)) {
+          this.failLoading(`Hub 返回 HTTP ${event.response.getResponseCode()}。`);
+        }
+      })
+      .onSslErrorEventReceive((event) => {
+        event.handler.handleCancel();
+        this.failLoading('Hub 的 HTTPS 证书未通过验证。请切换到手机信任的 HTTPS 地址。');
+      })
+      .layoutWeight(1)
+      .width('100%')
   }
 }

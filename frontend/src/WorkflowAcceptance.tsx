@@ -6,7 +6,7 @@ import {
 } from "./api";
 import { label } from "./i18n";
 import { copyText } from "./platform";
-import { timedRequest } from "./requestTimeout";
+import { hubReadTimeoutMs, timedRequest } from "./requestTimeout";
 import { SessionChanges } from "./SessionReview";
 import { Action, Chip, common, Dialog, Empty, Field, Notice } from "./ui";
 
@@ -54,7 +54,7 @@ export function WorkflowAcceptanceDialog({ api, id, close, open, onExpired, onRe
   useEffect(() => {
     const request = new AbortController();
     setLoadError("");
-    void timedRequest(request.signal, 8000, (signal) => api.workflow(id, signal)).then((data) => {
+    void timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.workflow(id, signal)).then((data) => {
       if (request.signal.aborted) return;
       setRun(data);
       if (data.acceptance?.decision) onResolved(id, data.acceptance.candidate);

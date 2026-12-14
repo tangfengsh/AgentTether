@@ -42,8 +42,8 @@ export const common = StyleSheet.create({
 
 type ActionKind = "primary" | "secondary" | "danger" | "quiet";
 
-export function Action({ label, glyph, compact, onPress, kind = "secondary", disabled = false, selected, role = "button" }: {
-  label: string; glyph?: string; compact?: boolean; onPress: () => void; kind?: ActionKind; disabled?: boolean; selected?: boolean; role?: "button" | "radio" | "checkbox" | "tab";
+export function Action({ label, glyph, compact, dense, onPress, kind = "secondary", disabled = false, selected, role = "button" }: {
+  label: string; glyph?: string; dense?: boolean; compact?: boolean; onPress: () => void; kind?: ActionKind; disabled?: boolean; selected?: boolean; role?: "button" | "radio" | "checkbox" | "tab";
 }) {
   return (
     <Pressable
@@ -53,10 +53,10 @@ export function Action({ label, glyph, compact, onPress, kind = "secondary", dis
       aria-checked={role === "radio" || role === "checkbox" ? !!selected : undefined}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [styles.action, styles[kind], compact && styles.compactAction, !!glyph && styles.glyphAction, selected && styles.selected, pressed && styles.pressed, disabled && styles.disabled]}
+      style={({ pressed }) => [styles.action, styles[kind], compact && styles.compactAction, !!glyph && styles.glyphAction, dense && styles.denseAction, dense && !!glyph && styles.denseGlyph, selected && styles.selected, pressed && styles.pressed, disabled && styles.disabled]}
     >
       <Text numberOfLines={compact ? 1 : undefined}
-        style={[styles.actionLabel, !!glyph && styles.actionGlyph, kind === "primary" && { color: colors.ink }, kind === "danger" && { color: colors.danger }]}>
+        style={[styles.actionLabel, !!glyph && styles.actionGlyph, dense && (glyph ? styles.smallIcon : styles.smallLabel), kind === "primary" && { color: colors.ink }, kind === "danger" && { color: colors.danger }]}>
         {glyph ?? label}
       </Text>
     </Pressable>
@@ -124,6 +124,10 @@ export function Dialog({ title, close, closeLabel, bodyKey, footer, bottom, maxW
 
 const styles = StyleSheet.create({
   action: { borderWidth: 1, borderColor: colors.line, borderRadius: 10, minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, paddingVertical: 7 },
+  denseAction: { minWidth: 32, minHeight: 32, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 4 },
+  denseGlyph: { width: 32, height: 32, padding: 0, paddingHorizontal: 0, borderRadius: 16 },
+  smallIcon: { fontSize: 20, lineHeight: 22 },
+  smallLabel: { fontSize: 13, lineHeight: 18 },
   compactAction: { maxWidth: 90, paddingHorizontal: 8 },
   glyphAction: { width: 44, height: 44, paddingHorizontal: 0, paddingVertical: 0 },
   primary: { backgroundColor: colors.accent, borderColor: colors.accent },

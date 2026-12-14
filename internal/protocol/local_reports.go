@@ -21,6 +21,8 @@ const (
 )
 
 type LocalReportRead struct {
+	// MessageFile is the original verified link, unchanged for nested assets.
+	MessageFile string           `json:"messageFile,omitempty"`
 	ID          string           `json:"id"`
 	URL         string           `json:"url"`
 	FromMessage bool             `json:"fromMessage,omitempty"`

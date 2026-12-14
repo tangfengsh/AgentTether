@@ -56,6 +56,7 @@ type Event struct {
 	ProjectID       string `json:"projectId,omitempty"`
 	TurnID          string `json:"turnId,omitempty"`
 	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	Tool            string `json:"tool,omitempty"`
 	ToolTarget      string `json:"toolTarget,omitempty"`
 

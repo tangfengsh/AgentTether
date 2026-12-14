@@ -47,7 +47,7 @@ const stopTurnGranted = `((` + codexReplyGranted + ` AND EXISTS(
 
 const observedActiveTurn = `CASE WHEN ` + observedAgent + `='claude-code' THEN ` + claudeActiveTurn + ` ELSE COALESCE((
 	SELECT CASE WHEN json_extract(body,'$.kind')='running' THEN COALESCE(json_extract(body,'$.turnId'),'') ELSE '' END
-	FROM observed_events WHERE session_id=s.id AND json_extract(body,'$.kind') IN ('running','turn_completed','interrupted')
+	FROM observed_events INDEXED BY observed_turn_status WHERE session_id=s.id AND json_extract(body,'$.kind') IN ('running','turn_completed','interrupted')
 	ORDER BY json_extract(body,'$.createdAt') DESC,seq DESC LIMIT 1
 ),'') END`
 

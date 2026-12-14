@@ -20,7 +20,7 @@ APP = "harmony/AppScope/app.json5"
 HAP = re.compile(r"AgentTether-harmony-\d+\.\d+\.\d+-(\d+)(?:-unsigned)?\.hap")
 EXTRA = re.compile(
     r"(?:AgentTether-(?:Harmony|Windows|macOS|Setup-old|Setup-new)-\d+\.zip|"
-    r"AgentTether-Linux-\d+\.deb|AgentTether-Android-arm64-\d+\.apk|"
+    r"AgentTether-Start-\d+\.cmd|AgentTether-Linux-\d+\.deb|AgentTether-Android-arm64-\d+\.apk|"
     r"AgentTether-iPhone-unsigned-\d+\.ipa|SHA256SUMS-\d+\.txt)"
 )
 
@@ -168,7 +168,10 @@ def build(work, dest, revision, code):
     subprocess.run(["bash", "scripts/package-desktops.sh", str(code), dest], cwd=src, check=True)
     desktops = [dest / f"AgentTether-{platform}-{code}.{ext}"
                 for platform, ext in [("Windows", "zip"), ("macOS", "zip"), ("Linux", "deb")]]
-    clients = desktops + mobile
+    launcher = dest / f"AgentTether-Start-{code}.cmd"
+    template = (src / "scripts/quick-start.cmd").read_text(encoding="ascii")
+    launcher.write_bytes(template.replace("__SETUP_SHA256__", digest(dest / SETUP)).replace("\n", "\r\n").encode("ascii"))
+    clients = desktops + mobile + [launcher]
     sums = dest / f"SHA256SUMS-{code}.txt"
     sums.write_text("".join(f"{digest(f)}  {f.name}\n" for f in [dest / SETUP, project, *clients, hap]))
     return [dest / SETUP, project, *clients, sums, hap]
@@ -196,6 +199,10 @@ def publish(revision, code, files):
     repo_url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
     title = f"AgentTether {TAG} · build {code}"
     notes = f"""Rolling test build {code} from `{revision}`. This preview is replaced in place.
+
+### Windows quick start · 一键启动本机 Hub + Worker
+
+[AgentTether-Start-{code}.cmd]({repo_url}/releases/download/{TAG}/AgentTether-Start-{code}.cmd) · Windows x64 / ARM64. Run as a regular user. Downloads and verifies Setup, starts the loopback Hub, and prompts for a one-time Worker invitation. Keep the Hub window open. Unsigned beta. [中文说明]({repo_url}/blob/{revision}/README.zh-CN.md)
 
 ### Desktop and mobile clients
 

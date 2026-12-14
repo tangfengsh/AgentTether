@@ -8,6 +8,8 @@ answer questions and review approval requests through a self-hosted Hub.
 
 [Install](#quick-start-from-source) · [Updates](#how-updates-work) · [Deployment options](#choose-a-connection) · [Pair a computer](#pair-and-authorize-a-computer) · [Mobile clients](#web-ios-android-and-harmonyos-next) · [Tests](#verification) · [MIT license](LICENSE)
 
+**Windows quick start** — Download `AgentTether-Start-<build>.cmd` from the [rolling beta](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta), verify its checksum and double-click as a regular user. It checks the Setup ZIP, starts a loopback-only Hub on port 19443 and opens the console. Use the admin token from the displayed hub.env and the local CA under admin-tls/root.crt. Paste the one-time command from Devices → Add computer into the launcher. Keep the Hub window open. Reopening the same launcher reuses data in `%LOCALAPPDATA%\AgentTetherQuickStart\data`. Already have a Hub? Use Devices to add just the Worker.
+
 ## Download a client
 
 [Open the rolling beta downloads](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta) and match the build number to the SHA-256 list.

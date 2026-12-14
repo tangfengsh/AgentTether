@@ -18,7 +18,7 @@ import (
 const settingsFile = "hub-url.txt"
 
 // The packaging script supplies the release version and optional trusted key.
-var desktopVersion = "0.1.3"
+var desktopVersion = "0.1.4"
 var desktopReleaseKey string
 var desktopRepair = "false"
 

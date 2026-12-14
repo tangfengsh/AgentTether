@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { APIError, type API, type Space, type SpaceList } from "./api";
 import { allSpacesId, defaultSpaceId, validSpaceId, validSpaceViewId } from "./links";
 import { browserSpace, readClientPreference, updateBrowserSpace, writeClientPreference } from "./platform";
-import { timedRequest } from "./requestTimeout";
+import { hubReadTimeoutMs, timedRequest } from "./requestTimeout";
 
 const legacyList: SpaceList = { items: [{ id: defaultSpaceId, name: "" }], selectedId: defaultSpaceId, editable: false };
 const allSpaces: Space = { id: allSpacesId, name: "" };
@@ -52,7 +52,7 @@ export function useSpaces(api: API, login: string, active: boolean, onExpired: (
     const load = async () => {
       try {
         const requested = choice.current?.key === key ? choice.current.id : undefined;
-        const data = await timedRequest(request.signal, 8000, (signal) => api.spaces(requested === allSpacesId ? undefined : requested, signal));
+        const data = await timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.spaces(requested === allSpacesId ? undefined : requested, signal));
         if (request.signal.aborted) return;
         const latest = choice.current?.key === key ? choice.current.id : undefined;
         if (!latest || (latest === requested && data.currentDeleted)) {

@@ -11,8 +11,8 @@ import { desktopPairCode, parsePairURL, type PairLink, type SessionRoute } from 
 import LogIn from "./LogIn";
 import { useHubLive } from "./live";
 import {
-  activeState, cacheHubPairLauncher, client, harmonyShell, initialRoute, listenActivity, listenBrowserHandoff, listenNotifications, listenPairLinks, listenRoutes, listenWebPair,
-  navigateHubPair, openRoute, preferCurrentBrowserHub, prepareRoute, readConnection, rememberDesktopHubPair, replaceRoute, saveConnection, saveNotificationPreference, suppressHomeSwipe, updateBrowserSpace, windowsDesktop,
+  activeState, cacheHubPairLauncher, canSwitchBrowserHub, client, harmonyShell, initialRoute, listenActivity, listenBrowserHandoff, listenNotifications, listenPairLinks, listenRoutes, listenWebPair,
+  navigateHubPair, openRoute, preferCurrentBrowserHub, prepareRoute, readConnection, rememberDesktopHubPair, replaceRoute, saveConnection, saveNotificationPreference, suppressHomeSwipe, switchBrowserHub, updateBrowserSpace, windowsDesktop,
 } from "./platform";
 import { Action, colors, common, Notice } from "./ui";
 
@@ -165,7 +165,7 @@ function Entry() {
 
   useEffect(() => {
     const pair = trustedHubPair(profile?.hubPair ?? connection?.hubPair);
-    if (Platform.OS !== "web" || !active || !pair?.browserReady || !connection || webCode || browserHandoff || pending || profile?.client === "web") return;
+    if (Platform.OS !== "web" || harmonyShell() || !active || !pair?.browserReady || !connection || webCode || browserHandoff || pending || profile?.client === "web") return;
     const other = peerOrigin(pair, connection.origin);
     if (!other) return;
     const request = new AbortController();
@@ -175,8 +175,7 @@ function Entry() {
     const reachable = (origin: string) => browserHubReady(origin, pair, request.signal, 5000);
     const probe = async () => {
       // A working status endpoint does not guarantee profile or dashboard reads.
-      // ArkWeb restricts navigation to the origin selected in its native shell.
-      const degraded = () => !initialRoute() && connection.origin === pair.home && !harmonyShell() &&
+      const degraded = () => !initialRoute() && connection.origin === pair.home &&
         (profile ? liveStatus.current === "live" && api && unhealthy.current === api : profileFailures.current >= 2);
       if (degraded() && await browserHubReady(other, pair, request.signal, 5000, true) &&
         !request.signal.aborted && degraded()) {
@@ -390,29 +389,22 @@ function Entry() {
     } finally { setLoading(false); }
   }
 
-  const switchPairedHub = useCallback(async (selectedRoute: SessionRoute | null, linkBrowser: boolean) => {
+  const switchPairedHub = useCallback(async (selectedRoute: SessionRoute | null) => {
     const pair = trustedHubPair(profile?.hubPair);
     if (!pair || !api || !connection || profile?.client === "web") return;
     const other = connection.token ? (connection.origin === pair.home ? pair.office : pair.home) : peerOrigin(pair, connection.origin);
     if (!other) return;
     if (!connection.token) {
-      if (!windowsDesktop && !linkBrowser && !pair.browserReady) {
-        throw new Error(label("请先在设置中配对另一台 Hub"));
+      if (!canSwitchBrowserHub()) throw new Error(label("请更新鸿蒙 App 后再切换 Hub。"));
+      if (!await waitForBrowserHub(other, pair)) {
+        throw new Error(label("{target} 暂时无法连接，仍使用{current}", {
+          target: label(pair.node === "home" ? "备用 Hub" : "主 Hub"), current: label(pair.node === "home" ? "主 Hub" : "备用 Hub"),
+        }));
       }
-      if (windowsDesktop || !linkBrowser) {
-        const ready = await waitForBrowserHub(other, pair);
-        if (!ready) {
-          throw new Error(label("{target} 暂时无法连接，仍使用{current}", {
-            target: label(pair.node === "home" ? "备用 Hub" : "主 Hub"), current: label(pair.node === "home" ? "主 Hub" : "备用 Hub"),
-          }));
-        }
-      }
-      if (windowsDesktop || linkBrowser) {
-        const grant = await api.browserHandoff();
-        if (grant.origin !== other) throw new Error(label("备用地址与已配置的 Hub 不符"));
-        navigateHubPair(other, selectedRoute, grant.code, true);
-      } else {
-        navigateHubPair(other, selectedRoute, undefined, true);
+      const grant = await api.browserHandoff();
+      if (grant.origin !== other) throw new Error(label("备用地址与已配置的 Hub 不符"));
+      if (!await switchBrowserHub(other, selectedRoute, grant.code, pair.id)) {
+        throw new Error(label("暂时无法切换 Hub，仍使用当前 Hub。"));
       }
       return;
     }

@@ -12,7 +12,7 @@ if [[ $# == 2 ]]; then
 fi
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$repo"
-version=${AGENTTETHER_DESKTOP_VERSION:-0.1.3}
+version=${AGENTTETHER_DESKTOP_VERSION:-0.1.4}
 release_key=${AGENTTETHER_DESKTOP_RELEASE_PUBLIC_KEY:-}
 if [[ ! $version =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]] ||
    [[ -n $release_key && ! $release_key =~ ^[A-Za-z0-9_-]{43}$ ]]; then
@@ -28,7 +28,7 @@ bundle="$stage/AgentTether-Windows-Desktop"
 launcher="$stage/launcher"
 mkdir "$bundle" "$launcher"
 
-cp cmd/agenttether-desktop/*.go cmd/agenttether-desktop/icon.png cmd/agenttether-desktop/winres.json "$launcher/"
+cp cmd/agenttether-desktop/*.go cmd/agenttether-desktop/voice.js cmd/agenttether-desktop/icon.png cmd/agenttether-desktop/winres.json "$launcher/"
 (
   cd "$launcher"
   go run github.com/tc-hib/go-winres@v0.3.3 make --in winres.json --arch 386,amd64,arm64 --file-version "$version.0" --product-version "$version.0"

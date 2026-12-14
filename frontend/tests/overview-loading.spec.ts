@@ -14,7 +14,7 @@ async function dashboard(page: Page, blocked: Set<Section>, live = false, deepLi
     devices: [{ id: session.deviceId, name: "示例电脑", platform: "windows", online: true, revoked: false, projects: [] }],
     sessions: [session],
     approvals: [{ id: "approval-example", deviceId: session.deviceId, projectId: session.projectId, sessionId: session.id,
-      source: "manual", canApprove: true, remoteDecision: false, expiresAt: Date.now() + 120_000 }],
+      source: "manual", canApprove: true, remoteDecision: false, expiresAt: Date.now() + 240_000 }],
   };
   await page.clock.install();
   await page.route(origin + "/**", (route) => {
@@ -57,7 +57,7 @@ for (const slow of Object.keys(sections) as Section[]) {
     const session = tab("打开会话 示例会话");
     const device = page.getByText("示例电脑", { exact: true });
     const approval = tab("待审批 1");
-    const retry = page.getByText(`${sections[slow]}加载较慢，正在重试…`, { exact: true });
+    const retry = page.getByText(`读取${sections[slow]}超时`, { exact: true });
 
     await expect.poll(() => calls[slow]).toBe(1);
     if (slow === "sessions") await expect(page.getByText("正在读取会话…", { exact: true })).toBeVisible();
@@ -70,7 +70,7 @@ for (const slow of Object.keys(sections) as Section[]) {
       if (section !== slow) await expect.poll(() => calls[section]).toBeGreaterThan(1);
     }
     expect(calls[slow]).toBe(1);
-    await page.clock.fastForward(4000);
+    await page.clock.fastForward(56000);
     if (slow !== "sessions") {
       await expect(retry).toHaveCount(0);
       await tab(slow === "devices" ? "设备" : "待审批").click();
@@ -78,7 +78,7 @@ for (const slow of Object.keys(sections) as Section[]) {
     await expect(retry).toBeVisible();
     await expect(page.getByText(/超时，正在重试/)).toHaveCount(0);
     blocked.delete(slow);
-    await page.clock.fastForward(8100);
+    await page.clock.fastForward(60100);
     await page.clock.fastForward(2000);
     await expect(retry).toHaveCount(0);
     if (slow === "devices") await expect(device).toBeVisible();
@@ -87,6 +87,46 @@ for (const slow of Object.keys(sections) as Section[]) {
     await expect(session).toBeVisible();
   });
 }
+
+test("最近会话重试状态对应实际请求，立即重试取消原定时器", async ({ page }) => {
+  const blocked = new Set<Section>(["sessions"]);
+  const calls = await dashboard(page, blocked);
+  await expect.poll(() => calls.sessions).toBe(1);
+  await page.clock.fastForward(3500);
+  await expect(page.getByText(/已等待 [34] 秒/)).toBeVisible();
+  await page.clock.fastForward(5000);
+  await expect(page.getByText(/最近会话响应较慢/)).toBeVisible();
+  await page.clock.fastForward(22000);
+  await expect(page.getByText(/仍在读取最近会话/)).toBeVisible();
+  await page.clock.fastForward(28500);
+  expect(calls.sessions).toBe(1);
+  await page.clock.fastForward(1100);
+  await expect(page.getByText(/秒后第 1 次重试/)).toBeVisible();
+  await page.clock.fastForward(1000);
+  await expect.poll(() => calls.sessions).toBe(2);
+  await page.clock.fastForward(2500);
+  await expect(page.getByText(/第 1 次重试中 · 已用 [23] 秒/)).toBeVisible();
+  await page.clock.fastForward(57600);
+  await expect(page.getByText(/秒后第 2 次重试/)).toBeVisible();
+  blocked.clear();
+  await page.getByRole("button", { name: "立即重试" }).click();
+  await expect(page.getByRole("button", { name: "打开会话 示例会话" })).toBeVisible();
+  await page.clock.fastForward(2000);
+  expect(calls.sessions).toBe(3);
+  await expect(page.getByText(/读取最近会话超时|次重试/)).toHaveCount(0);
+});
+
+test("慢请求可提前终止后立即重试，旧定时器不再触发", async ({ page }) => {
+  const blocked = new Set<Section>(["sessions"]);
+  const calls = await dashboard(page, blocked);
+  await expect.poll(() => calls.sessions).toBe(1);
+  await page.clock.fastForward(31000);
+  blocked.clear();
+  await page.getByRole("button", { name: "立即重试" }).click();
+  await expect(page.getByRole("button", { name: "打开会话 示例会话" })).toBeVisible();
+  expect(calls.sessions).toBe(2);
+  await expect(page.getByText(/次重试|仍在读取最近会话/)).toHaveCount(0);
+});
 
 test("刷新超时保留内容，详情停止列表和验收请求，返回立即刷新", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -97,7 +137,7 @@ test("刷新超时保留内容，详情停止列表和验收请求，返回立�
   blocked.add("sessions");
   await page.clock.fastForward(4100);
   await expect.poll(() => calls.sessions).toBeGreaterThan(1);
-  await page.clock.fastForward(8100);
+  await page.clock.fastForward(60100);
   await expect(session).toBeVisible();
   await expect(page.getByText(/正在重试/)).toHaveCount(0);
   await page.clock.fastForward(1000);

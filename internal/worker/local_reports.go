@@ -77,7 +77,7 @@ func (w *taskWorker) fetchLocalReport(ctx context.Context, job protocol.LocalRep
 		if !job.FromMessage || job.Artifact != "" {
 			return http.StatusForbidden, "", "", nil
 		}
-		return w.fetchSessionFile(ctx, config, *job.FileScope, target)
+		return w.fetchSessionFile(ctx, config, *job.FileScope, target, job.MessageFile)
 	}
 	if job.Artifact != "" {
 		if !job.FromMessage {
@@ -156,7 +156,7 @@ func ownsReportAddress(ip net.IP) bool {
 	})
 }
 
-func (w *taskWorker) fetchSessionFile(ctx context.Context, cfg Config, scope protocol.SessionDiffRead, target *url.URL) (int, string, string, []byte) {
+func (w *taskWorker) fetchSessionFile(ctx context.Context, cfg Config, scope protocol.SessionDiffRead, target *url.URL, messageFile string) (int, string, string, []byte) {
 	cwd, _, err := w.sessionReviewWorkspace(ctx, scope)
 	if err != nil {
 		return http.StatusForbidden, "", "", nil
@@ -190,6 +190,26 @@ func (w *taskWorker) fetchSessionFile(ctx context.Context, cfg Config, scope pro
 			return http.StatusForbidden, "", "", nil
 		}
 	}
+	if messageFile != "" {
+		entry, err := protocol.SessionFileReportResource(messageFile)
+		if err != nil {
+			return http.StatusForbidden, "", "", nil
+		}
+		original, abs := protocol.SessionFilePath(entry)
+		if abs && filepath.IsAbs(filepath.FromSlash(original)) {
+			if _, inside := sharedReportPath(rootPath, filepath.FromSlash(original)); !inside {
+				if scope.Agent == protocol.AgentCodex && scope.ThreadID != "" && entry.Path == target.Path {
+					if status, media, final, data := fetchCodexSessionImage(cfg.CodexHome, scope.ThreadID, file, target); status != http.StatusForbidden {
+						return status, media, final, data
+					}
+				}
+				return readLinkedDocument(entry, target)
+			}
+		}
+		if sensitiveDocument(file) {
+			return http.StatusForbidden, "", "", nil
+		}
+	}
 	if _, ok := sharedReportPath(rootPath, file); !ok {
 		if absolute && scope.Agent == protocol.AgentCodex && scope.ThreadID != "" {
 			return fetchCodexSessionImage(cfg.CodexHome, scope.ThreadID, file, target)
@@ -199,6 +219,9 @@ func (w *taskWorker) fetchSessionFile(ctx context.Context, cfg Config, scope pro
 	resolved, err := filepath.EvalSymlinks(file)
 	if err != nil {
 		return http.StatusNotFound, "", "", nil
+	}
+	if messageFile != "" && sensitiveDocument(resolved) {
+		return http.StatusForbidden, "", "", nil
 	}
 	resource, ok := sharedReportPath(rootPath, resolved)
 	if !ok {

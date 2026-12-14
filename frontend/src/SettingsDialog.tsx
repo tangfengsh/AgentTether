@@ -28,7 +28,7 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
   api: API; profile: Profile; provider: ReturnType<typeof supportedProvider>; desktopNotifications: DesktopNotificationSettings; close: () => void;
   onHubJoin?: () => void;
   onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
-  onLogout: () => Promise<void>; onSwitchHub?: (link: boolean) => Promise<void>;
+  onLogout: () => Promise<void>; onSwitchHub?: () => Promise<void>;
 }) {
   const preference = useLanguage();
   const appearance = useAppearancePreference();
@@ -82,7 +82,7 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
     if (!onSwitchHub || switching) return;
     setSwitching(true);
     setSwitchError("");
-    try { await onSwitchHub(windowsDesktop); }
+    try { await onSwitchHub(); }
     catch (failure) { setSwitchError(errorMessage(failure)); }
     finally { setSwitching(false); }
   }
@@ -117,9 +117,7 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
     </View>
     {(onSpaces || onLink || onDesktopLink || onUpdates || onSwitchHub || onHubJoin || canManagePrimary) && <View style={styles.group}>
       {!!onSpaces && <SettingsRow title={t("manageSpaces")} onPress={onSpaces} />}
-      {!!onSwitchHub && !windowsDesktop && profile.client === "mobile-web" && <SettingsRow title={label("配对另一台 Hub")}
-        disabled={busy || switching} onPress={() => void run(() => onSwitchHub(true))} />}
-      {!!onSwitchHub && (windowsDesktop || profile.client !== "mobile-web" || profile.hubPair?.browserReady) &&
+      {!!onSwitchHub &&
         <SettingsRow title={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")}
           value={switching ? label("正在切换…") : undefined} disabled={busy || switching} onPress={() => void switchHub()} />}
       {!!switchError && <View style={styles.options}><Notice message={switchError} danger /></View>}

@@ -115,7 +115,9 @@ func (w *hubWindow) controllerReady(status webviewloader.HRESULT, controller *co
 	startup := combridge.New[startupScriptAdded](w)
 	defer startup.Close()
 	appearance, _ := json.Marshal(w.appearanceState())
+	w.voiceToken = protocol.Token()
 	script, _ := windows.UTF16PtrFromString(`if (window === window.top) {
+		(` + voiceScript + `)(` + strconv.Quote(w.voiceToken) + `);
 		Object.defineProperty(window, "AgentTetherDesktopVersion", {value: ` + strconv.Quote(desktopVersion) + `});
 		Object.defineProperty(window, "AgentTetherDesktopNotifications", {value: ` + strconv.FormatBool(w.notifications.path != "") + `});
 		window.AgentTetherShellAppearance = ` + string(appearance) + `;
@@ -181,12 +183,18 @@ func (w *hubWindow) rememberPair(args *comObject) {
 		desktopPair
 		desktopNotificationMessage
 		Kind       string `json:"kind"`
+		Token      string `json:"token"`
 		Preference string `json:"preference"`
 	}
 	if json.Unmarshal([]byte(readCOMString(args, webMessageJSON)), &message) != nil {
 		return
 	}
 	switch message.Kind {
+	case "desktop-voice":
+		if w.voiceToken != "" && message.Token == w.voiceToken {
+			w.startVoiceTyping()
+		}
+		return
 	case "desktop-notifications-state", "desktop-notifications-change", "desktop-notifications-watch", "desktop-notifications-finish", "desktop-notifications-show":
 		w.notificationMessage(message.Kind, source, message.desktopNotificationMessage)
 		return

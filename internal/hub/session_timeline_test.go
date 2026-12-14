@@ -83,6 +83,12 @@ func TestSessionTimelinePagesAndLiveWatermark(t *testing.T) {
 		t.Fatalf("stream after the snapshot must contain only the new event: %+v, %v", delta, err)
 	}
 
+	if _, err = h.db.Exec(`INSERT INTO observed_events(session_id,body) VALUES(?, '{"kind":"turn_model","turnId":"t1","model":"test-model","reasoningEffort":"high","createdAt":1000}')`, manual); err != nil {
+		t.Fatal(err)
+	}
+	if model := read(manual, nil).LatestModel; model == nil || model.Model != "test-model" || model.ReasoningEffort != "high" {
+		t.Fatalf("model lost outside first page: %+v", model)
+	}
 	if _, err = h.db.Exec(`INSERT INTO tasks(id,device_id,project_id,prompt,status,created_at,updated_at)
 		VALUES('long-task','worker','work','Check task history','completed',3000,3000)`); err != nil {
 		t.Fatal(err)

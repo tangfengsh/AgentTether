@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentRef } from "react";
-import { Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 
 import { APIError, allAgentSessionsID, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem } from "./api";
@@ -25,7 +25,7 @@ import { WorkflowAcceptanceCard, WorkflowAcceptanceDialog } from "./WorkflowAcce
 import { ProjectPicker, ProjectRow } from "./ProjectPicker";
 import { hasReportReference } from "./reportLinks";
 import { type ReplyOutbox, useReplyOutbox } from "./replyOutbox";
-import { RequestTimeoutError, timedRequest } from "./requestTimeout";
+import { RequestTimeoutError, hubReadTimeoutMs, timedRequest } from "./requestTimeout";
 import { pendingReply, replyLabel, settledReply, type ReplyRecord } from "./replyRecords";
 import { closeRoute, copyText, openRoute, replaceRoute, supportedProvider } from "./platform";
 import { SessionDispatches } from "./SessionDispatches";
@@ -43,6 +43,48 @@ import { WorkerPairing } from "./WorkerPairing";
 
 const overviewSections = { devices: "设备", sessions: "最近会话", approvals: "待审批", acceptances: "工作流验收" } as const;
 type OverviewSection = keyof typeof overviewSections;
+type OverviewFault = {
+  error?: Error;
+  attempt: number;
+  progress: { started: number; retryNow: () => void } | { due: number; retry: () => void };
+};
+
+function OverviewRetry({ section, fault, switchHub, switchLabel }: {
+  section: string; fault: OverviewFault; switchHub?: () => Promise<void>; switchLabel?: string;
+}) {
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState("");
+  const { error, attempt, progress } = fault;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(tick);
+  }, []);
+  const seconds = "started" in progress ? Math.max(0, Math.floor((now - progress.started) / 1000)) : 0;
+  const reason = seconds >= 30 ? t("overviewLong", { section })
+    : seconds >= 8 ? t("overviewSlow", { section })
+    : !error ? t("overviewLoading", { section })
+    : error instanceof RequestTimeoutError ? t("overviewTimeout", { section })
+    : t("overviewFailed", { section, reason: label(errorMessage(error)) });
+  const status = "started" in progress
+    ? attempt ? t("overviewTrying", { attempt, seconds }) : t("overviewElapsed", { seconds })
+    : t("overviewWaiting", { attempt, seconds: Math.max(1, Math.ceil((progress.due - now) / 1000)) });
+  const retryNow = "retry" in progress ? progress.retry : seconds >= 30 ? progress.retryNow : undefined;
+  return <View style={[common.row, styles.retryRow]}>
+    {"started" in progress && <ActivityIndicator size="small" color={colors.accent} />}
+    <View style={styles.pendingBody}>
+      <Text style={common.muted}>{reason}</Text>
+      <Text style={common.muted}>{status}</Text>
+    </View>
+    {retryNow && <Action compact label={t("overviewNow")} disabled={switching} onPress={retryNow} />}
+    {seconds >= 30 && switchHub && switchLabel && <Action compact label={switchLabel} disabled={switching} onPress={() => {
+      setSwitching(true);
+      switchHub().catch((error) => setSwitchError(errorMessage(error))).finally(() => setSwitching(false));
+    }} />}
+    {!!switchError && <Text style={common.muted}>{switchError}</Text>}
+  </View>;
+}
+
 const emptyRows: never[] = [];
 
 function keepEqual<T>(previous: T | undefined, next: T): T {
@@ -135,7 +177,7 @@ type DashboardProps = {
   api: API; profile: Profile; route: SessionRoute | null; onRoute: (route: SessionRoute | null) => void;
   active: boolean; onExpired: () => void; onLogout: () => Promise<void>;
   hubLive?: HubLive; onReadHealth?: (healthy: boolean) => void;
-  onSwitchHub?: (route: SessionRoute | null, linkBrowser: boolean) => Promise<void>;
+  onSwitchHub?: (route: SessionRoute | null) => Promise<void>;
 };
 
 export default function Dashboard(props: DashboardProps) {
@@ -193,7 +235,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   const readRecent = useCallback((before: Session | undefined, signal: AbortSignal) =>
     api.history({ space: spaceId, source: "conversation" }, before, signal, sessionPreviewSize), [api, spaceId]);
   const recent = useSessionPreview((before, signal) =>
-    timedRequest(signal, 8000, (timeout) => readRecent(before, timeout)), onExpired);
+    timedRequest(signal, hubReadTimeoutMs, (timeout) => readRecent(before, timeout)), onExpired);
   const { updateFirst: updateRecent } = recent;
   const recentSessions = useMemo(() => recent.items?.filter((item) => !deletedSessions.current.has(item.id)),
     [recent.items, refreshRevision]);
@@ -214,7 +256,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   const [summary, setSummary] = useState<Session>();
   const [slowSummary, setSlowSummary] = useState<string>();
   const [presenceSync, setPresenceSync] = useState<number>();
-  const [faults, setFaults] = useState<Partial<Record<OverviewSection, Error>>>({});
+  const [faults, setFaults] = useState<Partial<Record<OverviewSection, OverviewFault>>>({});
   const [feedback, setFeedback] = useState("");
   const hubStatus = hubLive?.status;
   const connectedAt = hubLive?.connectedAt;
@@ -258,8 +300,26 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
     async function poll<T>(section: OverviewSection, read: (space: string | undefined, signal: AbortSignal) => Promise<T>,
       apply: (value: T) => void, delay = interval) {
       if (request.signal.aborted) return;
+      if (pending.has(section)) return;
       pending.add(section);
       const again = () => void poll(section, read, apply, delay);
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      request.signal.addEventListener("abort", abort);
+      const started = Date.now();
+      const retryNow = () => {
+        if (!request.signal.aborted && !controller.signal.aborted && pending.has(section)) abort();
+      };
+      const progress = { started, retryNow };
+      const attempt = failures.current.get(section) ?? 0;
+      if (attempt) {
+        setFaults((previous) => ({ ...previous, [section]: { error: previous[section]?.error, attempt, progress } }));
+      } else {
+        setFaults((previous) => previous[section] ? { ...previous, [section]: undefined } : previous);
+      }
+      const slow = !attempt ? setTimeout(() => {
+        if (!request.signal.aborted) setFaults((previous) => ({ ...previous, [section]: { attempt, progress } }));
+      }, 3000) : undefined;
       wake.set(section, () => {
         if (failures.current.has(section)) return;
         if (pending.has(section)) { dirty.add(section); return; }
@@ -267,7 +327,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
         timers[section] = setTimeout(again, 150);
       });
       try {
-        const value = await timedRequest(request.signal, 8000, (signal) => read(spaceId, signal));
+        const value = await timedRequest(controller.signal, hubReadTimeoutMs, (signal) => read(spaceId, signal));
         if (request.signal.aborted) return;
         apply(value);
         failures.current.delete(section);
@@ -282,18 +342,38 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
           expired.current();
           return;
         }
+        if (controller.signal.aborted) {
+          pending.delete(section);
+          dirty.delete(section);
+          failures.current.set(section, attempt + 1);
+          again();
+          return;
+        }
         const count = (failures.current.get(section) ?? 0) + 1;
         failures.current.set(section, count);
         if ((section === "sessions" || section === "acceptances") && count >= 2 &&
           (error instanceof RequestTimeoutError || error instanceof APIError && error.status >= 500)) onReadHealth?.(false);
         const fault = error instanceof Error ? error : new Error(errorMessage(error));
-        setFaults((previous) => ({ ...previous, [section]: fault }));
+        pending.delete(section);
+        dirty.delete(section);
+        const backoff = count === 1 && error instanceof TypeError ? 0 : Math.min(30_000, 800 * 2 ** Math.min(count - 1, 6)) + Math.random() * 150;
+        const timer = setTimeout(again, backoff);
+        timers[section] = timer;
+        const retry = () => {
+          if (request.signal.aborted || pending.has(section) || timers[section] !== timer) return;
+          clearTimeout(timer);
+          again();
+        };
+        const progress = { due: Date.now() + backoff, retry };
+        setFaults((previous) => ({ ...previous, [section]: { error: fault, attempt: count, progress } }));
+        return;
+      } finally {
+        controller.abort();
+        clearTimeout(slow);
+        request.signal.removeEventListener("abort", abort);
       }
       pending.delete(section);
-      const count = failures.current.get(section) ?? 0;
-      const changed = dirty.delete(section);
-      const retry = Math.min(30_000, 800 * 2 ** Math.min(count - 1, 6)) + Math.random() * 150;
-      timers[section] = setTimeout(again, count ? retry : changed ? 150 : delay);
+      timers[section] = setTimeout(again, dirty.delete(section) ? 150 : delay);
     }
 
     void poll("devices", api.deviceOverview, (value) => {
@@ -326,7 +406,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   useEffect(() => {
     if (!active || !usesAgentCatalog) return;
     const request = new AbortController();
-    void timedRequest(request.signal, 8000, (signal) => api.sessionAgents(spaceId, signal)).then((agents) => {
+    void timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.sessionAgents(spaceId, signal)).then((agents) => {
       if (!request.signal.aborted) setKnownAgents(agents);
     }).catch((error) => {
       if (!request.signal.aborted && error instanceof APIError && error.status === 401) expired.current();
@@ -417,7 +497,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       dirty = false;
       let delay = 3000;
       try {
-        const item = await timedRequest(request.signal, 8000, (signal) => api.summary(routeId, signal));
+        const item = await timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.summary(routeId, signal));
         if (!request.signal.aborted && item.id === routeId) {
           if (failed) {
             if (mobileDetail && failed >= 2) onReadHealth?.(true);
@@ -534,13 +614,13 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   </Pressable>;
   function sectionStatus(key: OverviewSection, hasRows: boolean) {
     const fault = faults[key];
-    if (!fault) return null;
-    const section = label(overviewSections[key]);
-    const transient = fault instanceof RequestTimeoutError || (fault instanceof APIError && fault.status >= 500);
-    if (transient && hasRows && (failures.current.get(key) ?? 0) < 2) return null;
-    const message = transient ? t("overviewRetry", { section })
-      : t("overviewFailed", { section, reason: label(errorMessage(fault)) });
-    return <Notice message={message} danger={!transient} />;
+    if (!fault || (!active && !desktopAlertsEnabled)) return null;
+    const { error, attempt } = fault;
+    const transient = error instanceof RequestTimeoutError || (error instanceof APIError && error.status >= 500);
+    if (transient && hasRows && attempt < 2) return null;
+    return <OverviewRetry section={label(overviewSections[key])} fault={fault}
+      switchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
+      switchLabel={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")} />;
   }
 
   const sessionRows = (items: Session[], inProject = false) => (
@@ -575,11 +655,17 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
 
   return (
     <View style={styles.root}>
-      {!mobileDetail && <View style={[styles.header, !wide && styles.compactHeader]}>
+      {!mobileDetail && <View style={[styles.header, wide ? styles.desktopHeader : styles.compactHeader]}>
+        {wide && detail && <Pressable accessibilityRole="button"
+          accessibilityLabel={label(sidebarCollapsed ? "展开会话列表" : "收起会话列表")}
+          onPress={() => setSidebarCollapsed((collapsed) => !collapsed)}
+          style={({ pressed }) => [styles.panelToggle, pressed && styles.scopePressed]}>
+          <View style={styles.panelIcon}><View style={[styles.panelPane, !sidebarCollapsed && styles.panelVisible]} /></View>
+        </Pressable>}
         <View style={styles.brand}>
-          <View style={styles.brandMark}><Text style={styles.mark}>AT</Text></View>
+          <View style={[styles.brandMark, wide && styles.smallMark]}><Text style={styles.mark}>AT</Text></View>
           <View style={{ flexShrink: 1 }}>
-            <Text accessibilityRole="header" style={styles.product}>AgentTether</Text>
+            <Text accessibilityRole="header" style={[styles.product, wide && styles.smallProduct]}>AgentTether</Text>
             <Text style={common.muted} numberOfLines={1}>
               <Text style={styles.entrance}>{profile.hubPair ? (profile.hubPair.node === "home" ? label("主 Hub") : label("备用 Hub")) : profile.client === "web" ? label("Hub 管理端") : label("手机端")}</Text>
               {" · "}{hubStatus === "offline" ? label("Hub 重连中") : hubStatus === "connecting" ? label("正在连接 Hub…") :
@@ -587,20 +673,18 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
             </Text>
           </View>
         </View>
-        <View style={common.row}>
-          <Action label={label("派活")} kind="primary" disabled={!spaces.item} onPress={() => selectPanel("dispatch")} />
-          <Action label={label("设置")} kind="quiet" onPress={() => selectPanel("settings")} />
-        </View>
-      </View>}
-
-      {wide && <View style={styles.navDesktop}>
-        {tabs.map((item) => (
-          <Action key={item.id} label={tabLabel(item)}
-            kind="quiet" selected={tab === item.id} onPress={() => navigate(item.id)} />
-        ))}
-        <View style={styles.desktopNavActions}>
-          {detail && <Action label={sidebarCollapsed ? label("展开会话列表") : label("收起会话列表")} kind="quiet" onPress={() => setSidebarCollapsed((collapsed) => !collapsed)} />}
-          {switchSpace}
+        {wide && <>
+          <View style={styles.navDesktop}>
+            {tabs.map((item) => <Action dense key={item.id} label={tabLabel(item)}
+              kind="quiet" selected={tab === item.id} onPress={() => navigate(item.id)} />)}
+          </View>
+          <View style={styles.desktopNavActions}>
+            {switchSpace}
+          </View>
+        </>}
+        <View style={wide ? styles.tools : common.row}>
+          <Action dense={wide} label={label("派活")} kind="primary" disabled={!spaces.item} onPress={() => selectPanel("dispatch")} />
+          <Action dense={wide} label={label("设置")} kind="quiet" onPress={() => selectPanel("settings")} />
         </View>
       </View>}
 
@@ -611,10 +695,10 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       </View> : <View style={[styles.content, wide && { flexDirection: "row" }]}>
         {tab === "sessions" && (
           <View style={sidebarHidden ? styles.hidden : detail ? styles.sidebar : styles.scroll}>
-            <View style={[styles.listHeader, !wide && styles.compactListHeader]}>
+            <View style={[styles.listHeader]}>
               <View style={styles.listHeaderLine}>
                 <View style={styles.listHeading}>
-                  <Text accessibilityRole="header" style={styles.boardTitle} numberOfLines={1}>
+                  <Text accessibilityRole="header" style={[styles.boardTitle, wide && styles.smallProduct]} numberOfLines={1}>
                     {historyProject && browsingHistory ? historyProject.name : browsingHistory ? label("会话历史") : sessionView === "projects" ? label("项目") : label("最近会话")}
                   </Text>
                   {browsingHistory && historyProject && <Text style={common.muted} numberOfLines={1}>
@@ -623,29 +707,30 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
                 </View>
                 {browsingHistory ? <>
                   {!wide && switchSpace}
-                  <Action label={historyReturn === "projects" ? label("返回项目") : label("返回最近")} compact={!wide} onPress={() => {
+                  <Action dense={wide} label={historyReturn === "projects" ? label("返回项目") : label("返回最近")} compact={!wide} onPress={() => {
                     if (route) closeDetail();
                     setSessionView(historyReturn);
                   }} />
                 </> : <View style={common.row}>
-                  <Action label={label("历史记录")} kind="quiet" onPress={() => openHistory()} />
+                  <Action dense={wide} label={label("历史记录")} kind="quiet" onPress={() => openHistory()} />
                   {sessionView === "projects" && devices.some(canCreateProject) &&
-                    <Action label={label("新建项目")} onPress={() => selectPanel("project")} />}
+                    <Action dense={wide} label={label("新建项目")} onPress={() => selectPanel("project")} />}
                 </View>}
               </View>
               {!browsingHistory && <View style={styles.listHeaderLine}>
                 <View accessibilityRole="radiogroup" accessibilityLabel={label("会话")} style={styles.sessionModes}>
-                  <Action label={label("按最新")} compact={!wide} kind="quiet" role="radio" selected={sessionView === "recent"} onPress={() => setSessionView("recent")} />
-                  <Action label={label("按项目")} compact={!wide} kind="quiet" role="radio" selected={sessionView === "projects"} onPress={() => setSessionView("projects")} />
+                  <Action dense={wide} label={label("按最新")} compact={!wide} kind="quiet" role="radio" selected={sessionView === "recent"} onPress={() => setSessionView("recent")} />
+                  <Action dense={wide} label={label("按项目")} compact={!wide} kind="quiet" role="radio" selected={sessionView === "projects"} onPress={() => setSessionView("projects")} />
                 </View>
                 {!wide && switchSpace}
               </View>}
+              {sessionView === "recent" && !sidebarHidden && sectionStatus("sessions", !!listedSessions.length)}
             </View>
             <ScrollView key={listKey} ref={listPagination.scrollView} testID="session-list-scroll" style={styles.scroll} contentContainerStyle={[styles.page, styles.board]}
               keyboardShouldPersistTaps="handled" onScroll={listPagination.onScroll} scrollEventThrottle={64}>
               {browsingHistory && !historyProject && <View accessibilityRole="radiogroup" accessibilityLabel={label("历史记录")} style={styles.sessionModes}>
-                <Action label={label("会话")} compact={!wide} kind="quiet" role="radio" selected={historySource === "conversation"} onPress={() => setHistorySource("conversation")} />
-                <Action label={label("独立派活")} compact={!wide} kind="quiet" role="radio" selected={historySource === "managed"} onPress={() => setHistorySource("managed")} />
+                <Action dense={wide} label={label("会话")} compact={!wide} kind="quiet" role="radio" selected={historySource === "conversation"} onPress={() => setHistorySource("conversation")} />
+                <Action dense={wide} label={label("独立派活")} compact={!wide} kind="quiet" role="radio" selected={historySource === "managed"} onPress={() => setHistorySource("managed")} />
               </View>}
               {browsingHistory && <HistoryFilters devices={devices} agents={historyAgents} deviceId={historyDevice} agent={historyAgent} projectScoped={!!historyProject}
                 setDevice={(deviceId) => { setHistoryDevice(deviceId); setHistoryAgent(undefined); }} setAgent={setHistoryAgent} search={search} setSearch={setSearch} />}
@@ -654,7 +739,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
                     <Text style={styles.pendingTitle}>{label("待处理 {count} 项", { count: approvals.length })}</Text>
                     <Text style={common.muted} numberOfLines={1}>{approvalPlace.device} / {approvalPlace.project}</Text>
                   </View>
-                  <Action label={nextApproval.questions?.length ? label("查看问题") : label("查看审批")} onPress={() => select(nextApproval.sessionId, nextApproval.id)} />
+                  <Action dense={wide} label={nextApproval.questions?.length ? label("查看问题") : label("查看审批")} onPress={() => select(nextApproval.sessionId, nextApproval.id)} />
                 </View>}
               {sessionView === "projects" ? <SessionProjects api={api} active={active && !sidebarHidden} onExpired={onExpired}
                 revision={projectRevision + spaces.revision} spaceId={spaceId}
@@ -668,7 +753,6 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
                 {!listedSessions.length && (browsingHistory ? !historyError : !faults.sessions) && <Empty text={(browsingHistory ? historyPending : !recentSessions)
                   ? label("正在读取会话…") : browsingHistory ? label(historySource === "managed" ? "没有符合条件的派活。" : "没有符合条件的会话。") : label("还没有最近会话。")} />}
                 {!!listedSessions.length && sessionRows(listedSessions)}
-                {!browsingHistory && !sidebarHidden && sectionStatus("sessions", !!listedSessions.length)}
                 {!browsingHistory && recent.more && <LoadMore title={label("加载更早的会话")} subscribe={listPagination.subscribe}
                   active={active && !sidebarHidden} load={recent.loadMore} loading={recent.loading} error={recent.error} />}
               </>}
@@ -792,7 +876,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       ))}</View>}
       {acceptanceID && <WorkflowAcceptanceDialog key={acceptanceID} api={api} id={acceptanceID}
         close={() => setAcceptanceID(undefined)} open={select} onExpired={onExpired} onResolved={resolveAcceptance}
-        switchHub={onSwitchHub ? () => onSwitchHub({ sessionId: `w-${acceptanceID}` }, true) : undefined} />}
+        switchHub={onSwitchHub ? () => onSwitchHub({ sessionId: `w-${acceptanceID}` }) : undefined} />}
       {panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
         spaceId={spaceId ?? (dispatchOrigin ? session?.spaceId ?? defaultSpaceId : undefined)}
         originSessionId={dispatchOrigin} devices={devices} knownAgents={knownAgents} close={() => setPanel(null)}
@@ -824,7 +908,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       {panel === "settings" && <SettingsDialog api={api} profile={profile} provider={registered}
         desktopNotifications={desktopNotifications} close={() => setPanel(null)}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
-        onSwitchHub={onSwitchHub ? (link) => onSwitchHub(route, link) : undefined}
+        onSwitchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
         onLink={canManageHub ? () => setPanel("link") : undefined} onLogout={onLogout}
         onDesktopLink={canManageHub ? () => setPanel("desktop-link") : undefined}
         onUpdates={canManageHub ? () => setPanel("worker-updates") : undefined}
@@ -1009,7 +1093,19 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
     : running ? label("已保存，等待原会话接收") : label("Hub 已保存");
   const sendLabel = busy ? label("正在保存…") : replyNeedsUpdate ? label("保存待发") : steering ? label("插话")
     : running ? label("排队下一回合") : waitingForCodex || !!awaitingReply ? label("排队发送") : label("发送回复");
-  const selectedModel = models.find((candidate) => candidate.id === model);
+  // A steering message uses the active turn. The draft selection is for the next turn only.
+  const observed = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i];
+      if (event?.kind === "turn_model" && event.model &&
+          (!steering || !session?.activeTurnId || session.activeTurnId === event.turnId)) return event;
+    }
+    if (!steering || !session?.activeTurnId || timeline.latestModel?.turnId === session.activeTurnId) return timeline.latestModel;
+  }, [events, steering, session?.activeTurnId, timeline.latestModel]);
+  const showDraftModel = !!model && (mobile || !steering);
+  const displayedModel = showDraftModel ? model : mobile ? undefined : observed?.model;
+  const selectedModel = models.find((candidate) => candidate.id === displayedModel);
+  const displayedEffort = showDraftModel ? reasoningEffort || selectedModel?.defaultReasoningEffort : mobile ? undefined : observed?.reasoningEffort;
   const draftHasImage = draft.some((file) => file.image);
   const stoppable = !!session && ["queued", "dispatching", "claimed", "running"].includes(session.status);
   const deleteDisabled = (stoppable && (session?.agent ?? "codex") === "codex") || busy || !!awaitingReply || deletionPending || deleteSending ||
@@ -1341,7 +1437,11 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
 
   const title = session ? sessionTitle(session) : location;
   const liveLabel = label(live === "live" ? "Hub 实时连接" : live === "offline" ? "Hub 重连中" : "正在连接 Hub…");
-  const liveChip = <Chip tone={live === "live" ? "good" : "neutral"}>{liveLabel}</Chip>;
+  const moreActions = <Action dense={!mobile} label={label("更多会话操作")} glyph="⋯" kind="quiet" onPress={() => {
+    if (Platform.OS === "web" && scroll.current) dialogTimeline.current = captureWebTimelinePosition(scroll.current);
+    Keyboard.dismiss();
+    setSessionMenu(true);
+  }} />;
   const sessionInfo = !!session && <Text style={common.muted}>{location} · {agentName(session.agent)} · {label(session.source === "manual" ? "本机开启" : "远程派活")} · {label(states[session.status] ?? session.status)}
     {canReply && session.online && !replyNeedsUpdate && !running && (textReplyOnly || codexService === "desktop") ? ` · ${label("可接收回复")}` : ""}
     {canReply && session.online && codexService === "worker" ? ` · ${label("本机 Codex 已连接")}` : ""}
@@ -1366,7 +1466,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
       }} />}
   </>;
   const reloadModels = () => setModelRevision((revision) => revision + 1);
-  const modelAction = canReply && !textReplyOnly && <ModelPickerButton name={selectedModel?.name || model || undefined} effort={reasoningEffort}
+  const modelAction = canReply && !textReplyOnly && <ModelPickerButton name={selectedModel?.name || displayedModel} effort={displayedEffort}
     compact={mobile} disabled={!composer.ready || composer.saving || busy || deletionPending || deleteSending}
     open={() => { Keyboard.dismiss(); reloadModels(); setChooseModel(true); }} />;
   const emptyModels = !session?.online ? "执行电脑离线，连接后可刷新模型列表。"
@@ -1374,17 +1474,17 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
       : "等待本机 Codex 提供模型列表";
   const inputProps = {
     value: text, onChangeText: setText, multiline: true, maxLength: composerTextLimit,
-    placeholderTextColor: colors.subtle, numberOfLines: mobile ? 1 : undefined,
+    placeholderTextColor: colors.subtle, numberOfLines: 1,
     onFocus: mobile ? () => setReplyFocused(true) : undefined,
     onBlur: mobile ? () => setReplyFocused(false) : undefined,
-    style: [styles.replyInput, mobile && styles.mobileReplyInput, mobile && replyFocused && !!text && styles.expandedReplyInput],
+    style: [styles.replyInput, mobile ? styles.mobileReplyInput : styles.desktopInput, mobile && replyFocused && !!text && styles.expandedReplyInput],
   };
-  const sendAction = <Action label={sendLabel} glyph={mobile ? "↑" : undefined} kind="primary" onPress={() => void sendReply()}
+  const sendAction = <Action label={sendLabel} dense={!mobile} glyph="↑" kind="primary" onPress={() => void sendReply()}
     disabled={!composerReady || (!text.trim() && (textReplyOnly || !draft.length))} />;
   const dictationTarget = task
     ? canFollowUp || session?.online ? task : ""
     : composerReady ? JSON.stringify([id, running, steering, session.activeTurnId]) : "";
-  const dictation = mobile && <DictationButton disabled={task ? busy || !composer.ready : !composerReady}
+  const dictation = <DictationButton desktop={!mobile} disabled={task ? busy || !composer.ready : !composerReady}
     sendTarget={dictationTarget} onDictated={applyDictation} onError={setReplyError} />;
   const reviewing = detailTab !== "chat";
   function openDetailTab(tab: typeof detailTabs[number]["id"]) {
@@ -1392,13 +1492,13 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
     setSessionMenu(false);
     setDetailTab(tab);
   }
-  const reviewTabs = <View accessibilityRole="tablist" style={mobile ? styles.mobileReviewNav : common.row}>
+  const reviewTabs = <View accessibilityRole="tablist" style={mobile ? styles.mobileReviewNav : styles.tools}>
     {detailTabs.map((tab) => <Action key={tab.id} label={label(tab.title)} kind="quiet" role="tab"
-      compact={mobile} selected={detailTab === tab.id} onPress={() => openDetailTab(tab.id)} />)}
+      dense={!mobile} compact={mobile} selected={detailTab === tab.id} onPress={() => openDetailTab(tab.id)} />)}
   </View>;
 
   return (
-    <View style={styles.detail}>
+    <View style={[styles.detail, !mobile && styles.desktopDetail]}>
       <View style={[styles.detailHeader, mobile && styles.mobileDetailHeader]}>
         {mobile ? <>
           <View style={styles.mobileTitleRow}>
@@ -1411,28 +1511,28 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
                 {!!session && <Text style={styles.mobileLocation} numberOfLines={1}>· {agentName(session.agent)} · {location}</Text>}
               </View>
             </View>
-            <Action label={label("更多会话操作")} glyph="⋯" kind="quiet" onPress={() => {
-              if (Platform.OS === "web" && scroll.current) dialogTimeline.current = captureWebTimelinePosition(scroll.current);
-              Keyboard.dismiss();
-              setSessionMenu(true);
-            }} />
+            {moreActions}
           </View>
           {reviewing && reviewTabs}
         </> : <>
-          <View style={common.row}>
-            <Action label={label(session?.originSessionId ? "返回原会话" : "返回会话")} kind="quiet" onPress={close} />
-            {liveChip}
-            {sessionActions}
+          <View style={styles.tools}>
+            <Action dense glyph="‹" label={label(session?.originSessionId ? "返回原会话" : "返回会话")} kind="quiet" onPress={close} />
+            <View style={styles.mobileTitleBody}>
+              <Text accessibilityRole="header" style={styles.desktopTitle} numberOfLines={1}>{title}</Text>
+              <View style={styles.mobileSubtitle}>
+                <Text style={[styles.mobileStatus, live === "live" && styles.liveStatus]}>{liveLabel}</Text>
+                {!!session && <Text numberOfLines={1} style={styles.mobileLocation}>· {location} · {agentName(session.agent)} · {label(states[session.status] ?? session.status)}</Text>}
+              </View>
+            </View>
+            {reviewTabs}
+            {moreActions}
           </View>
-          <Text accessibilityRole="header" style={common.section} numberOfLines={2}>{title}</Text>
-          {sessionInfo}
-          {reviewTabs}
         </>}
         {!!deletion && <Notice danger={deletion.state === "failed"} message={deletion.detail ??
           (deletion.state === "queued" ? label("删除请求已提交，等待电脑接收") :
             deletion.state === "sending" ? label("正在等待本机删除结果") : deletion.state === "failed" ? label("删除失败") : label("删除结果待确认"))} />}
       </View>
-      {((mobile && sessionMenu) || showDispatches) && <Dialog bottom={mobile}
+      {(sessionMenu || showDispatches) && <Dialog bottom={mobile}
         title={label(showDispatches ? "本会话派活" : "会话详情")} maxWidth={showDispatches ? 540 : undefined}
         bodyKey={showDispatches ? "dispatches" : "menu"} close={() => { setSessionMenu(false); setShowDispatches(false); }}>
         {showDispatches ? <SessionDispatches api={api} id={id} open={(task) => { setShowDispatches(false); openTask(task); }}
@@ -1441,7 +1541,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
             <Text style={common.label}>{title}</Text>
             {sessionInfo}
           </View>
-          <View style={styles.sessionMenuReview}>
+          {mobile && <View style={styles.sessionMenuReview}>
             {detailTabs.filter((tab) => tab.id !== "chat").map((tab) => {
               const name = label(tab.id === "changes" ? "查看改动" : "查看报告");
               return <Pressable key={tab.id} accessibilityRole="button" accessibilityLabel={name}
@@ -1450,7 +1550,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
                 <Text accessible={false} style={styles.sessionMenuChevron}>›</Text>
               </Pressable>;
             })}
-          </View>
+          </View>}
           <View style={common.row}>{sessionActions}</View>
         </>}
       </Dialog>}
@@ -1487,7 +1587,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
         canDraft={!deletionPending && (!!canReply || canFollowUp || (!!task && running))}
         append={appendCodeReview} copy={(note) => void copyMessage("code-review", note)} />}
       {detailTab === "reports" && <SessionReports api={api} sessionId={id} />}
-      <ScrollView ref={scroll} testID="session-timeline" style={[styles.scroll, detailTab !== "chat" && styles.hidden]} contentContainerStyle={styles.timeline} keyboardShouldPersistTaps="handled"
+      <ScrollView ref={scroll} testID="session-timeline" style={[styles.scroll, detailTab !== "chat" && styles.hidden]} contentContainerStyle={[styles.timeline, !mobile && styles.readingColumn]} keyboardShouldPersistTaps="handled"
         // React Native Web dismisses the keyboard on programmatic scrolls, including following the latest message.
         keyboardDismissMode={mobile && Platform.OS !== "web" ? "on-drag" : undefined}
         maintainVisibleContentPosition={Platform.OS === "web" ? undefined : { minIndexForVisible: hasTimelineControls ? 1 : 0 }}
@@ -1516,7 +1616,10 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
             {!!timeline.olderError && <Notice message={timeline.olderError} danger />}
           </View>}
         </View>}
-        {!events.length && (timeline.loadFailed ? <View style={common.row}>
+        {!events.length && (timeline.slowSince && !timeline.loaded
+          ? <OverviewRetry section={t("recentMessages")} fault={{ attempt: 0,
+            progress: { started: timeline.slowSince, retryNow: timeline.retryLoad } }} />
+          : timeline.loadFailed ? <View style={common.row}>
           <Empty text={label("最近消息暂未加载，正在重试")} />
           <Action label={label("重新加载消息")} onPress={timeline.retryLoad} />
         </View> : <Empty text={timeline.loaded ? label("还没有会话消息。") : label("正在加载最近消息…")} />)}
@@ -1549,15 +1652,15 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
             {stopRequest?.turn === stopTarget && stopTimedOut && !stopReceipt && <Text style={common.muted}>{label("尚未收到停止回执")}</Text>}
           </View>
           {!!stopTarget && (stopConfirm === stopTarget ? <>
-            <Action label={label("取消停止")} kind="quiet" onPress={() => setStopConfirm("")} />
-            <Action label={label("确认停止")} kind="danger" onPress={() => void stopTurn()} />
+            <Action dense={!mobile} label={label("取消停止")} kind="quiet" onPress={() => setStopConfirm("")} />
+            <Action dense={!mobile} label={label("确认停止")} kind="danger" onPress={() => void stopTurn()} />
           </> : <Action
-            label={stopSending ? label("正在发送…") : stopPending ? (stopReceipt ? label("已请求停止") : label("等待停止回执…")) : task ? label("停止任务") : label("停止当前回合")}
+            dense={!mobile} label={stopSending ? label("正在发送…") : stopPending ? (stopReceipt ? label("已请求停止") : label("等待停止回执…")) : task ? label("停止任务") : label("停止当前回合")}
             kind="danger" disabled={busy || stopSending || !!stopPending} onPress={() => setStopConfirm(stopTarget)} />)}
         </View>
       )}
       {!!canReply && (
-        <View style={[styles.composer, mobile && styles.mobileComposer, detailTab !== "chat" && styles.hidden]}>
+        <View style={[styles.composer, mobile ? styles.mobileComposer : styles.desktopComposer, detailTab !== "chat" && styles.hidden]}>
           {!!replyError && <Notice message={replyError} danger />}
           {replyNeedsUpdate && <Notice message={label("Worker 需要更新。可先保存消息，更新后在发送记录里确认发送。")} />}
           {waitingForCodex && <Notice message={label("回复会保存在 Hub，等本机 Codex 就绪后发送。")} />}
@@ -1569,38 +1672,41 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
           </View>}
           {presenceKnown && !session.online && !localReply && !replyNeedsUpdate &&
             <Text style={common.muted}>{label(peerOnline ? "电脑已连接另一台 Hub，普通回复可排队发送" : "电脑离线，普通回复可排队等待上线（24 小时）")}</Text>}
-          <View style={[styles.replyBox, mobile && styles.mobileReplyBox]}>
+          <View testID="reply-box" style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox]}>
             {!!composer.error && <Notice danger message={composer.error} />}
-            {composer.saving ? <Text style={common.muted}>{label("正在保存草稿附件…")}</Text> : composer.persisted && <Text style={common.muted}>{label("草稿已保存在此设备")}</Text>}
+            {composer.saving ? <Text style={common.muted}>{label("正在保存草稿附件…")}</Text> : mobile && composer.persisted && <Text style={common.muted}>{label("草稿已保存在此设备")}</Text>}
             {textReplyOnly ? <View style={mobile ? styles.mobileReplyRow : undefined}>
               <TextInput {...inputProps} accessibilityLabel={label("给原会话发指令")} editable={composer.ready && !busy && !deletionPending && !deleteSending}
                 placeholder={running ? label("给下一回合留言…") : mobile ? label("回复…") : label("继续这条 {p0} 会话…", { p0: agentName(session.agent) })} />
-              {dictation}
-              <View style={!mobile && styles.replySendRow}>{sendAction}</View>
+              {mobile && dictation}
+              <View style={!mobile && styles.replySendRow}>{!mobile && dictation}{sendAction}</View>
             </View> : <AttachmentPicker disabled={!composerReady} onPick={addFiles} onSend={sendReply} onError={setReplyError}>
               {(pick) => {
-                const attach = <Action label={label("添加附件")} glyph={mobile ? "+" : undefined} disabled={!composerReady} onPress={pick} />;
+                const attach = <Action label={label("添加附件")} dense={!mobile} kind={mobile ? "secondary" : "quiet"} glyph="+" disabled={!composerReady} onPress={pick} />;
                 const input = <TextInput {...inputProps} accessibilityLabel={label("给原会话发指令")} editable={composer.ready && !busy && !deletionPending && !deleteSending}
                   placeholder={steering ? (mobile ? `${label("插话")}…` : label("插话：给当前回合追加指令…"))
                     : running ? label("给下一回合留言…") : mobile ? label("回复…") : label("继续这条 Codex 会话…")} />;
-                const files = draft.length > 0 && <ScrollView style={styles.draftList} contentContainerStyle={common.row} keyboardShouldPersistTaps="handled">
-                  {draft.map((file) => <DraftPreview key={file.id} file={file} disabled={!composerReady} remove={() => {
+                const files = draft.length > 0 && <ScrollView style={[styles.draftList, !mobile && styles.desktopDraftList]} contentContainerStyle={common.row} keyboardShouldPersistTaps="handled">
+                  {draft.map((file) => <DraftPreview dense={!mobile} key={file.id} file={file} disabled={!composerReady} remove={() => {
                     composer.removeFile(file.id);
                     setReplyError("");
                   }} />)}
                 </ScrollView>;
-                return <View style={styles.replyFields}>
+                return <View style={mobile ? styles.replyFields : undefined}>
                   {mobile ? <>
                     {files}
                     <View style={styles.mobileReplyRow}>{attach}{input}{dictation}{modelAction}{sendAction}</View>
                   </> : <>
                     {input}
                     {files}
-                    <View style={common.row}>
+                    <View style={styles.tools}>
                       {attach}
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        {composer.persisted && <Text numberOfLines={1} style={styles.hint}>{label("草稿已保存在此设备")}</Text>}
+                      </View>
                       {modelAction}
-                      <View style={{ flex: 1 }} />
-                      {Platform.OS === "web" && width >= 1000 && <Text style={common.muted}>Ctrl+Enter</Text>}
+                      {Platform.OS === "web" && width >= 1000 && <Text style={styles.hint}>Ctrl+Enter</Text>}
+                      {dictation}
                       {sendAction}
                     </View>
                   </>}
@@ -1663,15 +1769,16 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
           disabled={!composerReady || replyNeedsUpdate} onPress={() => void confirmResend()} />
       </Dialog>}
       {!!task && (running || canFollowUp) && (
-        <View style={[styles.composer, mobile && styles.mobileComposer, detailTab !== "chat" && styles.hidden]}>
+        <View style={[styles.composer, mobile ? styles.mobileComposer : styles.desktopComposer, detailTab !== "chat" && styles.hidden]}>
           {!!replyError && <Notice message={replyError} danger />}
           {canFollowUp && <Text style={common.muted}>{label("将在同一项目新建任务，带上原问题和最近输出的摘录。")}</Text>}
-          <View style={[styles.replyBox, mobile && styles.mobileReplyBox, mobile && styles.mobileReplyRow]}>
+          <View testID="reply-box" style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox, mobile && styles.mobileReplyRow]}>
             <TextInput {...inputProps} editable={!busy && !deletionPending && composer.ready} accessibilityLabel={label(canFollowUp ? "继续追问" : "追加指令")}
               placeholder={canFollowUp ? label("继续追问…") : session?.agent === "claude-code" ? label("当前回合结束后发送…") : label("给当前回合追加指令…")} />
-            {dictation}
+            {mobile && dictation}
             <View style={!mobile && styles.replySendRow}>
-              <Action label={label(canFollowUp ? "发送追问" : "发送追加指令")} glyph={mobile ? "↑" : undefined} kind="primary"
+              {!mobile && dictation}
+              <Action label={label(canFollowUp ? "发送追问" : "发送追加指令")} dense={!mobile} glyph="↑" kind="primary"
                 onPress={() => canFollowUp ? void sendFollowup() : void send({ kind: "steer", text: text.trim() })}
                 disabled={(!canFollowUp && !session?.online) || busy || !text.trim() || !composer.ready || deletionPending || deleteSending} />
             </View>
@@ -1867,12 +1974,12 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
         </>}
         {!!device && <>
           {!device.online && <Text style={common.muted}>{label("任务会在电脑上线后执行。")}</Text>}
-          <View style={mobile ? styles.mobileReplyRow : undefined}>
-            <View style={mobile ? styles.mobileTaskPrompt : undefined}>
+          <View testID="dispatch-prompt" style={styles.mobileReplyRow}>
+            <View style={styles.mobileTaskPrompt}>
               <Field label={label("任务指令")} value={prompt} onChangeText={setPrompt} multiline maxLength={composerTextLimit} placeholder={label("描述要执行的工作")} />
             </View>
-            {mobile && <DictationButton disabled={busy} sendTarget={agent && project ? JSON.stringify([device.id, agent, project.id]) : ""}
-              onDictated={applyDictation} onError={setError} />}
+            <DictationButton desktop={!mobile} disabled={busy} sendTarget={agent && project ? JSON.stringify([device.id, agent, project.id]) : ""}
+              onDictated={applyDictation} onError={setError} />
           </View>
         </>}
         {!projects.length && device && <>
@@ -1975,18 +2082,32 @@ const styles = StyleSheet.create({
   mark: { color: colors.ink, fontSize: 12, fontWeight: "800" },
   product: { color: colors.text, fontSize: 19, fontWeight: "700" },
   entrance: { color: colors.accent, fontWeight: "700" },
-  navDesktop: { backgroundColor: colors.panel, flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingVertical: 6, gap: 8, borderBottomColor: colors.line, borderBottomWidth: 1 },
+  panelToggle: { width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 8 },
+  panelIcon: { width: 18, height: 15, borderWidth: 1.5, borderColor: colors.text, borderRadius: 4, overflow: "hidden" },
+  panelPane: { height: "100%", width: 6, borderRightWidth: 1.5, borderRightColor: colors.text },
+  panelVisible: { backgroundColor: colors.line },
+  desktopHeader: { paddingHorizontal: 14, paddingVertical: 5, gap: 12 },
+  smallMark: { width: 30, height: 30, borderRadius: 8 },
+  smallProduct: { fontSize: 16, lineHeight: 19 },
+  navDesktop: { flexDirection: "row", alignItems: "center", gap: 3, marginLeft: 8 },
+  tools: { flexDirection: "row", alignItems: "center", gap: 5 },
+  desktopTitle: { fontSize: 16, lineHeight: 21, color: colors.text, fontWeight: "600" },
+  desktopDetail: { backgroundColor: colors.panel },
+  readingColumn: { width: "100%", maxWidth: 940, alignSelf: "center" },
+  desktopComposer: { width: "100%", maxWidth: 940, alignSelf: "center", borderTopWidth: 0, paddingHorizontal: 14, paddingTop: 4, paddingBottom: 10, gap: 4 },
+  desktopReplyBox: { padding: 5, borderRadius: 18, backgroundColor: colors.panel },
+  desktopInput: { minHeight: 34, paddingVertical: 5, paddingHorizontal: 9, fontSize: 15 },
+  hint: { fontSize: 12, color: colors.subtle },
   navMobile: { flexDirection: "row", paddingHorizontal: 8, paddingVertical: 4, gap: 6, borderTopColor: colors.line, borderTopWidth: 1, backgroundColor: colors.panel },
   mobileNavItem: { flex: 1, minWidth: 0 },
   content: { flex: 1, minHeight: 0 },
   scroll: { flex: 1, minHeight: 0 },
-  sidebar: { width: 404, flexShrink: 0, minHeight: 0, borderRightColor: colors.line, borderRightWidth: 1 },
+  sidebar: { width: "26%", minWidth: 290, maxWidth: 356, flexShrink: 0, minHeight: 0, borderRightColor: colors.line, borderRightWidth: 1 },
   desktopNavActions: { flexDirection: "row", alignItems: "center", gap: 8, marginLeft: "auto" },
   hidden: { display: "none" },
   page: { padding: 16, gap: 11, maxWidth: 980, width: "100%", alignSelf: "center" },
   board: { gap: 10, paddingTop: 0, paddingBottom: 24, maxWidth: 840 },
-  listHeader: { gap: 7, width: "100%", maxWidth: 840, alignSelf: "center", paddingTop: 14, paddingBottom: 10, paddingHorizontal: 16 },
-  compactListHeader: { gap: 4, paddingTop: 8, paddingBottom: 8 },
+  listHeader: { gap: 4, width: "100%", maxWidth: 840, alignSelf: "center", paddingVertical: 8, paddingHorizontal: 16 },
   listHeaderLine: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   listHeading: { minWidth: 0, flexShrink: 1, gap: 2 },
   boardTitle: { color: colors.text, fontSize: 22, lineHeight: 28, fontWeight: "700" },
@@ -1998,7 +2119,7 @@ const styles = StyleSheet.create({
   scopeButton: { minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6, paddingHorizontal: 10, borderWidth: 1, borderRadius: 10, borderColor: colors.line, backgroundColor: colors.panel },
   scopeFilter: { flex: 1 },
   spaceSwitch: { flexShrink: 1, minWidth: 44, maxWidth: "46%" },
-  desktopSpaceSwitch: { maxWidth: 240 },
+  desktopSpaceSwitch: { minHeight: 32, maxWidth: 155, borderRadius: 8 },
   scopePressed: { backgroundColor: colors.raised },
   scopeValue: { minWidth: 0, flexShrink: 1, color: colors.text, fontSize: 14, fontWeight: "600" },
   searchBox: { flexDirection: "row", alignItems: "center", backgroundColor: colors.panel, borderColor: colors.line, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, gap: 9 },
@@ -2006,6 +2127,7 @@ const styles = StyleSheet.create({
   searchInput: { minWidth: 0, flex: 1, minHeight: 45, paddingVertical: 10, color: colors.text, fontSize: 15 },
   pending: { borderRadius: 12, backgroundColor: colors.amberWash, flexDirection: "row", alignItems: "center", padding: 11, gap: 8 },
   pendingBody: { minWidth: 0, flex: 1, gap: 3 },
+  retryRow: { flexWrap: "wrap", minHeight: 52, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: colors.raised, borderRadius: 10 },
   pendingTitle: { color: colors.amber, fontSize: 15, fontWeight: "700" },
   sessionList: { overflow: "hidden", borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.panel },
   sessionRow: { paddingVertical: 9, paddingHorizontal: 11, gap: 4, borderLeftWidth: 3, borderLeftColor: "transparent" },
@@ -2050,12 +2172,13 @@ const styles = StyleSheet.create({
   replyBox: { borderRadius: 13, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.bg, padding: 7 },
   mobileReplyBox: { padding: 2 },
   replyFields: { gap: 6 },
-  replySendRow: { flexDirection: "row", justifyContent: "flex-end" },
+  replySendRow: { flexDirection: "row", gap: 5, justifyContent: "flex-end" },
   mobileReplyRow: { position: "relative", flexDirection: "row", alignItems: "flex-end", gap: 4 },
   mobileTaskPrompt: { flex: 1, minWidth: 0 },
   replyInput: { minHeight: 46, maxHeight: 108, paddingHorizontal: 6, paddingVertical: 7, textAlignVertical: "top", color: colors.text, fontSize: 16, lineHeight: 22 },
   mobileReplyInput: { flexGrow: 1, flexBasis: 0, minWidth: 0, height: 44, minHeight: 44, paddingVertical: 10 },
   expandedReplyInput: { height: 88 },
+  desktopDraftList: { maxHeight: 78, paddingHorizontal: 5 },
   draftList: { maxHeight: 102 },
   banner: { paddingHorizontal: 14, paddingVertical: 6, backgroundColor: colors.raised },
   chosenCard: { borderColor: colors.accent },

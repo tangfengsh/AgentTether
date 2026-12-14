@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,6 +182,9 @@ func (s *Server) openLocalReport(w http.ResponseWriter, r *http.Request) {
 		reportError(status, reason)
 		return
 	}
+	if input.LocalFile != "" && source.FromMessage {
+		source.MessageFile = target.String()
+	}
 	now := time.Now()
 	ticket := protocol.Token()
 	view := reportView{origin: s.appOrigin(r), prefix: localReportView + ticket, key: protocol.Token(),
@@ -277,7 +281,8 @@ func (s *Server) awaitLocalReport(w http.ResponseWriter, r *http.Request, grant 
 		if result.status < 200 || result.status >= 300 {
 			reason := localReportFailure(result.status)
 			if grant.view.file && result.status == http.StatusForbidden {
-				reason = "执行电脑仅允许读取这条会话已共享工作区中的文件。"
+				file, _ := protocol.SessionFilePath(target)
+				reason = fmt.Sprintf("执行电脑拒绝读取「%s」（403）。请从原会话直接打开文件链接，并检查执行电脑上的 Worker 版本和会话共享状态。敏感文件和跨目录资源无法预览。", path.Base(file))
 			} else if protocol.IsLANReportURL(target) && result.status == http.StatusForbidden {
 				reason = "局域网报告须由原会话的执行电脑提供。"
 			}

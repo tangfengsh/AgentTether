@@ -6,6 +6,10 @@ AgentTether 把自建 Hub 和 Windows、macOS 上的 Worker 连起来。你可�
 
 [快速安装](#从源码快速开始) · [如何升级](#如何升级) · [部署方式](#选哪种部署) · [连接设备](#手机和-worker) · [鸿蒙更新](#鸿蒙-app-更新) · [开发测试](README.md#verification) · [MIT 许可证](LICENSE)
 
+**Windows 一键启动 Hub + Worker**　打开[测试版下载页](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)，下载并核对同一构建号的 `AgentTether-Start-构建号.cmd`，用普通用户双击。它会自动选择 x64 或 ARM64，下载并校验安装包，打开本机管理页，无需 Git、Docker 或 WSL。
+
+首次登录使用窗口提示的 `hub.env` 中的管理员令牌，本机 CA 在同目录的 `admin-tls/root.crt`。在「设备 → 添加电脑」复制一次性安装命令，粘贴到启动器完成绑定。请保留 Hub 窗口。下次双击同一启动器即可复用 `%LOCALAPPDATA%\AgentTetherQuickStart\data`。此模式仅监听本机 19443 端口。已有 Hub 时只需在其「设备」页添加 Worker。
+
 ## 下载客户端
 
 [打开测试版下载页](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)，按平台选择附件，并核对同一构建号的 SHA-256 校验值。已有 Hub 只需下载客户端。首次部署 Hub 请用下方的安装包。

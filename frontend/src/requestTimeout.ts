@@ -1,3 +1,6 @@
+// Per read, including response decoding. Retry delays are separate.
+export const hubReadTimeoutMs = 60_000;
+
 export class RequestTimeoutError extends Error {
   constructor() {
     super("Hub 请求超时");

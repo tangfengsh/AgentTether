@@ -127,8 +127,8 @@ func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/app/login-sessions/{id}", s.loginManagement(s.revokeAppSession))
 	mux.HandleFunc("POST /v1/app/logout", s.operator(s.appLogout))
 	mux.HandleFunc("POST /v1/app/live-ticket", s.operator(s.appLiveTicket))
-	mux.HandleFunc("GET /v1/app/devices", s.operator(s.list))
-	mux.HandleFunc("GET /v1/app/spaces", s.operator(s.listSpaces))
+	mux.HandleFunc("GET /v1/app/devices", s.dashboardRead(s.list))
+	mux.HandleFunc("GET /v1/app/spaces", s.dashboardRead(s.listSpaces))
 	mux.HandleFunc("POST /v1/app/spaces", s.operator(s.createSpace))
 	mux.HandleFunc("PATCH /v1/app/spaces/{id}", s.operator(s.renameSpace))
 	mux.HandleFunc("DELETE /v1/app/spaces/{id}", s.operator(s.deleteSpace))
@@ -141,14 +141,14 @@ func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/app/installers/windows-x64.zip", s.operator(s.downloadWindowsWorker))
 	mux.HandleFunc("GET "+harmonyReleasePrefix+"latest", s.operator(s.latestHarmonyRelease))
 	mux.HandleFunc("GET "+harmonyReleasePrefix+"{release}/{asset}", s.harmonyReleaseAsset)
-	mux.HandleFunc("GET /v1/app/sessions", s.operator(s.sessions))
-	mux.HandleFunc("GET /v1/app/session-projects", s.operator(s.sessionProjects))
-	mux.HandleFunc("GET /v1/app/session-agents", s.operator(s.sessionAgents))
-	mux.HandleFunc("GET /v1/app/sessions/{id}", s.operator(s.sessionSummary))
+	mux.HandleFunc("GET /v1/app/sessions", s.dashboardRead(s.sessions))
+	mux.HandleFunc("GET /v1/app/session-projects", s.dashboardRead(s.sessionProjects))
+	mux.HandleFunc("GET /v1/app/session-agents", s.dashboardRead(s.sessionAgents))
+	mux.HandleFunc("GET /v1/app/sessions/{id}", s.dashboardRead(s.sessionSummary))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/subagents", s.operator(s.sessionSubagents))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/events", s.operator(s.sessionEvents))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/dispatches", s.operator(s.sessionDispatches))
-	mux.HandleFunc("GET /v1/app/sessions/{id}/timeline", s.operator(s.sessionTimeline))
+	mux.HandleFunc("GET /v1/app/sessions/{id}/timeline", s.dashboardRead(s.sessionTimeline))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/diff", s.operator(s.sessionDiff))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/reports", s.operator(s.sessionReports))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/local-report", s.operator(s.openLocalReport))
@@ -164,11 +164,21 @@ func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/app/sessions/{id}/attachments", s.operator(s.uploadAppAttachment))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/attachments/{attachment}", s.operator(s.appAttachment))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/models", s.operator(s.sessionModels))
-	mux.HandleFunc("GET /v1/app/approvals", s.operator(s.approvals))
+	mux.HandleFunc("GET /v1/app/approvals", s.dashboardRead(s.approvals))
 	mux.HandleFunc("POST /v1/app/sessions/{id}/approvals/{approval}/decision", s.operator(s.createDesktopDecision))
 	mux.HandleFunc("POST /v1/app/tasks", s.operator(s.createTask))
 	mux.HandleFunc("GET /v1/app/tasks/{id}", s.operator(s.getTask))
 	mux.HandleFunc("POST /v1/app/tasks/{id}/controls", s.operator(s.controlTask))
+}
+
+// Leave room for the client's 60s read budget on listeners with a short
+// default write deadline. Keep other routes (including mutations) unchanged.
+func (s *Server) dashboardRead(next http.HandlerFunc) http.HandlerFunc {
+	handle := s.operator(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(65 * time.Second))
+		handle(w, r)
+	}
 }
 
 func (s *Server) operator(next http.HandlerFunc) http.HandlerFunc {

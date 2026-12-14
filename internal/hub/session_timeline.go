@@ -25,10 +25,11 @@ type timelineCursor struct {
 }
 
 type timelinePage struct {
-	Events  []protocol.Event `json:"events"`
-	Before  *timelineCursor  `json:"before,omitempty"`
-	Through int64            `json:"through"`
-	ByTime  bool             `json:"byTime,omitempty"`
+	LatestModel *protocol.Event  `json:"latestModel,omitempty"`
+	Events      []protocol.Event `json:"events"`
+	Before      *timelineCursor  `json:"before,omitempty"`
+	Through     int64            `json:"through"`
+	ByTime      bool             `json:"byTime,omitempty"`
 }
 
 func (s *Server) sessionTimeline(w http.ResponseWriter, r *http.Request) {
@@ -141,5 +142,23 @@ func (s *Server) readTimelinePage(ctx context.Context, sessionID string, before 
 		bytes += len(body)
 	}
 	slices.Reverse(page.Events)
-	return page, rows.Err()
+	if err = rows.Close(); err != nil {
+		return page, err
+	}
+	if err = rows.Err(); err != nil {
+		return page, err
+	}
+	// Long turns can push the model outside the first page. Keep it separate from message pagination.
+	if !managed && before == nil && page.Before != nil {
+		var body string
+		err = tx.QueryRowContext(ctx, "SELECT body FROM observed_events WHERE session_id=? AND json_extract(body,'$.kind')='turn_model' ORDER BY "+order+" LIMIT 1", reference).Scan(&body)
+		if err == nil {
+			if err = json.Unmarshal([]byte(body), &page.LatestModel); err != nil {
+				return page, err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return page, err
+		}
+	}
+	return page, nil
 }

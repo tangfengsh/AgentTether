@@ -1,5 +1,48 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+test("Harmony settings hand off the primary login through the shell", async ({ page }, info) => {
+  const home = process.env.AGENTTETHER_UI_PAIR_HOME;
+  const office = process.env.AGENTTETHER_UI_PAIR_OFFICE;
+  const code = process.env.AGENTTETHER_UI_PAIR_HARMONY_CODE;
+  test.skip(!home || !office || !code, "requires the isolated Hub pair fixture");
+  if (!home || !office || !code) throw new Error("Missing Harmony pairing fixture");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => { window.AgentTetherHarmony = { requestNotifications() {} }; });
+  await page.goto(`${home}/#pair=${code}`);
+  await page.getByRole("button", { name: "确认登录", exact: true }).click();
+  const settings = page.getByRole("button", { name: "设置", exact: true });
+  await settings.click();
+  const profile = await (await page.request.get(home + "/v1/app/me")).json();
+  expect(profile.hubPair.browserReady).toBeFalsy();
+  const switchHub = page.getByRole("button", { name: "切换到备用 Hub", exact: true });
+  await expect(page.getByRole("button", { name: "配对另一台 Hub", exact: true })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("harmony-switch-settings.png") });
+  await switchHub.click();
+  await expect(page.getByText("请更新鸿蒙 App 后再切换 Hub。", { exact: true })).toBeVisible();
+  expect(new URL(page.url()).origin).toBe(home);
+
+  // Chromium substitutes for ArkWeb. Record the native call and simulate loading its verified target.
+  await page.exposeFunction("openVerifiedHub", (target: string, pairID: string) => {
+    const address = new URL(target);
+    expect(pairID).toBe(profile.hubPair.id);
+    expect(address.origin).toBe(office);
+    expect(address.searchParams.get("hub")).toBe("stay");
+    expect(address.hash).toMatch(/^#hub-pair=[\w-]+$/);
+  });
+  await page.evaluate(() => {
+    window.AgentTetherHarmony!.switchPairedHub = async (target, pairID) => {
+      await (window as unknown as { openVerifiedHub(target: string, pairID: string): Promise<void> }).openVerifiedHub(target, pairID);
+      window.location.assign(target);
+      return true;
+    };
+  });
+  await switchHub.click();
+  await expect(page.getByText("备用 Hub", { exact: true })).toBeVisible();
+  expect((await (await page.request.get(office + "/v1/app/me")).json()).replyScope).toBe(profile.replyScope);
+  await page.screenshot({ path: info.outputPath("harmony-standby-signed-in.png") });
+});
+
 test("Windows desktop paired at standby uses the primary and keeps its public login when it fails over", async ({ page, browser }) => {
   const home = process.env.AGENTTETHER_UI_PAIR_HOME;
   const office = process.env.AGENTTETHER_UI_PAIR_OFFICE;
@@ -170,24 +213,30 @@ test("paired mobile launcher keeps its login and selected space through public H
     const cache = await caches.open("agenttether-hub-pair-launcher-v1");
     return !!await cache.match(location.origin + "/") && (await cache.keys()).some((asset) => asset.url.includes("/_expo/static/"));
   });
-  await page.goto(`${office}/#pair=${code}`);
+  await page.goto(`${home}/#pair=${code}`);
   await page.getByRole("button", { name: "确认登录", exact: true }).click();
-  await expect(label(page, "备用 Hub")).toBeVisible();
-  await expect.poll(() => cached(page)).toBe(true);
-  const officeProfile = await (await page.request.get(office + "/v1/app/me")).json();
-  expect((await page.request.get(home + "/v1/app/me")).status()).toBe(401);
-
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  const handoff = page.waitForRequest((request) => request.url() === home + "/v1/app/hub-pair/browser");
-  await page.getByRole("button", { name: "配对另一台 Hub", exact: true }).click();
-  const transfer = (await handoff).postDataJSON();
   await expect(label(page, "主 Hub")).toBeVisible();
   await expect.poll(() => cached(page)).toBe(true);
   const homeProfile = await (await page.request.get(home + "/v1/app/me")).json();
-  expect(homeProfile.replyScope).toBe(officeProfile.replyScope);
-  expect((await page.request.post(home + "/v1/app/hub-pair/browser", { data: transfer, headers: { Origin: home } })).status()).toBe(401);
-  await expect.poll(async () => (await (await page.request.get(office + "/v1/app/me")).json()).hubPair.browserReady).toBe(true);
+  expect(homeProfile.hubPair.browserReady).toBeFalsy();
+  expect((await page.request.get(office + "/v1/app/me")).status()).toBe(401);
 
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("button", { name: "配对另一台 Hub", exact: true })).toHaveCount(0);
+  const handoff = page.waitForRequest((request) => request.url() === office + "/v1/app/hub-pair/browser");
+  await page.getByRole("button", { name: "切换到备用 Hub", exact: true }).click();
+  const transfer = (await handoff).postDataJSON();
+  await expect(label(page, "备用 Hub")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("hub")).toBe("stay");
+  await expect.poll(() => cached(page)).toBe(true);
+  const officeProfile = await (await page.request.get(office + "/v1/app/me")).json();
+  expect(officeProfile.replyScope).toBe(homeProfile.replyScope);
+  expect((await page.request.post(office + "/v1/app/hub-pair/browser", { data: transfer, headers: { Origin: office } })).status()).toBe(401);
+  await expect.poll(async () => (await (await page.request.get(home + "/v1/app/me")).json()).hubPair.browserReady).toBe(true);
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "切换到主 Hub", exact: true }).click();
+  await expect(label(page, "主 Hub")).toBeVisible();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "切换到备用 Hub", exact: true }).click();
   await expect(label(page, "备用 Hub")).toBeVisible();

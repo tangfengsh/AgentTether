@@ -55,6 +55,9 @@ CREATE INDEX IF NOT EXISTS observed_codex_subagent_session ON observed_events(se
 CREATE INDEX IF NOT EXISTS observed_event_timeline ON observed_events(
 	session_id,` + observedEventTime + ` DESC,seq DESC
 );
+CREATE INDEX IF NOT EXISTS observed_event_models ON observed_events(
+    session_id,` + observedEventTime + ` DESC,seq DESC
+) WHERE json_extract(body,'$.kind')='turn_model';
 CREATE INDEX IF NOT EXISTS observed_event_recent_messages ON observed_events(
 	session_id,COALESCE(json_extract(body,'$.createdAt'),0) DESC,seq DESC
 ) WHERE json_extract(body,'$.kind') IN ('output','progress','user_message','user_reply');
@@ -75,7 +78,7 @@ const workerNeedsReplyUpdate = `EXISTS(SELECT 1 FROM device_reply_inbox
 const legacyClaudeCommand = `(trim(json_extract(e.body,'$.text')) GLOB '<command-*'
 	OR trim(json_extract(e.body,'$.text')) GLOB '<local-command-*')`
 
-const legacyClaudeExit = `EXISTS(SELECT 1 FROM observed_events e WHERE e.session_id=s.id
+const legacyClaudeExit = `EXISTS(SELECT 1 FROM observed_events e INDEXED BY observed_event_timeline WHERE e.session_id=s.id
 	AND json_extract(e.body,'$.kind')='user_message'
 	AND trim(json_extract(e.body,'$.text')) GLOB '<command-name>/exit</command-name>*'
 	AND ` + observedEventTime + `>=s.status_at)`
@@ -89,8 +92,9 @@ const manualSessions = `SELECT s.id,s.native_id,s.device_id,s.project_id,
 			COALESCE(source.agent,'codex'),COALESCE(source.workspace,'')
 		FROM observed_sessions s LEFT JOIN observed_session_sources source ON source.session_id=s.id
 		WHERE (source.agent IS NOT 'claude-code' OR NOT (` + legacyClaudeExit + ` AND NOT EXISTS (
-			SELECT 1 FROM observed_events e WHERE e.session_id=s.id
-			AND json_extract(e.body,'$.kind') IN ('user_message','user_reply','output')
+			SELECT 1 FROM observed_events e INDEXED BY observed_event_recent_messages WHERE e.session_id=s.id
+			AND json_extract(e.body,'$.kind') IN ('output','progress','user_message','user_reply')
+			AND json_extract(e.body,'$.kind')<>'progress'
 			AND trim(json_extract(e.body,'$.text'))<>'' AND NOT ` + legacyClaudeCommand + `
 		)))`
 
@@ -600,7 +604,8 @@ func applyObservedEvent(ctx context.Context, tx *sql.Tx, device string, e protoc
 	if e.Agent != "" && !protocol.ValidAgent(e.Agent) {
 		return errors.New("unknown observed agent")
 	}
-	if e.Kind == "turn_model" && (e.TurnID == "" || !protocol.ValidCodexModel(e.Model)) {
+	if e.Kind == "turn_model" && (e.TurnID == "" || !protocol.ValidCodexModel(e.Model) ||
+		(e.ReasoningEffort != "" && !protocol.ValidCodexReasoningEffort(e.ReasoningEffort))) {
 		return errors.New("invalid observed model")
 	}
 	var authorized int

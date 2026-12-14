@@ -48,6 +48,7 @@ type rolloutRecord struct {
 		Inherited    int              `json:"subagent_history_start_ordinal"`
 		TurnID       string           `json:"turn_id"`
 		Model        string           `json:"model"`
+		Effort       string           `json:"effort"`
 		Role         string           `json:"role"`
 		Phase        string           `json:"phase"`
 		Content      []rolloutInput   `json:"content"`
@@ -476,6 +477,9 @@ func projectRollout(r rolloutRecord) (protocol.Event, bool) {
 	case "turn_context":
 		if event.TurnID != "" && protocol.ValidCodexModel(p.Model) {
 			event.Kind, event.Model = "turn_model", p.Model
+			if protocol.ValidCodexReasoningEffort(p.Effort) {
+				event.ReasoningEffort = p.Effort
+			}
 		}
 	case "event_msg":
 		switch p.Type {

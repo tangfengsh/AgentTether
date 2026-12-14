@@ -142,8 +142,8 @@ func (s *Server) workflowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/app/workflow-bots/{id}", s.operator(s.removeWorkflowBot))
 	mux.HandleFunc("GET /v1/app/workflow-project-locations", s.operator(s.workflowLocations))
 	mux.HandleFunc("POST /v1/app/workflows", s.operator(s.createWorkflow))
-	mux.HandleFunc("GET /v1/app/workflows/{id}", s.operator(s.getWorkflow))
-	mux.HandleFunc("GET /v1/app/workflow-acceptances", s.operator(s.listWorkflowAcceptances))
+	mux.HandleFunc("GET /v1/app/workflows/{id}", s.dashboardRead(s.getWorkflow))
+	mux.HandleFunc("GET /v1/app/workflow-acceptances", s.dashboardRead(s.listWorkflowAcceptances))
 	mux.HandleFunc("POST /v1/app/workflows/{id}/acceptance", s.operator(s.decideWorkflowAcceptance))
 }
 

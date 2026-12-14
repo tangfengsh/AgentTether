@@ -17,3 +17,11 @@ const withViewport = /<meta[^>]*name=["']viewport["'][^>]*>/i.test(html)
 await writeFile(filename, withViewport
   .replace(/<html(?![^>]*\blang=)([^>]*)>/i, '<html lang="en"$1>')
   .replace("</head>", '<meta name="theme-color" content="#f4f6f2"><script src="/appearance.js"></script><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/app.css?v=4"></head>'));
+
+// These readers run only inside a sandboxed report, outside the app bundle.
+const { build } = await import("esbuild");
+await build({
+  entryPoints: ["scripts/document-viewer.js"], bundle: true, minify: true,
+  format: "iife", target: "es2022", outfile: "dist/document-viewer.js",
+  define: { "import.meta.url": "document.currentScript.src" },
+});

@@ -277,3 +277,52 @@ func TestSessionFileReadsImagesFromTheSameCodexThread(t *testing.T) {
 		read(link, http.StatusNotFound)
 	}
 }
+
+func TestLinkedDocumentsOutsideWorkspace(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"SKILL.md", "update.sql", "index.html", "plot.png", "theme.css", "password.txt", ".env", "credentials/config.json", "nested/other.png", "private.md"} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		body := "sample"
+		if name == "private.md" {
+			body = "-----BEGIN OPENSSH PRIVATE KEY-----"
+		}
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref := func(name string) *url.URL {
+		u, err := protocol.SessionFileReportURL(filepath.ToSlash(filepath.Join(dir, name)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	check := func(entry, name string, want int) {
+		t.Helper()
+		status, _, _, _ := readLinkedDocument(ref(entry), ref(name))
+		if status != want {
+			t.Errorf("%s -> %s: got %d want %d", entry, name, status, want)
+		}
+	}
+	for _, name := range []string{"SKILL.md", "update.sql", "index.html"} {
+		check(name, name, 200)
+	}
+	for _, name := range []string{"plot.png", "theme.css"} {
+		check("index.html", name, 200)
+	}
+	for _, name := range []string{"password.txt", ".env", "credentials/config.json", "private.md"} {
+		check(name, name, 403)
+	}
+	check("index.html", "update.sql", 403)
+	check("update.sql", "plot.png", 403)
+	check("index.html", "nested/other.png", 403)
+	if os.Symlink(filepath.Join(dir, "update.sql"), filepath.Join(dir, "linked.md")) == nil {
+		check("linked.md", "linked.md", 403)
+	}
+}

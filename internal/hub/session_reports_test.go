@@ -162,3 +162,33 @@ func TestSessionReportsPageThroughHistory(t *testing.T) {
 		t.Fatalf("a LAN URL without a matching message returned HTTP %d", response.Code)
 	}
 }
+
+func TestMessageDocumentPreviewIsolation(t *testing.T) {
+	for _, ext := range []string{"pdf", "xls", "xlsx", "sql"} {
+		t.Run(ext, func(t *testing.T) {
+			page, err := protocol.SessionFileReportURL("D:/work/test."+ext, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := []byte("SELECT 1; </template><script>alert(1)</script>")
+			w := httptest.NewRecorder()
+			writeReportResource(w, httptest.NewRequest(http.MethodGet, "/", nil), reportView{file: true}, localReportResult{status: 200, finalURL: page, body: raw})
+			if w.Code != 200 || w.Header().Get("Content-Disposition") != "" {
+				t.Fatalf("expected inline preview: %d %v", w.Code, w.Header())
+			}
+			if ext == "sql" {
+				if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || !bytes.Equal(w.Body.Bytes(), raw) {
+					t.Fatal("SQL must remain plain text")
+				}
+				return
+			}
+			csp := w.Header().Get("Content-Security-Policy")
+			if !strings.Contains(csp, "sandbox allow-scripts;") || strings.Contains(csp, "allow-same-origin") || !strings.Contains(csp, "script-src 'nonce-") || !strings.Contains(csp, "default-src 'none'") {
+				t.Fatalf("unexpected CSP: %s", csp)
+			}
+			if strings.Contains(w.Body.String(), "alert(1)") || !strings.Contains(w.Body.String(), `src="/document-viewer.js"`) {
+				t.Fatal("document must only be data for the bundled viewer")
+			}
+		})
+	}
+}

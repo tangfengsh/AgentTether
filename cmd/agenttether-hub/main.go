@@ -186,7 +186,16 @@ func run() error {
 	if err := s.SetWindowsWorkerPackage(os.Getenv("AGENTTETHER_WINDOWS_WORKER_ZIP")); err != nil {
 		return fmt.Errorf("configure Windows Worker package: %w", err)
 	}
-	if err := s.SetWorkerReleases(os.Getenv("AGENTTETHER_WORKER_RELEASE_DIR"), os.Getenv("AGENTTETHER_WORKER_RELEASE_PUBLIC_KEY")); err != nil {
+	workerDir, workerKey := os.Getenv("AGENTTETHER_WORKER_RELEASE_DIR"), os.Getenv("AGENTTETHER_WORKER_RELEASE_PUBLIC_KEY")
+	// A signed native Hub bundle can carry updates for the local Workers.
+	// Explicit publisher configuration always takes precedence.
+	if web := os.Getenv("AGENTTETHER_WEB_DIR"); web != "" && workerDir == "" && workerKey == "" && protocol.WorkerReleaseKey != "" {
+		bundled := filepath.Join(web, ".worker-releases")
+		if info, err := os.Stat(bundled); err == nil && info.IsDir() {
+			workerDir, workerKey = bundled, protocol.WorkerReleaseKey
+		}
+	}
+	if err := s.SetWorkerReleases(workerDir, workerKey); err != nil {
 		return fmt.Errorf("configure Worker releases: %w", err)
 	}
 	if err := s.SetHarmonyReleases(os.Getenv("AGENTTETHER_HARMONY_RELEASE_DIR")); err != nil {

@@ -906,7 +906,7 @@ test("the public mobile Web entrance pairs, dispatches, and receives WSS frames"
         await expect(changes.getByText("report-cache.txt", { exact: true })).toBeVisible();
         await desktopReview.screenshot({ path: info.outputPath("desktop-session-changes.png") });
         await desktopReview.getByRole("tab", { name: "对话", exact: true }).click();
-        await desktopReview.getByRole("button", { name: "模型", exact: true }).click();
+        await desktopReview.getByTestId("composer-model").click();
         await desktopReview.getByRole("radio", { name: "Codex Test Model", exact: true }).click();
         await desktopReview.getByRole("radio", { name: "高", exact: true }).click();
         await desktopReview.getByRole("radio", { name: "Codex Fast Model", exact: true }).click();

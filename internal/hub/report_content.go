@@ -73,6 +73,14 @@ func writeReportResource(w http.ResponseWriter, r *http.Request, view reportView
 	}
 	if view.file {
 		switch strings.ToLower(path.Ext(result.finalURL.Path)) {
+		case ".pdf":
+			writeDocumentPreview(w, r, result, "pdf")
+			return
+		case ".xls", ".xlsx":
+			writeDocumentPreview(w, r, result, "excel")
+			return
+		case ".sql", ".txt", ".log", ".tsv":
+			kind = "text/plain"
 		case ".md", ".markdown":
 			var document bytes.Buffer
 			document.WriteString(markdownReportHeader)

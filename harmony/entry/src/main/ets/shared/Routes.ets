@@ -5,6 +5,18 @@ export interface PairLink {
   code: string;
 }
 
+export interface HubSwitch {
+  origin: string;
+  path: string;
+}
+
+interface HubPairStatus {
+  id: string;
+  home: string;
+  office: string;
+  node: string;
+}
+
 const task = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const secret = /^[A-Za-z0-9_-]{43}$/;
 
@@ -30,6 +42,24 @@ export function trustedNavigation(value: string, origin: string): boolean {
     return parsed.protocol === 'https:' && parsed.origin === origin && !parsed.username && !parsed.password;
   } catch (_) {
     return false;
+  }
+}
+
+export function parsePairedHubSwitch(value: string, current: string, id: string, status: string): HubSwitch | null {
+  if (!secret.test(id) || value.length > 4096) return null;
+  try {
+    const pair = JSON.parse(status) as HubPairStatus;
+    if (pair.id !== id || hubOrigin(pair.home) !== pair.home || hubOrigin(pair.office) !== pair.office ||
+      pair.home === pair.office) return null;
+    const peer = pair.node === 'home' && pair.home === current ? pair.office :
+      pair.node === 'office' && pair.office === current ? pair.home : '';
+    const target = url.URL.parseURL(value);
+    if (!trustedNavigation(value, peer) || target.pathname !== '/' || !/^#hub-pair=[A-Za-z0-9_-]{80,2048}$/.test(target.hash)) {
+      return null;
+    }
+    return { origin: peer, path: target.pathname + target.search + target.hash };
+  } catch (_) {
+    return null;
   }
 }
 

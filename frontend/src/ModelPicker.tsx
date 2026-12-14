@@ -17,13 +17,13 @@ export function reasoningLabel(effort: string) {
 export function ModelPickerButton({ name, effort, compact, disabled, open }: {
   name?: string; effort?: string; compact?: boolean; disabled: boolean; open: () => void;
 }) {
-  const model = name ?? label("模型");
-  const level = effort ? reasoningLabel(effort) : "";
-  return <Pressable accessibilityRole="button" accessibilityLabel={level ? `${model} · ${level}` : model}
+  const model = name ?? label(compact ? "模型" : "沿用会话模型");
+  const level = effort ? reasoningLabel(effort) : compact || !name ? "" : label("沿用会话级别");
+  return <Pressable testID="composer-model" accessibilityRole="button" accessibilityLabel={level ? `${model} · ${level}` : model}
     accessibilityState={{ disabled }} disabled={disabled} onPress={open}
-    style={({ pressed }) => [styles.trigger, compact && styles.compact, (pressed || disabled) && styles.inactive]}>
-    <View style={styles.triggerText}>
-      <Text numberOfLines={1} style={styles.modelName}>{model}</Text>
+    style={({ pressed }) => [styles.trigger, compact ? styles.compact : styles.desktop, (pressed || disabled) && styles.inactive]}>
+    <View style={[styles.triggerText, !compact && styles.inline]}>
+      <Text numberOfLines={1} style={[styles.modelName, !compact && { flexShrink: 1, fontSize: 13 }]}>{model}</Text>
       {!!level && <Text numberOfLines={1} style={styles.level}>{level}</Text>}
     </View>
     <Text style={common.muted}>▾</Text>
@@ -90,6 +90,8 @@ function ModelRow({ name, hint, selected, disabled, choose }: { name: string; hi
 const styles = StyleSheet.create({
   trigger: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 44, paddingHorizontal: 10,
     borderWidth: 1, borderColor: colors.line, borderRadius: 10, backgroundColor: colors.raised, maxWidth: 220 },
+  desktop: { minHeight: 32, flexShrink: 1, borderWidth: 0, backgroundColor: "transparent", paddingHorizontal: 6 },
+  inline: { flexDirection: "row", alignItems: "center", gap: 6 },
   compact: { maxWidth: 90, paddingHorizontal: 6, gap: 3 },
   triggerText: { flexShrink: 1, minWidth: 0 },
   modelName: { ...common.label, lineHeight: 18 },

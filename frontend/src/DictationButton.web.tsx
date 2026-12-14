@@ -57,7 +57,9 @@ export default function DictationButton(props: DictationButtonProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [blocked, setBlocked] = useState(false);
   const [overlay, setOverlay] = useState<{ choice: Release; processing: boolean; preview: string } | null>(null);
-  const available = !blocked && !!browserRecognition();
+  const nativeVoice = props.desktop && typeof window !== "undefined" && !!window.AgentTetherVoiceTyping;
+  const available = !nativeVoice && !blocked && !!browserRecognition();
+  const windowsFallback = props.desktop && !available && !nativeVoice && typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 
   function dispose(capture: Capture) {
     if (current.current !== capture) return false;
@@ -153,7 +155,7 @@ export default function DictationButton(props: DictationButtonProps) {
     };
     recognizer.onend = () => {
       capture.ended = true;
-      if (capture.released) finish(capture);
+      if (capture.released || !capture.gesture) finish(capture);
     };
     recognizer.onerror = ({ error }) => {
       if (!dispose(capture)) return;
@@ -186,7 +188,7 @@ export default function DictationButton(props: DictationButtonProps) {
   });
   useEffect(() => {
     const button = buttonRef.current;
-    if (!available || !button) return;
+    if (props.desktop || !available || !button) return;
     const begin = (event: TouchEvent) => beginTouch(event);
     const track = (event: TouchEvent) => trackTouch(event);
     // Touch events stay targeted at the pressed button as the finger leaves it.
@@ -201,9 +203,11 @@ export default function DictationButton(props: DictationButtonProps) {
       button.removeEventListener("touchend", track);
       button.removeEventListener("touchcancel", track);
     };
-  }, [available]);
+  }, [available, props.desktop]);
 
-  if (!available) return null;
+  if (!available && !nativeVoice && !windowsFallback) return null;
+  const buttonLabel = current.current && !current.current.gesture ? label("结束听写")
+    : props.desktop ? label("语音输入") : label("按住说话");
   const hint = overlay?.processing ? label("正在等语音识别结果…")
     : overlay?.choice === "cancel" ? label("松手取消") : overlay?.choice === "send" ? label("松手发送") : label("松手改字");
   const disabled = (!overlay && props.disabled) || !!overlay?.processing;
@@ -211,12 +215,13 @@ export default function DictationButton(props: DictationButtonProps) {
 
   return <span style={styles.holder}>
     <button ref={buttonRef} className="dictation-button" type="button"
-      aria-label={current.current && !current.current.gesture ? label("结束听写") : label("按住说话")}
+      aria-label={buttonLabel} data-at-voice={nativeVoice ? "windows" : undefined}
+      title={nativeVoice ? buttonLabel + " (Win + H)" : windowsFallback ? label("请按 Win + H 开始语音输入") : buttonLabel}
       disabled={disabled} aria-pressed={!!overlay}
-      style={{ ...styles.button, ...(overlay && styles.pressed), ...(disabled && !overlay && styles.disabled) }}
+      style={{ ...styles.button, ...(props.desktop && { width: 32, height: 32 }), ...(overlay && styles.pressed), ...(disabled && !overlay && styles.disabled) }}
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={(event) => {
-        if (event.pointerType === "touch" || !event.isPrimary || event.button !== 0) return;
+        if (props.desktop || event.pointerType === "touch" || !event.isPrimary || event.button !== 0) return;
         event.preventDefault();
         if (!start({ kind: "pointer", id: event.pointerId, x: event.clientX, y: event.clientY })) return;
         try { event.currentTarget.setPointerCapture(event.pointerId); } catch { cancel(); }
@@ -241,7 +246,13 @@ export default function DictationButton(props: DictationButtonProps) {
         if (capture?.gesture?.kind === "pointer" && capture.gesture.id === event.pointerId && !capture.released) cancel();
       }}
       onClick={(event) => {
-        if (event.detail !== 0) return;
+        if (nativeVoice) return; // The shell handles trusted clicks and focuses the reply field.
+        if (windowsFallback) {
+          buttonRef.current?.closest('[data-testid="reply-box"],[data-testid="dispatch-prompt"]')?.querySelector("textarea")?.focus();
+          props.onError(label("请按 Win + H 开始语音输入"));
+          return;
+        }
+        if (!props.desktop && event.detail !== 0) return;
         const capture = current.current;
         if (capture && !capture.gesture) release(capture, "edit");
         else if (!capture) start();

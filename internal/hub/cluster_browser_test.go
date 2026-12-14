@@ -30,7 +30,7 @@ func TestBrowserHubPairLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 
 	homeWorker := httptest.NewUnstartedServer(nil)
@@ -121,11 +121,6 @@ func TestBrowserHubPairLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, _, err := createAppSession(ctx, tx, "web", false, http.Header{})
-	if err != nil {
-		_ = tx.Rollback()
-		t.Fatal(err)
-	}
 	_, nativeToken, err := createAppSession(ctx, tx, "android", false, http.Header{})
 	if err != nil {
 		_ = tx.Rollback()
@@ -140,7 +135,27 @@ func TestBrowserHubPairLauncher(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	code, _, err := office.createAppGrant(ctx, session.ID, mobileLinkGrant, linkTTL)
+	homeTx, err := home.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer homeTx.Rollback()
+	session, _, err := createAppSession(ctx, homeTx, "web", false, http.Header{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	harmonyIssuer, _, err := createAppSession(ctx, homeTx, "web", false, http.Header{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := homeTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := home.createAppGrant(ctx, session.ID, mobileLinkGrant, linkTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harmonyCode, _, err := home.createAppGrant(ctx, harmonyIssuer.ID, mobileLinkGrant, linkTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +175,8 @@ func TestBrowserHubPairLauncher(t *testing.T) {
 	}
 	command.Env = append(os.Environ(), "AGENTTETHER_UI_PAIR_HOME="+options.HomeWeb, "AGENTTETHER_UI_PAIR_OFFICE="+options.OfficeWeb,
 		"AGENTTETHER_UI_PAIR_DESKTOP="+officeOrigin, "AGENTTETHER_UI_PAIR_DESKTOP_TOKEN="+officeToken,
-		"AGENTTETHER_UI_PAIR_CODE="+code, "AGENTTETHER_UI_TLS_SPKI="+base64.StdEncoding.EncodeToString(spki[:]), "AGENTTETHER_UI_OUTPUT_DIR="+output)
+		"AGENTTETHER_UI_PAIR_CODE="+code, "AGENTTETHER_UI_PAIR_HARMONY_CODE="+harmonyCode,
+		"AGENTTETHER_UI_TLS_SPKI="+base64.StdEncoding.EncodeToString(spki[:]), "AGENTTETHER_UI_OUTPUT_DIR="+output)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("browser Hub pair journey: %v\n%s", err, output)
 	} else {

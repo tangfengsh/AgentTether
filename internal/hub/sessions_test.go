@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -374,5 +375,40 @@ func TestClaudeLocalExitDoesNotPolluteSessionList(t *testing.T) {
 	}
 	if len(sessions) != 1 || sessions[0].Status != "ended" || sessions[0].Title != "Actual question" || sessions[0].Preview != "Actual answer" {
 		t.Fatalf("unexpected sessions: %+v", sessions)
+	}
+}
+
+func TestRecentPageEventIndexes(t *testing.T) {
+	h, err := New(filepath.Join(t.TempDir(), "hub.db"), "https://hub.example.com", protocol.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	// Exercise the planner without ANALYZE statistics, as on a new replica.
+	rows, err := h.overviewReader().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+firstPageSQL, "default", 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	wanted := map[string]int{"observed_codex_subagent_session": 1, "observed_turn_status": 1, "observed_event_recent_messages": 3}
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		for index := range wanted {
+			if strings.HasPrefix(detail, "SEARCH ") && strings.Contains(detail, "INDEX "+index+" (session_id=?") {
+				wanted[index]--
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for index, n := range wanted {
+		if n > 0 {
+			t.Errorf("missing %d indexed searches on %s", n, index)
+		}
 	}
 }

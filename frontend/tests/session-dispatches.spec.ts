@@ -82,7 +82,7 @@ for (const mobile of [false, true]) {
     await expect(timeline.getByTestId("conversation-dispatches")).toHaveCount(0);
     expect(dispatchRequests).toBe(0);
 
-    if (mobile) await button("更多会话操作").click();
+    await button("更多会话操作").click();
     await button("派活记录").click();
     const records = page.getByTestId("conversation-dispatches");
     await expect(records.getByText("打开图片验收", { exact: true })).toBeVisible();
@@ -97,6 +97,24 @@ for (const mobile of [false, true]) {
     await expect(draft).toHaveValue("继续这一条原会话");
     await expect.poll(() => timeline.evaluate((element) => element.scrollTop)).toBe(250);
     await page.screenshot({ path: info.outputPath("resume-conversation.png") });
+    if (!mobile) {
+      for (const [width, height] of [[900, 600], [1240, 720], [1440, 900]] as const) {
+        await page.setViewportSize({ width, height });
+        await expect.poll(() => timeline.evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(height - 220);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        await expect(button("发送回复")).toBeInViewport();
+      }
+      await expect(button("派活记录")).toHaveCount(0);
+      await button("收起会话列表").click();
+      await expect(originalRow).toBeHidden();
+      await button("展开会话列表").click();
+      await expect(originalRow).toBeVisible();
+      await draft.fill("多行草稿\n".repeat(12));
+      await expect.poll(() => draft.evaluate(el => el.clientHeight)).toBeGreaterThan(60);
+      expect(await draft.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(108);
+      await draft.fill("继续这一条原会话");
+      await expect.poll(() => draft.evaluate(el => el.clientHeight)).toBeLessThan(50);
+    }
     await button("发送回复").click();
     await expect.poll(() => replies).toEqual([{ path: sessionPath + "/replies", text: "继续这一条原会话" }]);
   });

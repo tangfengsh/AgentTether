@@ -4,9 +4,10 @@ import { hubOrigin, isSecret, routeQuery, sessionRoute, validSpaceViewId, type S
 
 declare global {
   interface Window {
-    AgentTetherHarmony?: { requestNotifications(): void; openAppSettings?(): void };
+    AgentTetherHarmony?: { requestNotifications(): void; openAppSettings?(): void; switchPairedHub?(url: string, pairID: string): Promise<boolean> };
     AgentTetherShellAppearance?: unknown;
     AgentTetherDesktopVersion?: string;
+    AgentTetherVoiceTyping?: boolean;
     AgentTetherDesktopNotifications?: boolean;
     chrome?: { webview?: {
       postMessage(message: unknown): void;
@@ -27,6 +28,9 @@ export function harmonySettings() {
 }
 export function harmonyShell() {
   return !!(window.AgentTetherHarmony || window.AgentTetherShellAppearance);
+}
+export function canSwitchBrowserHub() {
+  return !harmonyShell() || typeof window.AgentTetherHarmony?.switchPairedHub === "function";
 }
 export const windowsDesktop = new URLSearchParams(window.location.search).get("desktop") === "windows" || !!window.chrome?.webview;
 
@@ -108,7 +112,7 @@ export function preferCurrentBrowserHub() {
   return new URLSearchParams(window.location.search).get("hub") === "stay";
 }
 
-export function navigateHubPair(origin: string, route: SessionRoute | null, code?: string, stay = false) {
+function hubPairURL(origin: string, route: SessionRoute | null, code?: string, stay = false) {
   const url = browserRoute(route, hubOrigin(origin));
   if (!url.searchParams.has("space")) {
     try {
@@ -118,8 +122,21 @@ export function navigateHubPair(origin: string, route: SessionRoute | null, code
   }
   if (code) url.hash = new URLSearchParams({ "hub-pair": code }).toString();
   if (stay) url.searchParams.set("hub", "stay");
-  if (code) window.location.assign(url.href);
-  else window.location.replace(url.href);
+  return url.href;
+}
+
+export function navigateHubPair(origin: string, route: SessionRoute | null, code?: string, stay = false) {
+  const target = hubPairURL(origin, route, code, stay);
+  if (code) window.location.assign(target);
+  else window.location.replace(target);
+}
+
+export async function switchBrowserHub(origin: string, route: SessionRoute | null, code: string, pairID: string) {
+  if (!harmonyShell()) {
+    navigateHubPair(origin, route, code, true);
+    return true;
+  }
+  return await window.AgentTetherHarmony?.switchPairedHub?.(hubPairURL(origin, route, code, true), pairID) === true;
 }
 
 function readWebPair(): string | null {

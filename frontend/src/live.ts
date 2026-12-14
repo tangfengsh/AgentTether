@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { APIError, errorMessage, type API, type TimelineEvent, type TimelinePage } from "./api";
-import { timedRequest } from "./requestTimeout";
+import { hubReadTimeoutMs, timedRequest } from "./requestTimeout";
 
 type Status = "connecting" | "live" | "offline";
 type OrderKey = Pick<TimelineEvent, "createdAt" | "seq">;
@@ -185,6 +185,7 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
   const snapshot = useRef<TimelinePage | null>(null);
   const [page, setPage] = useState<TimelinePage | null>(null);
   const [status, setStatus] = useState<Status>("connecting");
+  const [slowSince, setSlowSince] = useState<number>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -219,7 +220,7 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
     setLoadingOlder(true);
     setOlderError("");
     try {
-      const older = await api.timeline(id, before, request.signal);
+      const older = await timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.timeline(id, before, signal));
       const current = snapshot.current;
       if (request.signal.aborted || !current) return;
       beforePrepend();
@@ -268,7 +269,14 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
       if (!subscribe) setStatus("connecting");
       try {
         if (!snapshot.current) {
-          const newest = await timedRequest(request.signal, 8000, (signal) => api.timeline(id, undefined, signal));
+          const started = Date.now();
+          setSlowSince(undefined);
+          const slow = setTimeout(() => setSlowSince(started), 3000);
+          const newest = await timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.timeline(id, undefined, signal))
+            .finally(() => {
+              clearTimeout(slow);
+              if (!request.signal.aborted) setSlowSince(undefined);
+            });
           if (request.signal.aborted) return;
           publish(newest);
           setLoadFailed(false);
@@ -322,7 +330,7 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
     // Keep late observations below the loaded range until the reader pages back to them.
     return before ? page.events.filter((event) => compareEvents(event, before, manual || !!page.byTime) >= 0) : page.events;
   }, [page, manual]);
-  return { items, status: hubLive?.status ?? status, loaded: page !== null, loadFailed,
+  return { items, latestModel: page?.latestModel, status: hubLive?.status ?? status, loaded: page !== null, loadFailed, slowSince,
     retryLoad: () => { setLoadFailed(false); setRevision((value) => value + 1); },
     hasOlder: !!page?.before, loadingOlder, olderError, loadOlder };
 }

@@ -52,6 +52,8 @@ export function listenBrowserHandoff(_receive: (code: string) => void) { return 
 export async function cacheHubPairLauncher(_pair: HubPair) {}
 export function preferCurrentBrowserHub() { return false; }
 export function navigateHubPair(_origin: string, _route: SessionRoute | null, _code?: string, _stay?: boolean) {}
+export function canSwitchBrowserHub() { return false; }
+export async function switchBrowserHub(_origin: string, _route: SessionRoute | null, _code: string, _pairID: string) { return false; }
 export function initialRoute(): SessionRoute | null { return null; }
 export function prepareRoute() {}
 export async function copyText(text: string) { Clipboard.setString(text); }

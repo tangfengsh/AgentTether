@@ -1,4 +1,5 @@
 export type DictationButtonProps = {
+  desktop: boolean;
   disabled: boolean;
   sendTarget: string;
   onDictated: (text: string, send: boolean) => void;

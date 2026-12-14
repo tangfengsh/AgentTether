@@ -25,20 +25,20 @@ export function ImagePreview({ title, source, close }: {
   </Dialog>;
 }
 
-export function DraftPreview({ file, remove, disabled }: { file: DraftFile; remove: () => void; disabled: boolean }) {
+export function DraftPreview({ file, remove, disabled, dense }: { dense?: boolean; file: DraftFile; remove: () => void; disabled: boolean }) {
   const [uri, setURI] = useState("");
   useEffect(() => {
     let active = true;
     void file.preview?.().then((value) => { if (active) setURI(value); }).catch(() => {});
     return () => { active = false; };
   }, [file]);
-  return <View style={styles.draft}>
+  return <View style={[styles.draft, dense && styles.desktopDraft]}>
     {!!uri && <Image source={{ uri }} style={styles.thumbnail} resizeMode="cover" />}
     <View style={styles.fileName}>
-      <Text style={common.label} numberOfLines={1}>{file.name}</Text>
-      <Text style={common.muted}>{sizeLabel(file.size)}</Text>
+      <Text style={dense ? common.muted : common.label} numberOfLines={1}>{file.name}</Text>
+      {!dense && <Text style={common.muted}>{sizeLabel(file.size)}</Text>}
     </View>
-    <Pressable accessibilityRole="button" accessibilityLabel={label("移除 {p0}", { p0: file.name })} onPress={remove} disabled={disabled} style={styles.remove}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label("移除 {p0}", { p0: file.name })} onPress={remove} disabled={disabled} style={[styles.remove, dense && styles.smallRemove]}>
       <Text style={styles.removeText}>×</Text>
     </Pressable>
   </View>;
@@ -89,6 +89,8 @@ const styles = StyleSheet.create({
   file: { minHeight: 50, paddingHorizontal: 10, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderColor: colors.line, borderRadius: 10, backgroundColor: colors.panel },
   fileName: { flex: 1, minWidth: 0 },
   download: { color: colors.accent, fontWeight: "700" },
+  desktopDraft: { maxWidth: 232, backgroundColor: colors.raised },
+  smallRemove: { minWidth: 32, minHeight: 32 },
   draft: { minWidth: 130, maxWidth: "100%", flex: 1, flexBasis: 180, flexDirection: "row", alignItems: "center", backgroundColor: colors.panel, borderColor: colors.line, borderWidth: 1, borderRadius: 9, paddingLeft: 8, gap: 6 },
   thumbnail: { width: 30, height: 30, borderRadius: 4 },
   remove: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },

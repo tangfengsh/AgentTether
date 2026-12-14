@@ -216,3 +216,16 @@ body { overscroll-behavior: none; }
 @media (hover: none) and (pointer: coarse) {
   html[data-agenttether-home] { overscroll-behavior-x: none; }
 }
+
+@media (min-width: 900px) {
+  [data-testid="reply-box"] {
+    box-shadow: 0 3px 15px var(--at-shadow);
+  }
+  [data-testid="reply-box"]:focus-within {
+    border-color: var(--at-accent);
+  }
+  [data-testid="reply-box"] textarea {
+    field-sizing: content;
+    outline: none;
+  }
+}

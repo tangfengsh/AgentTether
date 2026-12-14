@@ -436,3 +436,21 @@ func TestExistingSessionAppearsAfterObservationGrant(t *testing.T) {
 		return len(sessions) == 1 && sessions[0].ID == id && sessions[0].Status == "running"
 	})
 }
+
+func TestObservedModelEffort(t *testing.T) {
+	var record rolloutRecord
+	if err := json.Unmarshal([]byte(`{"type":"turn_context","payload":{"turn_id":"t1","model":"test-model","effort":"xhigh"}}`), &record); err != nil {
+		t.Fatal(err)
+	}
+	for _, effort := range []string{"xhigh", "", "invalid effort"} {
+		record.Payload.Effort = effort
+		event, ok := projectRollout(record)
+		want := ""
+		if effort == "xhigh" {
+			want = effort
+		}
+		if !ok || event.Kind != "turn_model" || event.Model != "test-model" || event.ReasoningEffort != want {
+			t.Fatalf("unexpected model event: %+v", event)
+		}
+	}
+}

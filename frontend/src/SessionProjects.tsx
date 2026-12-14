@@ -4,7 +4,7 @@ import { label } from "./i18n";
 
 import { APIError, errorMessage, type API, type Device, type Session, type SessionProject } from "./api";
 import { LoadMore, type Subscribe } from "./ListPagination";
-import { timedRequest } from "./requestTimeout";
+import { hubReadTimeoutMs, timedRequest } from "./requestTimeout";
 import { Action, Dialog, Empty, Notice, colors, common } from "./ui";
 import { sessionPreviewSize, useSessionPreview } from "./useSessionPreview";
 
@@ -28,7 +28,7 @@ export function SessionProjects({ api, active, revision, devices, deviceId, spac
     setError("");
     const load = async () => {
       try {
-        const groups = await timedRequest(controller.signal, 8000, (signal) => api.sessionProjects(deviceId, signal, spaceId));
+        const groups = await timedRequest(controller.signal, hubReadTimeoutMs, (signal) => api.sessionProjects(deviceId, signal, spaceId));
         if (controller.signal.aborted) return;
         setCatalog({ deviceId, groups });
         setError("");
@@ -102,7 +102,7 @@ function ProjectConversations({ api, active, revision, project, spaceId, showHis
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const filter = { deviceId, project: key, space: spaceId, source: "conversation" } as const;
-  const preview = useSessionPreview((before, signal) => timedRequest(signal, 8000,
+  const preview = useSessionPreview((before, signal) => timedRequest(signal, hubReadTimeoutMs,
     (timeout) => api.history(filter, before, timeout, sessionPreviewSize)), onExpired);
   const { updateFirst } = preview;
 
@@ -110,7 +110,7 @@ function ProjectConversations({ api, active, revision, project, spaceId, showHis
     if (!active || count === 0) return;
     const controller = new AbortController();
     setError("");
-    void timedRequest(controller.signal, 8000,
+    void timedRequest(controller.signal, hubReadTimeoutMs,
       (signal) => api.history(filter, undefined, signal, sessionPreviewSize)).then((result) => {
       if (!controller.signal.aborted) updateFirst(result);
     }).catch((reason) => {

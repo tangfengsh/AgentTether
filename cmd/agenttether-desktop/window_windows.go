@@ -56,6 +56,7 @@ type windowRect struct{ Left, Top, Right, Bottom int32 }
 
 type hubWindow struct {
 	hwnd             uintptr
+	voiceToken       string
 	icon             uintptr
 	origin           string
 	startOrigin      string
