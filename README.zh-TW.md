@@ -2,13 +2,33 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **繁體中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [MIT](LICENSE)
 
-AgentTether 將自架 Hub 與 Windows、macOS 上的 Worker 連線。你可以從網頁或手機查看對話、派送任務、處理核准並追蹤即時進度。任務由對應電腦上的 Worker 執行。支援瀏覽器、iOS、Android 與 HarmonyOS NEXT。
+AgentTether 將自架 Hub 與 Windows、macOS 或 Ubuntu 桌面版上的 Worker 連線。你可以從網頁或手機查看對話、派送任務、處理核准並追蹤即時進度。任務由對應電腦上的 Worker 執行。支援瀏覽器、iOS、Android 與 HarmonyOS NEXT。
 
-[快速安裝](README.zh-CN.md#从源码快速开始) · [更新方式](README.zh-CN.md#如何升级) · [單 Hub 與雙 Hub 安裝指令](README.zh-CN.md#安装-hub-或-worker)
+[快速安裝](#local-start) · [從原始碼安裝](README.zh-CN.md#从源码快速开始) · [更新方式](README.zh-CN.md#如何升级) · [單 Hub 與雙 Hub 安裝指令](README.zh-CN.md#安装-hub-或-worker)
+
+<a id="local-start"></a>
+
+## 在本機啟動 Hub 和 Worker
+
+從[測試版下載頁](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)選擇適用的啟動包，將 `BUILD` 換成組建編號，並依同一版的 `SHA256SUMS-BUILD.txt` 核對檔案。已有 Hub 時，可直接使用用戶端，或在「裝置 → 新增電腦」加入 Worker。
+
+**Windows**　以一般使用者身分按兩下 `AgentTether-Start-BUILD.cmd`。啟動器會自動選擇 x64 或 ARM64，下載並驗證安裝包，再開啟管理頁面。登入後，將「裝置 → 新增電腦」的一次性指令貼到啟動器完成配對。保留 Hub 視窗。資料存放在 `%LOCALAPPDATA%\AgentTetherQuickStart\data`。無需 Git、Docker 或 WSL。
+
+**macOS**　完整解壓縮 `AgentTether-Start-macOS-BUILD.zip`，按兩下 `Start.command`。支援 Apple 晶片與 Intel，無需 Docker。Worker 會自動配對，系統可能要求允許存取鑰匙圈。測試包尚未通過 Apple 公證，系統可能阻擋啟動。資料存放在 `~/Library/Application Support/AgentTetherQuickStart`。
+
+**Ubuntu 桌面版**　下載符合架構的 DEB（amd64 或 arm64），在下載目錄執行以下指令。
+
+```bash
+sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.deb"
+```
+
+以一般使用者身分登入桌面，解鎖 GNOME 鑰匙圈，從應用程式選單開啟 **AgentTether Local**。Worker 會自動配對。資料存放在 `~/.local/share/AgentTetherQuickStart`。此套件不會安裝系統服務。無桌面環境的伺服器請參閱[原生 Hub](README.md#native-single-hub)。
+
+管理頁面僅限本機存取，網址為 `https://localhost:19443`。請使用終端機指出的 `hub.env` 內的管理員權杖登入。本機 CA 檔案為 `admin-tls/root.crt`。在 macOS 和 Ubuntu 上請保留終端機視窗，按 Ctrl+C 可停止兩個程序。重新啟動會沿用原有資料，預設不共用對話。
 
 ## Windows 桌面版
 
-將 `AgentTether-Windows-Desktop.zip` 解壓縮到自選資料夾。Intel 或 AMD x64 電腦開啟 `AgentTether.exe`，ARM64 電腦開啟 `AgentTether-arm64.exe`。將 `hub-url.txt` 放在程式旁邊，並填入可連線的 Hub HTTPS 位址。登入後，點選右上角的空間名稱即可切換或管理空間。更新時保留原有的 `hub-url.txt`。[打包方式](README.md#windows-desktop-console)
+將 `AgentTether-Windows-BUILD.zip` 解壓縮到自選資料夾。Intel 或 AMD x64 電腦開啟 `AgentTether.exe`，ARM64 電腦開啟 `AgentTether-arm64.exe`。將 `hub-url.txt` 放在程式旁邊，並填入可連線的 Hub HTTPS 位址。登入後，點選右上角的空間名稱即可切換或管理空間。更新時保留原有的 `hub-url.txt`。[打包方式](README.md#windows-desktop-console)
 
 ## 選擇部署方式
 

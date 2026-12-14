@@ -2,13 +2,33 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Español** · [Português (Brasil)](README.pt-BR.md) · [MIT](LICENSE)
 
-AgentTether conecta un Hub autohospedado con Workers instalados en Windows y macOS. Desde el navegador o el teléfono puedes abrir sesiones, enviar tareas, resolver solicitudes de aprobación y seguir el progreso en directo. Las tareas se ejecutan en el equipo de destino. Hay clientes web, iOS, Android y HarmonyOS NEXT.
+AgentTether conecta un Hub autohospedado con Workers instalados en Windows, macOS y Ubuntu Desktop. Desde el navegador o el teléfono puedes abrir sesiones, enviar tareas, resolver solicitudes de aprobación y seguir el progreso en directo. Las tareas se ejecutan en el equipo de destino. Hay clientes web, iOS, Android y HarmonyOS NEXT.
 
-[Instalación rápida](README.md#quick-start-from-source) · [Actualizaciones](README.md#how-updates-work) · [Comandos de instalación por escenario (en inglés)](README.md#install-the-hub-or-worker)
+[Instalación rápida](#local-start) · [Instalar desde el código fuente](README.md#quick-start-from-source) · [Actualizaciones](README.md#how-updates-work) · [Comandos de instalación por escenario (en inglés)](README.md#install-the-hub-or-worker)
+
+<a id="local-start"></a>
+
+## Iniciar el Hub y el Worker en el mismo equipo
+
+Elige el paquete de inicio en la [página de descargas beta](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta). Sustituye `BUILD` por el número de compilación y verifica el archivo con `SHA256SUMS-BUILD.txt` de esa compilación. Si ya tienes un Hub, usa un cliente para conectarte o abre «Dispositivos → Añadir equipo» para añadir solo el Worker.
+
+**Windows**. Haz doble clic en `AgentTether-Start-BUILD.cmd` como usuario estándar. El iniciador selecciona x64 o ARM64, descarga y verifica el paquete y abre la consola. Inicia sesión y pega en el iniciador el comando de un solo uso de «Dispositivos → Añadir equipo» para vincular el Worker. Mantén abierta la ventana del Hub. Los datos se guardan en `%LOCALAPPDATA%\AgentTetherQuickStart\data`. No necesitas Git, Docker ni WSL.
+
+**macOS**. Extrae todo el contenido de `AgentTether-Start-macOS-BUILD.zip` y haz doble clic en `Start.command`. Funciona en equipos con chip de Apple o Intel sin Docker. El Worker se vincula automáticamente y puede pedir acceso al llavero. Apple no ha notarizado la beta y macOS podría bloquear su ejecución. Los datos se guardan en `~/Library/Application Support/AgentTetherQuickStart`.
+
+**Ubuntu Desktop**. Descarga el DEB de tu arquitectura (amd64 o arm64) y ejecuta este comando desde la carpeta de descargas.
+
+```bash
+sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.deb"
+```
+
+Inicia sesión en el escritorio como usuario normal, desbloquea el depósito de claves de GNOME y abre **AgentTether Local** desde el menú de aplicaciones. El Worker se vincula automáticamente. Los datos se guardan en `~/.local/share/AgentTetherQuickStart`. El paquete no instala servicios del sistema. En servidores sin entorno gráfico, usa el [Hub nativo](README.md#native-single-hub).
+
+Solo puedes acceder a `https://localhost:19443` desde este equipo. Inicia sesión con el token de administración de `hub.env` en la ruta que muestra la terminal. El certificado de la CA local está en `admin-tls/root.crt`. En macOS y Ubuntu, mantén abierta la terminal. Pulsa Ctrl+C para detener ambos procesos. Los datos se conservan al reiniciar y las sesiones no se comparten de forma predeterminada.
 
 ## Consola de escritorio para Windows
 
-Extrae `AgentTether-Windows-Desktop.zip` en la carpeta que prefieras. Abre `AgentTether.exe` en equipos Intel o AMD x64 y `AgentTether-arm64.exe` en equipos ARM64. Mantén `hub-url.txt` junto al ejecutable y escribe en él la dirección HTTPS de tu Hub. Tras iniciar sesión, selecciona el nombre del espacio en la parte superior derecha para cambiarlo o administrarlo. Conserva `hub-url.txt` al actualizar. [Cómo compilar el paquete (en inglés)](README.md#windows-desktop-console)
+Extrae `AgentTether-Windows-BUILD.zip` en la carpeta que prefieras. Abre `AgentTether.exe` en equipos Intel o AMD x64 y `AgentTether-arm64.exe` en equipos ARM64. Mantén `hub-url.txt` junto al ejecutable y escribe en él la dirección HTTPS de tu Hub. Tras iniciar sesión, selecciona el nombre del espacio en la parte superior derecha para cambiarlo o administrarlo. Conserva `hub-url.txt` al actualizar. [Cómo compilar el paquete (en inglés)](README.md#windows-desktop-console)
 
 ## Elegir el modo de conexión
 

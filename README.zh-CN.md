@@ -2,9 +2,13 @@
 
 [English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
-AgentTether 把自建 Hub 和 Windows、macOS 上的 Worker 连起来。你可以从网页或手机查看会话、派活、处理审批和看实时进度。任务由对应电脑上的 Worker 执行。支持浏览器、iOS、Android 和 HarmonyOS NEXT。
+AgentTether 把自建 Hub 和 Windows、macOS 或 Ubuntu 桌面版上的 Worker 连起来。你可以从网页或手机查看会话、派活、处理审批和看实时进度。任务由对应电脑上的 Worker 执行。支持浏览器、iOS、Android 和 HarmonyOS NEXT。
 
-[快速安装](#从源码快速开始) · [如何升级](#如何升级) · [部署方式](#选哪种部署) · [连接设备](#手机和-worker) · [鸿蒙更新](#鸿蒙-app-更新) · [开发测试](README.md#verification) · [MIT 许可证](LICENSE)
+[快速安装](#local-start) · [从源码安装](#从源码快速开始) · [如何升级](#如何升级) · [部署方式](#选哪种部署) · [连接设备](#手机和-worker) · [鸿蒙更新](#鸿蒙-app-更新) · [开发测试](README.md#verification) · [MIT 许可证](LICENSE)
+
+<a id="local-start"></a>
+
+## 在本机启动 Hub 和 Worker
 
 **Windows 一键启动 Hub + Worker**　打开[测试版下载页](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)，下载并核对同一构建号的 `AgentTether-Start-构建号.cmd`，用普通用户双击。它会自动选择 x64 或 ARM64，下载并校验安装包，打开本机管理页，无需 Git、Docker 或 WSL。
 

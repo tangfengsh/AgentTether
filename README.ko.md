@@ -2,13 +2,33 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [MIT](LICENSE)
 
-AgentTether는 직접 운영하는 Hub와 Windows 및 macOS의 Worker를 연결합니다. 웹이나 휴대전화에서 세션을 열고, 작업을 보내고, 승인 요청을 처리하고, 실시간 진행 상황을 확인할 수 있습니다. 작업은 대상 컴퓨터에서 실행됩니다. 웹, iOS, Android, HarmonyOS NEXT를 지원합니다.
+AgentTether는 직접 운영하는 Hub와 Windows, macOS, Ubuntu 데스크톱의 Worker를 연결합니다. 웹이나 휴대전화에서 세션을 열고, 작업을 보내고, 승인 요청을 처리하고, 실시간 진행 상황을 확인할 수 있습니다. 작업은 대상 컴퓨터에서 실행됩니다. 웹, iOS, Android, HarmonyOS NEXT를 지원합니다.
 
-[빠른 설치](README.md#quick-start-from-source) · [업데이트 방법](README.md#how-updates-work) · [배포 구성별 설치 명령어 (영어)](README.md#install-the-hub-or-worker)
+[빠른 설치](#local-start) · [소스에서 설치](README.md#quick-start-from-source) · [업데이트 방법](README.md#how-updates-work) · [배포 구성별 설치 명령어 (영어)](README.md#install-the-hub-or-worker)
+
+<a id="local-start"></a>
+
+## 로컬 Hub와 Worker 시작하기
+
+[베타 다운로드 페이지](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)에서 운영체제에 맞는 시작 패키지를 선택하세요. `BUILD`를 빌드 번호로 바꾸고 같은 빌드의 `SHA256SUMS-BUILD.txt`로 파일을 검증하세요. 기존 Hub에 연결하려면 클라이언트를 사용하세요. Worker만 추가하려면 ‘기기 → 컴퓨터 추가’를 여세요.
+
+**Windows**　일반 사용자로 `AgentTether-Start-BUILD.cmd`를 두 번 클릭하세요. 실행기가 x64 또는 ARM64를 자동으로 선택하고 패키지를 다운로드해 검증한 뒤 관리 화면을 엽니다. 로그인 후 ‘기기 → 컴퓨터 추가’의 일회용 명령을 실행기에 붙여 넣어 페어링하세요. Hub 창은 열어 두세요. 데이터는 `%LOCALAPPDATA%\AgentTetherQuickStart\data`에 저장됩니다. Git, Docker, WSL은 필요 없습니다.
+
+**macOS**　`AgentTether-Start-macOS-BUILD.zip`의 압축을 모두 풀고 `Start.command`를 두 번 클릭하세요. Apple Silicon과 Intel을 지원하며 Docker가 필요 없습니다. Worker가 자동으로 페어링되며 키체인 접근 권한을 요청할 수 있습니다. 베타 패키지는 Apple 공증을 받지 않아 실행이 차단될 수 있습니다. 저장 위치는 `~/Library/Application Support/AgentTetherQuickStart`입니다.
+
+**Ubuntu 데스크톱**　아키텍처에 맞는 DEB(amd64 또는 arm64)를 다운로드한 후 다운로드 폴더에서 다음 명령을 실행하세요.
+
+```bash
+sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.deb"
+```
+
+일반 사용자로 데스크톱에 로그인하고 GNOME 키 모음의 잠금을 해제한 뒤 앱 메뉴에서 **AgentTether Local**을 여세요. Worker는 자동으로 페어링됩니다. 데이터는 `~/.local/share/AgentTetherQuickStart`에 저장됩니다. 시스템 서비스는 설치되지 않습니다. 데스크톱 환경이 없는 서버는 [네이티브 Hub](README.md#native-single-hub)를 사용하세요.
+
+관리 화면 `https://localhost:19443`은 이 컴퓨터에서만 열 수 있습니다. 터미널에 표시된 경로의 `hub.env`에 있는 관리자 토큰으로 로그인하세요. 로컬 CA 파일은 `admin-tls/root.crt`입니다. macOS와 Ubuntu에서는 터미널을 열어 두세요. Ctrl+C로 두 프로세스를 모두 중지할 수 있습니다. 다시 시작해도 기존 데이터가 유지되며 기본적으로 세션 공유는 꺼져 있습니다.
 
 ## Windows 데스크톱 버전
 
-`AgentTether-Windows-Desktop.zip`의 압축을 원하는 폴더에 풉니다. Intel 또는 AMD x64 PC에서는 `AgentTether.exe`, ARM64 PC에서는 `AgentTether-arm64.exe`를 실행합니다. 실행 파일 옆의 `hub-url.txt`에 Hub의 HTTPS 주소를 입력합니다. 로그인 후 오른쪽 위의 공간 이름에서 공간을 전환하거나 관리할 수 있습니다. 업데이트할 때는 기존 `hub-url.txt`를 유지하세요. [빌드 방법 (영어)](README.md#windows-desktop-console)
+`AgentTether-Windows-BUILD.zip`의 압축을 원하는 폴더에 풉니다. Intel 또는 AMD x64 PC에서는 `AgentTether.exe`, ARM64 PC에서는 `AgentTether-arm64.exe`를 실행합니다. 실행 파일 옆의 `hub-url.txt`에 Hub의 HTTPS 주소를 입력합니다. 로그인 후 오른쪽 위의 공간 이름에서 공간을 전환하거나 관리할 수 있습니다. 업데이트할 때는 기존 `hub-url.txt`를 유지하세요. [빌드 방법 (영어)](README.md#windows-desktop-console)
 
 ## 연결 방식 선택
 
