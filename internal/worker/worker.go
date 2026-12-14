@@ -74,8 +74,8 @@ func pair(ctx context.Context, path, name string, invite protocol.WorkerInvite, 
 	if err != nil {
 		return err
 	}
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		return errors.New("worker pairing is supported on Windows and macOS")
+	if !protocol.ValidWorkerOS(runtime.GOOS) {
+		return errors.New("worker pairing is supported on Windows, macOS and Linux")
 	}
 	rawCode, err := protocol.Decode(code)
 	if err != nil || len(rawCode) != 32 || !protocol.ValidName(name) {

@@ -35,13 +35,35 @@ class BetaTests(unittest.TestCase):
         self.assertEqual(publisher.next_build([row], 110), 110)
 
     def test_client_assets_reserve_build_numbers(self):
-        for asset in ["Windows-125.zip", "macOS-125.zip", "Linux-125.deb",
+        for asset in ["Windows-125.zip", "macOS-125.zip", "Start-macOS-125.zip", "Linux-125.deb",
+                      "Start-Ubuntu-amd64-125.deb", "Start-Ubuntu-arm64-125.deb",
                       "Android-arm64-125.apk", "iPhone-unsigned-125.ipa"]:
             row = previous()
             row["assets"].append(dict(name="AgentTether-" + asset, state="uploaded"))
             self.assertEqual(publisher.next_build([row], 110), 126)
         self.assertIsNone(publisher.EXTRA.fullmatch("AgentTether-Linux-125.zip"))
         self.assertIsNone(publisher.EXTRA.fullmatch("AgentTether-iPhone-125.ipa"))
+
+    def test_mac_start_bundles_only_local_runtime(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Path(folder) / "setup.zip"
+            target = Path(folder) / "start.zip"
+            paths = ["hub-native/web/index.html", "hub-native/AgentTether-Windows-x64.zip"]
+            for arch in ("arm64", "amd64"):
+                paths.extend([f"workers/agenttether-worker-darwin-{arch}",
+                              f"hub-native/agenttether-hub-darwin-{arch}"])
+            with ZipFile(setup, "w") as archive:
+                for name in paths + ["hub.env", "workers/unrelated.exe"]:
+                    archive.writestr("AgentTether-Setup/" + name, name)
+            publisher.mac_start(publisher.ROOT, setup, target)
+            with ZipFile(target) as archive:
+                self.assertCountEqual(archive.namelist(), ["AgentTether-Start/" + name
+                                      for name in paths + ["Start.command", "LICENSE"]])
+                self.assertTrue(archive.getinfo("AgentTether-Start/Start.command").external_attr >> 16 & 0o100)
+            with ZipFile(setup, "w") as archive:
+                archive.writestr("AgentTether-Setup/hub-native/web/index.html", "")
+            with self.assertRaisesRegex(ValueError, "Missing Mac startup files"):
+                publisher.mac_start(publisher.ROOT, setup, target)
 
     def test_single_password_file_and_matching_mobile_build(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(publisher.os.environ, {

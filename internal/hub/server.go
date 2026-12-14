@@ -239,7 +239,7 @@ func (s *Server) enrollment(w http.ResponseWriter, r *http.Request) {
 	var payload protocol.Enrollment
 	if decoder.Decode(&payload) != nil || decoder.Decode(new(any)) != io.EOF ||
 		!protocol.ValidName(payload.Name) || !protocol.ValidID(payload.Platform) ||
-		(payload.Platform != "windows" && payload.Platform != "darwin") {
+		!protocol.ValidWorkerOS(payload.Platform) {
 		fail(w, http.StatusBadRequest, "invalid enrollment")
 		return
 	}

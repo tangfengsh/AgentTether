@@ -94,12 +94,26 @@ test("Windows desktop paired at standby uses the primary and keeps its public lo
     await page.route(recentURL, (route) => route.fulfill({ json: [{
       id: "t-peer-worker-test", deviceId: "peer-worker", projectId: "_default_workspace", source: "managed",
       reference: "peer-worker-test", title, agent: "codex", status: "queued", online: false, updatedAt: Date.now(),
+    }, {
+      id: "s-peer-reply", deviceId: "peer-worker", projectId: "_default_workspace", source: "manual",
+      reference: "peer-reply", title: "跨 Hub 回复", agent: "codex", status: "running", online: false, canReply: true, updatedAt: Date.now(),
     }] }));
     try {
       await page.reload();
       await page.getByRole("button", { name: "打开会话 " + title, exact: true }).click();
       await expect(page).toHaveURL(/session=t-peer-worker-test/);
-      await expect(page.getByText(/Codex · 另一台 Hub 在线/)).toBeVisible();
+      await expect(page.getByText(/Codex · 另一台 Hub 在线/).first()).toBeVisible();
+      await expect(page.getByTestId("session-run-bar")).toBeVisible();
+      await page.getByRole("button", { name: "打开会话 跨 Hub 回复", exact: true }).click();
+      const hint = page.getByTestId("reply-queue-hint");
+      await expect(hint).toHaveText("· 另一台 Hub 在线，回复可排队");
+      await expect(page.getByTestId("session-run-bar")).toHaveCount(0);
+      await expect(page.getByTestId("reply-box")).toBeVisible();
+      expect((await hint.boundingBox())!.y).toBeLessThan((await page.getByTestId("session-timeline").boundingBox())!.y);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(hint).toHaveText("另一台 Hub 在线，回复可排队");
+      await expect(page.getByTestId("session-run-bar")).toHaveCount(0);
+      await page.setViewportSize({ width: 1240, height: 820 });
       await expect(page.waitForURL((url) => url.origin === office, { timeout: 3000 })).rejects.toThrow(/Timeout/);
     } finally {
       await page.unroute(overviewURL);

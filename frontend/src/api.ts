@@ -64,7 +64,7 @@ export type ProjectCreation = {
   error?: string;
   expiresAt: number;
 };
-export type Device = { id: string; spaceId?: string; name: string; platform: "windows" | "darwin"; online: boolean; standby?: boolean; peerOnline?: boolean; connection?: "direct" | "tunnel"; revoked: boolean; lastSeen?: number; workerVersion?: string; workerReleases?: { arch: "amd64" | "arm64"; version: string }[]; projects: Project[]; dispatchAgents?: Agent[]; workflowTasks?: boolean };
+export type Device = { id: string; spaceId?: string; name: string; platform: "windows" | "darwin" | "linux"; online: boolean; standby?: boolean; peerOnline?: boolean; connection?: "direct" | "tunnel"; revoked: boolean; lastSeen?: number; workerVersion?: string; workerReleases?: { arch: "amd64" | "arm64"; version: string }[]; projects: Project[]; dispatchAgents?: Agent[]; workflowTasks?: boolean };
 export type Space = { id: string; name: string };
 export type SpaceList = { items: Space[]; selectedId: string; editable: boolean; currentDeleted?: boolean; notifications?: Record<string, "on" | "off"> };
 export type WorkerCode = { code: string; expiresAt: number; invite?: string; endpoints?: { lan?: string; tunnel?: string } };

@@ -22,7 +22,7 @@ import (
 )
 
 func TestTaskDispatchControlsAndEventStream(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+	if !protocol.ValidWorkerOS(runtime.GOOS) {
 		t.Skip("native pairing platforms only")
 	}
 	binary := filepath.Join(t.TempDir(), "codex")

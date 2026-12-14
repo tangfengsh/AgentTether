@@ -10,6 +10,16 @@ answer questions and review approval requests through a self-hosted Hub.
 
 **Windows quick start** — Download `AgentTether-Start-<build>.cmd` from the [rolling beta](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta), verify its checksum and double-click as a regular user. It checks the Setup ZIP, starts a loopback-only Hub on port 19443 and opens the console. Use the admin token from the displayed hub.env and the local CA under admin-tls/root.crt. Paste the one-time command from Devices → Add computer into the launcher. Keep the Hub window open. Reopening the same launcher reuses data in `%LOCALAPPDATA%\AgentTetherQuickStart\data`. Already have a Hub? Use Devices to add just the Worker.
 
+**macOS local Hub + Worker** — For builds with `AgentTether-Start-macOS-<build>.zip`, verify the checksum, extract the entire ZIP and double-click `Start.command`. It runs on Apple silicon and Intel without Docker. The Worker pairs with `https://localhost:19443` and may prompt for Keychain access. Use the admin token in the indicated `hub.env` to sign in. The local CA is under `data/admin-tls/root.crt`. This loopback-only setup leaves session sharing and login startup off. Ctrl+C stops both processes. Restarting reuses `~/Library/Application Support/AgentTetherQuickStart`. macOS may block the unnotarized beta. For an existing Hub, use the client below.
+
+**Ubuntu desktop local Hub + Worker** — For builds offering Ubuntu startup packages, verify the matching checksum and replace `BUILD` with the build number. Supported architectures are amd64 and arm64.
+
+```bash
+sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.deb"
+```
+
+Open **AgentTether Local** from Applications as a regular user with an unlocked GNOME keyring. The Worker pairs with `https://localhost:19443`. Terminal shows the locations of the admin token and local CA. Ctrl+C stops both processes. The default data directory is `~/.local/share/AgentTetherQuickStart`. This package leaves session sharing off and runs in the foreground. On headless servers use the native Hub instructions below.
+
 ## Download a client
 
 [Open the rolling beta downloads](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta) and match the build number to the SHA-256 list.

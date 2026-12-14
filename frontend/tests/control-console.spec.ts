@@ -323,7 +323,7 @@ test("QR login, worker dispatch, live output, approvals, and notification landin
       await phone.evaluate(() => Reflect.get(window, "disconnectFixtureTimeline")());
       await expect(phone.getByText("Hub 重连中", { exact: true })).toBeVisible();
       await expect(phone.getByText("initial output", { exact: true })).toHaveCount(1);
-      await expect(phone.getByText("电脑离线，普通回复可排队等待上线（24 小时）", { exact: true })).toHaveCount(0);
+      await expect(phone.getByText("电脑离线，回复最多排队 24 小时", { exact: true })).toHaveCount(0);
       await mobile.setOffline(false);
       await expect.poll(() => readySockets).toBe(2);
       await expect.poll(() => resumedAfter).toBeGreaterThan(0);

@@ -837,7 +837,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
                   </Chip>
                 </View>
                 <View style={common.row}>
-                  <Text style={common.muted}>{device.platform === "darwin" ? "macOS" : "Windows"} · {canDispatch ? label("可派活") : label("待启用派活")}{allSessions ? ` · ${label("会话同步已启用")}` : ""}</Text>
+                  <Text style={common.muted}>{device.platform === "darwin" ? "macOS" : device.platform === "linux" ? "Linux" : "Windows"} · {canDispatch ? label("可派活") : label("待启用派活")}{allSessions ? ` · ${label("会话同步已启用")}` : ""}</Text>
                 </View>
                 <View style={common.row}>
                   <Chip>{device.workerVersion ? label("当前 Worker v{p0}", { p0: device.workerVersion }) : label("当前 Worker 版本未上报")}</Chip>
@@ -1086,6 +1086,8 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
   const codexReady = codexService === "desktop" || codexService === "worker";
   const waitingForCodex = !!canReply && !textReplyOnly && !!session?.online && !!codexService && !codexReady;
   const steering = running && live === "live" && !!session?.online && !awaitingReply && !replyNeedsUpdate && !textReplyOnly && !waitingForCodex && !!session.activeTurnId;
+  const queueHint = canReply && presenceKnown && !session.online && !localReply && !replyNeedsUpdate
+    ? label(peerOnline ? "另一台 Hub 在线，回复可排队" : "电脑离线，回复最多排队 24 小时") : "";
   const deletion = deletionResult && deletionResult.id !== session?.deletion?.id ? deletionResult : session?.deletion;
   const deletionPending = deletion?.state === "queued" || deletion?.state === "sending" || deletion?.state === "unknown";
   const composerReady = !!canReply && composer.ready && !composer.saving && !busy && !deletionPending && !deleteSending;
@@ -1521,6 +1523,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
               <Text accessibilityRole="header" style={styles.desktopTitle} numberOfLines={1}>{title}</Text>
               <View style={styles.mobileSubtitle}>
                 <Text style={[styles.mobileStatus, live === "live" && styles.liveStatus]}>{liveLabel}</Text>
+                {!!queueHint && <Text numberOfLines={1} style={[styles.mobileStatus, { flexShrink: 1 }]} testID="reply-queue-hint">· {queueHint}</Text>}
                 {!!session && <Text numberOfLines={1} style={styles.mobileLocation}>· {location} · {agentName(session.agent)} · {label(states[session.status] ?? session.status)}</Text>}
               </View>
             </View>
@@ -1639,10 +1642,10 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
       {openQuestion && <Dialog title={label("Claude Code 的问题")} close={() => setQuestionId(undefined)}>
         <ApprovalCard key={openQuestion.id} api={api} approval={openQuestion} devices={devices} control={control} />
       </Dialog>}
-      {(stoppable || !!stopError || (!!stopReceipt && !stopReceipt.success)) && (
+      {((stoppable && !queueHint) || !!stopError || (!!stopReceipt && !stopReceipt.success)) && (
         <View style={[styles.runBar, mobile && styles.mobileRunBar]} testID="session-run-bar">
           <View style={styles.runLabel}>
-            {stoppable && <Chip tone={presenceKnown && session.online ? "good" : "neutral"}>{label(!presenceKnown ? "正在确认电脑状态" : session.online ? states[session.status] ?? session.status : peerOnline ? "另一台 Hub 在线" : "电脑离线")}</Chip>}
+            {stoppable && !queueHint && <Chip tone={presenceKnown && session.online ? "good" : "neutral"}>{label(!presenceKnown ? "正在确认电脑状态" : session.online ? states[session.status] ?? session.status : peerOnline ? "另一台 Hub 在线" : "电脑离线")}</Chip>}
             {running && session.online && !stopTarget && session.source === "manual" && session.agent === "claude-code" &&
               <Text style={common.muted}>{label("在 Claude Code 原终端按 Ctrl+C 停止当前回合")}</Text>}
             {!!stopTarget && stopConfirm === stopTarget && session?.source === "manual" && session.agent === "claude-code" &&
@@ -1670,8 +1673,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
             <Chip tone={localReply.problem ? "warn" : "info"}>{label(replyLabel(undefined, localReply.problem))}</Chip>
             <Text style={[common.muted, { flexShrink: 1 }]}>{localReply.problem || "连接恢复后会继续发送"}</Text>
           </View>}
-          {presenceKnown && !session.online && !localReply && !replyNeedsUpdate &&
-            <Text style={common.muted}>{label(peerOnline ? "电脑已连接另一台 Hub，普通回复可排队发送" : "电脑离线，普通回复可排队等待上线（24 小时）")}</Text>}
+          {mobile && !!queueHint && <Text testID="reply-queue-hint" style={styles.hint}>{queueHint}</Text>}
           <View testID="reply-box" style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox]}>
             {!!composer.error && <Notice danger message={composer.error} />}
             {composer.saving ? <Text style={common.muted}>{label("正在保存草稿附件…")}</Text> : mobile && composer.persisted && <Text style={common.muted}>{label("草稿已保存在此设备")}</Text>}

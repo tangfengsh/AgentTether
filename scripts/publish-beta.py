@@ -19,8 +19,8 @@ SETUP = "AgentTether-Setup.zip"
 APP = "harmony/AppScope/app.json5"
 HAP = re.compile(r"AgentTether-harmony-\d+\.\d+\.\d+-(\d+)(?:-unsigned)?\.hap")
 EXTRA = re.compile(
-    r"(?:AgentTether-(?:Harmony|Windows|macOS|Setup-old|Setup-new)-\d+\.zip|"
-    r"AgentTether-Start-\d+\.cmd|AgentTether-Linux-\d+\.deb|AgentTether-Android-arm64-\d+\.apk|"
+    r"(?:AgentTether-(?:Harmony|Windows|macOS|Start-macOS|Setup-old|Setup-new)-\d+\.zip|"
+    r"AgentTether-Start-Ubuntu-(?:amd64|arm64)-\d+\.deb|AgentTether-Start-\d+\.cmd|AgentTether-Linux-\d+\.deb|AgentTether-Android-arm64-\d+\.apk|"
     r"AgentTether-iPhone-unsigned-\d+\.ipa|SHA256SUMS-\d+\.txt)"
 )
 
@@ -75,6 +75,30 @@ def digest(path):
         for piece in iter(lambda: file.read(1024 * 1024), b""):
             hash_.update(piece)
     return hash_.hexdigest()
+
+
+def mac_start(src, setup, target):
+    """Bundle both native Mac architectures and the assets required by hub local."""
+    required = {"hub-native/web/index.html", "hub-native/AgentTether-Windows-x64.zip"}
+    for arch in ("amd64", "arm64"):
+        required.add(f"hub-native/agenttether-hub-darwin-{arch}")
+        required.add(f"workers/agenttether-worker-darwin-{arch}")
+    prefix = "AgentTether-Setup/"
+    folder = "AgentTether-Start/"
+    with ZipFile(setup) as bundle, ZipFile(target, "w", ZIP_DEFLATED) as out:
+        out.write(src / "scripts/quick-start.command", folder + "Start.command")
+        out.write(src / "LICENSE", folder + "LICENSE")
+        for item in bundle.infolist():
+            if item.is_dir() or not item.filename.startswith(prefix):
+                continue
+            name = item.filename[len(prefix):]
+            if name in required or name.startswith("hub-native/web/"):
+                data = bundle.read(item)
+                required.discard(name)
+                item.filename = folder + name
+                out.writestr(item, data)
+        if required:
+            raise ValueError(f"Missing Mac startup files: {sorted(required)}")
 
 
 def mobile_build(work, revision, code, run_id):
@@ -171,7 +195,11 @@ def build(work, dest, revision, code):
     launcher = dest / f"AgentTether-Start-{code}.cmd"
     template = (src / "scripts/quick-start.cmd").read_text(encoding="ascii")
     launcher.write_bytes(template.replace("__SETUP_SHA256__", digest(dest / SETUP)).replace("\n", "\r\n").encode("ascii"))
-    clients = desktops + mobile + [launcher]
+    mac = dest / f"AgentTether-Start-macOS-{code}.zip"
+    mac_start(src, dest / SETUP, mac)
+    subprocess.run(["bash", "scripts/package-ubuntu.sh", str(code), dest], cwd=src, check=True)
+    ubuntu = [dest / f"AgentTether-Start-Ubuntu-{arch}-{code}.deb" for arch in ("amd64", "arm64")]
+    clients = desktops + mobile + [launcher, mac, *ubuntu]
     sums = dest / f"SHA256SUMS-{code}.txt"
     sums.write_text("".join(f"{digest(f)}  {f.name}\n" for f in [dest / SETUP, project, *clients, hap]))
     return [dest / SETUP, project, *clients, sums, hap]
@@ -203,6 +231,14 @@ def publish(revision, code, files):
 ### Windows quick start · 一键启动本机 Hub + Worker
 
 [AgentTether-Start-{code}.cmd]({repo_url}/releases/download/{TAG}/AgentTether-Start-{code}.cmd) · Windows x64 / ARM64. Run as a regular user. Downloads and verifies Setup, starts the loopback Hub, and prompts for a one-time Worker invitation. Keep the Hub window open. Unsigned beta. [中文说明]({repo_url}/blob/{revision}/README.zh-CN.md)
+
+### macOS quick start · 一键启动本机 Hub + Worker
+
+[AgentTether-Start-macOS-{code}.zip]({repo_url}/releases/download/{TAG}/AgentTether-Start-macOS-{code}.zip) · Apple silicon / Intel. Extract, double-click Start.command and keep Terminal open. The Worker pairs automatically with a private local Hub. No Docker required. Not notarized. For an existing Hub use the desktop client below.
+
+### Ubuntu desktop quick start · 本机 Hub + Worker
+
+[AMD64]({repo_url}/releases/download/{TAG}/AgentTether-Start-Ubuntu-amd64-{code}.deb) · [ARM64]({repo_url}/releases/download/{TAG}/AgentTether-Start-Ubuntu-arm64-{code}.deb). Install the matching DEB with apt and open **AgentTether Local** from Applications. Keep the terminal open. Requires an unlocked desktop keyring. Local access only.
 
 ### Desktop and mobile clients
 

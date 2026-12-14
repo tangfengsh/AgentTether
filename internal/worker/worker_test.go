@@ -80,7 +80,7 @@ func TestDefaultWorkspaceIsProvisionedAndRejectsRedirects(t *testing.T) {
 }
 
 func TestPairingProjectsAndPresence(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+	if !protocol.ValidWorkerOS(runtime.GOOS) {
 		t.Skip("native worker platforms only")
 	}
 	realKeyring := os.Getenv("AGENTTETHER_TEST_SYSTEM_KEYRING") == "1"

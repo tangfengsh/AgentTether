@@ -16,7 +16,7 @@ if [ "$#" -eq 0 ]; then
 fi
 for target do
   case "$target" in
-    darwin/arm64|darwin/amd64|windows/amd64|windows/arm64) ;;
+    darwin/arm64|darwin/amd64|windows/amd64|windows/arm64|linux/amd64|linux/arm64) ;;
     *) printf 'Unsupported Worker target: %s\n' "$target" >&2; exit 1 ;;
   esac
   platform="${target%/*}"

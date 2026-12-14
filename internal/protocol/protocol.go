@@ -61,6 +61,12 @@ type Enrollment struct {
 	Signature string `json:"signature"`
 }
 
+// ValidWorkerOS covers enrollment. Service installation and signed updates
+// have separate platform requirements.
+func ValidWorkerOS(platform string) bool {
+	return platform == "darwin" || platform == "windows" || platform == "linux"
+}
+
 type Device struct {
 	ID             string                   `json:"id"`
 	SpaceID        string                   `json:"spaceId,omitempty"`

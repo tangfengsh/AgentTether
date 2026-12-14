@@ -10,6 +10,16 @@ AgentTether 把自建 Hub 和 Windows、macOS 上的 Worker 连起来。你可�
 
 首次登录使用窗口提示的 `hub.env` 中的管理员令牌，本机 CA 在同目录的 `admin-tls/root.crt`。在「设备 → 添加电脑」复制一次性安装命令，粘贴到启动器完成绑定。请保留 Hub 窗口。下次双击同一启动器即可复用 `%LOCALAPPDATA%\AgentTetherQuickStart\data`。此模式仅监听本机 19443 端口。已有 Hub 时只需在其「设备」页添加 Worker。
 
+**macOS 本机 Hub + Worker**　使用含 `AgentTether-Start-macOS-构建号.zip` 的测试版，核对校验值并完整解压，双击 `Start.command`。支持 Apple 芯片和 Intel，无需 Docker。首次启动会将本机 Worker 配对到 `https://localhost:19443`，macOS 可能要求确认钥匙串访问。浏览器登录用终端提示的 `hub.env` 中的管理员令牌，本机 CA 为 `data/admin-tls/root.crt`。仅本机可用，不会自动共享已有会话或设置开机启动。按 Ctrl+C 停止，重启复用 `~/Library/Application Support/AgentTetherQuickStart`。测试包未经 Apple 公证，系统可能阻止打开。已有 Hub 时用下方客户端连接即可。
+
+**Ubuntu 桌面本机 Hub + Worker**　若测试版提供 Ubuntu 启动包，请在下载目录核对 SHA-256，把下方 `构建号` 换成实际数字。支持 amd64 和 arm64。
+
+```bash
+sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-构建号.deb"
+```
+
+从应用菜单打开 **AgentTether Local**。用普通用户登录桌面并解锁 GNOME 钥匙环，Worker 会与本机 Hub 自动配对。管理地址为 `https://localhost:19443`，终端会显示管理员令牌和本机 CA 的文件路径。按 Ctrl+C 停止，数据默认保留在 `~/.local/share/AgentTetherQuickStart`。此包不安装系统服务，不开启会话共享。无桌面的服务器可使用下方原生 Hub 安装方式。
+
 ## 下载客户端
 
 [打开测试版下载页](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)，按平台选择附件，并核对同一构建号的 SHA-256 校验值。已有 Hub 只需下载客户端。首次部署 Hub 请用下方的安装包。
