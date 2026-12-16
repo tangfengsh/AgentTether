@@ -59,6 +59,7 @@ type Server struct {
 	// reads use mu and never wait on this lock or the SQLite writer.
 	workerMu           sync.Mutex
 	mu                 sync.Mutex
+	skillReports       map[string]skillReport
 	online             map[string]*websocket.Conn
 	workerConnections  map[string]string
 	codexServices      map[string]protocol.CodexService
@@ -437,8 +438,8 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 		ready.HubPair = &s.cluster.pair
 		ready.HubNode = s.cluster.options.Node
 		if ready.HubNode == protocol.HomeHub {
-			// Only the office console manages this group's Worker releases.
-			ready.WorkerUpdates = false
+			// The primary relays signed requests to the office release authority.
+			ready.WorkerUpdates = s.cluster.options.OfficeWeb != "" && s.cluster.options.Key != ""
 			ready.WorkerEndpoints = nil
 		}
 	}

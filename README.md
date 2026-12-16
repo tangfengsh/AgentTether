@@ -848,6 +848,8 @@ controls based on the capabilities advertised by the Worker.
 
 ## Sync Codex Skills across Workers
 
+On mobile and desktop, open **设置 → 技能与同步 → 同步目录** to create a new folder under `~/AgentTetherSkills`, pause or resume a Worker, or sync now. For an existing folder, run the local command below. **技能库** previews text files. Restoring a version from **历史版本** on the primary Hub creates a new revision of the entire shared catalog. Changes and deletions propagate across spaces to all enabled Workers. Choose **设置目录** or **更改目录** on each computer’s card. Switching folders preserves the old files and pause state.
+
 Update the Hub and Workers, then choose an absolute directory on each computer.
 All configured Workers on the same Hub or Hub pair share a catalog across
 AgentTether spaces. Start with the computer that already has the Skills. An
@@ -872,9 +874,12 @@ directions. Offline edits sync on reconnect. If two Workers edit the same file,
 the Worker whose edit conflicts saves a local copy under `skill-sync` in its
 configuration directory. The Worker logs the backup location and applied revision.
 
-Each Worker creates one directory symlink at `~/.agents/skills/agenttether` for
-the local Codex user. A directory already under the Codex catalog can be read
-directly. Windows may require Developer Mode or permission to create symbolic
+With a sync directory configured, a Worker creates one directory symlink at
+`~/.agents/skills/agenttether` for the local Codex user. A directory already under
+the Codex catalog can be read directly. On macOS, the managed link hides shared
+Skill directories that have a same-named local installation. Both sets of files
+stay in place, and the entire configured directory continues to sync.
+Windows may require Developer Mode or permission to create symbolic
 links. The limits are 4 MiB per file and 16 MiB or 1024 files for the shared catalog. Workers
 skip untracked symlinks and local entries such as `.git`, `.env`, and `node_modules`.
 

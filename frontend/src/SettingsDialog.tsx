@@ -24,10 +24,10 @@ function SettingsRow({ title, value, onPress, disabled = false, expanded, naviga
   </Pressable>;
 }
 
-export function SettingsDialog({ api, profile, provider, desktopNotifications, close, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
+export function SettingsDialog({ api, profile, provider, desktopNotifications, close, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
   api: API; profile: Profile; provider: ReturnType<typeof supportedProvider>; desktopNotifications: DesktopNotificationSettings; close: () => void;
   onHubJoin?: () => void;
-  onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
+  onSkills: () => void; onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
   onLogout: () => Promise<void>; onSwitchHub?: () => Promise<void>;
 }) {
   const preference = useLanguage();
@@ -115,7 +115,8 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
       <SettingsRow title={label("测试 Hub 延迟")} expanded={latency} onPress={() => setLatency((open) => !open)} />
       {latency && <View style={styles.options}><HubLatency origin={api.origin} hubPair={profile.hubPair} /></View>}
     </View>
-    {(onSpaces || onLink || onDesktopLink || onUpdates || onSwitchHub || onHubJoin || canManagePrimary) && <View style={styles.group}>
+    <View style={styles.group}>
+      <SettingsRow title="技能与同步" value="目录设置" onPress={onSkills} />
       {!!onSpaces && <SettingsRow title={t("manageSpaces")} onPress={onSpaces} />}
       {!!onSwitchHub &&
         <SettingsRow title={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")}
@@ -129,7 +130,7 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
       {!!onLink && <SettingsRow title={label("连接手机")} onPress={onLink} />}
       {!!onDesktopLink && <SettingsRow title={label("配对桌面版")} onPress={onDesktopLink} />}
       {!!onUpdates && <SettingsRow title={label("Worker 更新")} onPress={onUpdates} />}
-    </View>}
+    </View>
     <View style={styles.section}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>{label("使用偏好")}</Text>
       <View style={styles.group}>

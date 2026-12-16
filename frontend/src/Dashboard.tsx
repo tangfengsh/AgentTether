@@ -1,3 +1,4 @@
+import Skills from "./Skills";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import QRCode from "react-native-qrcode-svg";
@@ -94,7 +95,7 @@ function keepEqual<T>(previous: T | undefined, next: T): T {
 type Tab = "sessions" | "inbox" | "devices";
 type SessionView = "recent" | "projects" | "history";
 const detailTabs = [{ id: "chat", title: "对话" }, { id: "changes", title: "改动" }, { id: "reports", title: "报告" }] as const;
-type Panel = "dispatch" | "project" | "link" | "desktop-link" | "worker" | "settings" | "worker-updates" | "login-sessions" | "hub-password" | "hub-join";
+type Panel = "skills" | "dispatch" | "project" | "link" | "desktop-link" | "worker" | "settings" | "worker-updates" | "login-sessions" | "hub-password" | "hub-join";
 type HistoryPage = { filter: HistoryFilter; items: Session[]; cursor?: Session; more: boolean };
 type ControlInput = Omit<Extract<Control, { kind: "steer" }>, "id"> | Omit<Extract<Control, { kind: "approve" }>, "id"> |
   Omit<Extract<Control, { kind: "answer" }>, "id"> | { kind: "stop" };
@@ -905,7 +906,10 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       {panel === "desktop-link" && <CodeDialog api={api} desktop close={() => setPanel(null)} />}
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
-      {panel === "settings" && <SettingsDialog api={api} profile={profile} provider={registered}
+      {panel === "skills" && <Dialog title="技能与同步" maxWidth={760} close={() => setPanel("settings")}>
+        <Skills api={api} devices={pairedDevices} />
+      </Dialog>}
+      {panel === "settings" && <SettingsDialog onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
         desktopNotifications={desktopNotifications} close={() => setPanel(null)}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
         onSwitchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}

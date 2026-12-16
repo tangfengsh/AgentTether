@@ -51,7 +51,7 @@ func sameSkillPath(a, b string) bool {
 	return err == nil && rel == "."
 }
 
-func ensureSkillLink(home, dir, previous string) error {
+func ensureSkillLink(home, dir string, previous ...string) error {
 	parent := filepath.Join(home, ".agents", "skills")
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return err
@@ -92,7 +92,14 @@ func ensureSkillLink(home, dir, previous string) error {
 	if sameSkillPath(target, dir) {
 		return nil
 	}
-	if previous == "" || !sameSkillPath(previous, target) {
+	managed := false
+	for _, path := range previous {
+		if path != "" && sameSkillPath(path, target) {
+			managed = true
+			break
+		}
+	}
+	if !managed {
 		if inCatalog {
 			return nil
 		}
@@ -146,6 +153,17 @@ func scanSkillDirectory(root *os.Root, base, remote map[string]protocol.SkillFil
 				return fmt.Errorf("tracked Skill path is a link or special file: %s", name)
 			}
 			return nil
+		}
+		// Ignore oversized local export archives only if nobody tracks this
+		// path. Omitting a tracked file would propagate a deletion.
+		if strings.EqualFold(filepath.Ext(name), ".zip") {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if info.Size() > protocol.MaxSkillFileBytes && !trackedSkillPath(name, base) && !trackedSkillPath(name, remote) {
+				return nil
+			}
 		}
 		hint := base[name]
 		if hint.Digest == "" {

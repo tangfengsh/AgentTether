@@ -79,6 +79,9 @@ func (s *Server) EnableMobileWeb(rawOrigin string) (http.Handler, error) {
 	s.appCommonRoutes(mux)
 	s.registerHubJoinPublic(mux)
 	s.primaryUpdateRoutes(mux, false)
+	if s.cluster != nil {
+		s.updateRelayRoutes(mux, s.cluster.options)
+	}
 	browserLive := s.operator(s.appLive)
 	mux.HandleFunc("GET /v1/app/live", func(w http.ResponseWriter, r *http.Request) {
 		if mobileNativeLive(r) {

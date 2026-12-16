@@ -26,6 +26,12 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 관리 화면 `https://localhost:19443`은 이 컴퓨터에서만 열 수 있습니다. 터미널에 표시된 경로의 `hub.env`에 있는 관리자 토큰으로 로그인하세요. 로컬 CA 파일은 `admin-tls/root.crt`입니다. macOS와 Ubuntu에서는 터미널을 열어 두세요. Ctrl+C로 두 프로세스를 모두 중지할 수 있습니다. 다시 시작해도 기존 데이터가 유지되며 기본적으로 세션 공유는 꺼져 있습니다.
 
+## Codex Skills
+
+모바일과 데스크톱의 **设置 → 技能与同步 → 同步目录** 에서 `~/AgentTetherSkills` 아래에 새 폴더를 만들고 동기화를 일시 중지하거나 재개하거나 즉시 실행할 수 있습니다. 기존 폴더는 [로컬 명령](README.md#sync-codex-skills-across-workers)으로 설정하세요. **技能库** 에서 텍스트를 미리 볼 수 있습니다. 기본 Hub의 **历史版本** 에서 복원하면 공유 라이브러리 전체의 새 버전이 만들어지며 변경과 삭제가 공간에 관계없이 동기화를 켠 모든 컴퓨터에 적용됩니다. 각 컴퓨터 카드에서 **设置目录** 또는 **更改目录** 를 선택하세요. 변경해도 기존 파일과 일시 중지 상태가 유지됩니다.
+
+macOS에서 동기화를 설정하면 Codex의 공유 링크에서 로컬에 설치된 Skill과 폴더 이름이 같은 복사본이 숨겨집니다. 기존 Skill은 그대로 유지되며, 동기화 폴더 전체는 계속 동기화됩니다.
+
 ## Windows 데스크톱 버전
 
 `AgentTether-Windows-BUILD.zip`의 압축을 원하는 폴더에 풉니다. Intel 또는 AMD x64 PC에서는 `AgentTether.exe`, ARM64 PC에서는 `AgentTether-arm64.exe`를 실행합니다. 실행 파일 옆의 `hub-url.txt`에 Hub의 HTTPS 주소를 입력합니다. 로그인 후 오른쪽 위의 공간 이름에서 공간을 전환하거나 관리할 수 있습니다. 업데이트할 때는 기존 `hub-url.txt`를 유지하세요. [빌드 방법 (영어)](README.md#windows-desktop-console)

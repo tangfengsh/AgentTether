@@ -127,6 +127,8 @@ func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/app/login-sessions/{id}", s.loginManagement(s.revokeAppSession))
 	mux.HandleFunc("POST /v1/app/logout", s.operator(s.appLogout))
 	mux.HandleFunc("POST /v1/app/live-ticket", s.operator(s.appLiveTicket))
+	mux.HandleFunc("GET /v1/app/skills", s.operator(s.skillPage))
+	mux.HandleFunc("POST /v1/app/skills", s.operator(s.manageSkills))
 	mux.HandleFunc("GET /v1/app/devices", s.dashboardRead(s.list))
 	mux.HandleFunc("GET /v1/app/spaces", s.dashboardRead(s.listSpaces))
 	mux.HandleFunc("POST /v1/app/spaces", s.operator(s.createSpace))

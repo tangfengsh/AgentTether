@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"time"
 
 	"agenttether/internal/protocol"
 )
@@ -43,7 +42,7 @@ func ConfigureSkillDirectory(config, dir string) error {
 	}
 	previous := cfg.SkillDirectory
 	if previous != "" && !sameSkillPath(previous, root) {
-		if err := ensureSkillLink(home, root, previous); err != nil {
+		if err := ensureConfiguredSkillLink(config, cfg, home, root, previous); err != nil {
 			return err
 		}
 	}
@@ -52,7 +51,7 @@ func ConfigureSkillDirectory(config, dir string) error {
 		return err
 	}
 	fmt.Printf("Skill directory: %s\n", root)
-	if err := ensureSkillLink(home, root, previous); err != nil {
+	if err := ensureConfiguredSkillLink(config, cfg, home, root, previous); err != nil {
 		return fmt.Errorf("Skill directory saved, but Codex link setup failed: %w", err)
 	}
 	return nil
@@ -73,35 +72,10 @@ func skillStateDir(config string, cfg Config, root string) string {
 	return filepath.Join(filepath.Dir(config), "skill-sync", key)
 }
 
-func (w *taskWorker) runSkillSync() {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
-	var lastError string
-	for w.ctx.Err() == nil {
-		cfg, err := w.loadConfig()
-		if err == nil && cfg.SkillDirectory != "" {
-			home, homeErr := os.UserHomeDir()
-			if homeErr == nil {
-				err = w.syncSkillDirectory(w.ctx, cfg, home)
-			} else {
-				err = homeErr
-			}
-		}
-		if err == nil {
-			lastError = ""
-		} else if w.ctx.Err() == nil && err.Error() != lastError {
-			lastError = err.Error()
-			log.Printf("Skill sync: %v", err)
-		}
-		select {
-		case <-w.ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 func (w *taskWorker) syncSkillDirectory(ctx context.Context, cfg Config, home string) error {
+	if cfg.SkillDirectory == "" {
+		return nil
+	}
 	dir, err := skillDirectory(w.path, cfg.SkillDirectory, home)
 	if err != nil {
 		return err
@@ -109,8 +83,8 @@ func (w *taskWorker) syncSkillDirectory(ctx context.Context, cfg Config, home st
 	if !sameSkillPath(cfg.SkillDirectory, dir) {
 		return errors.New("Skill directory now resolves to a different path; configure the actual directory again")
 	}
-	linkErr := ensureSkillLink(home, dir, "")
-	return errors.Join(linkErr, w.reconcileSkills(ctx, cfg, dir))
+	syncErr := w.reconcileSkills(ctx, cfg, dir)
+	return errors.Join(syncErr, ensureConfiguredSkillLink(w.path, cfg, home, dir, ""))
 }
 
 func (w *taskWorker) reconcileSkills(ctx context.Context, cfg Config, dir string) error {

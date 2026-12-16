@@ -26,6 +26,12 @@ Inicia sesión en el escritorio como usuario normal, desbloquea el depósito de 
 
 Solo puedes acceder a `https://localhost:19443` desde este equipo. Inicia sesión con el token de administración de `hub.env` en la ruta que muestra la terminal. El certificado de la CA local está en `admin-tls/root.crt`. En macOS y Ubuntu, mantén abierta la terminal. Pulsa Ctrl+C para detener ambos procesos. Los datos se conservan al reiniciar y las sesiones no se comparten de forma predeterminada.
 
+## Codex Skills
+
+En el móvil o el escritorio, abre **设置 → 技能与同步 → 同步目录** para crear una carpeta en `~/AgentTetherSkills`, pausar, reanudar o sincronizar ahora. Para usar una carpeta existente, usa el [comando local](README.md#sync-codex-skills-across-workers). **技能库** permite previsualizar texto. Restaurar desde **历史版本** en el Hub principal crea una versión de toda la biblioteca compartida. Los cambios y las eliminaciones se propagan a todos los equipos con sincronización activa, incluso entre espacios. Selecciona **设置目录** o **更改目录** en la tarjeta de cada equipo. Al cambiar de carpeta se conservan los archivos anteriores y el estado de pausa.
+
+En macOS, al configurar la sincronización, el enlace compartido de Codex oculta las carpetas de Skills que tienen el mismo nombre que una instalación local. Las Skills locales se conservan y la carpeta configurada sigue sincronizándose por completo.
+
 ## Consola de escritorio para Windows
 
 Extrae `AgentTether-Windows-BUILD.zip` en la carpeta que prefieras. Abre `AgentTether.exe` en equipos Intel o AMD x64 y `AgentTether-arm64.exe` en equipos ARM64. Mantén `hub-url.txt` junto al ejecutable y escribe en él la dirección HTTPS de tu Hub. Tras iniciar sesión, selecciona el nombre del espacio en la parte superior derecha para cambiarlo o administrarlo. Conserva `hub-url.txt` al actualizar. [Cómo compilar el paquete (en inglés)](README.md#windows-desktop-console)

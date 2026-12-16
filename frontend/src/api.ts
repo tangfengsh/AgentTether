@@ -199,6 +199,9 @@ export function apiFor(connection: Connection) {
     desktopDecision: (sessionId: string, approval: string, decision: "accept" | "decline") =>
       post<{ queued: boolean }>(`${sessionPath(sessionId)}/approvals/${encodeURIComponent(approval)}/decision`, { decision }),
     workerCode: () => post<WorkerCode>("/worker-codes"),
+    skills: (revision:number,signal?:AbortSignal)=>request<SkillPage>("/skills?revision="+revision,{signal}),
+    skillFile: (revision:number,file:string)=>request<string>("/skills?revision="+revision+"&file="+encodeURIComponent(file)),
+    manageSkills:(body:Record<string,string|number>)=>post<void>("/skills",body),
     workerUpdates: (signal?: AbortSignal) => request<WorkerUpdates>("/worker-updates", { signal }),
     workerUpdatePolicy: (mode: WorkerUpdateMode) => post<void>("/worker-updates/policy", { mode }),
     requestWorkerUpdate: (device: string, version: string) =>
@@ -328,3 +331,9 @@ export function errorMessage(error: unknown): string {
   }
   return error instanceof Error ? error.message : "操作失败";
 }
+
+export type SkillPage = {
+ primary:boolean; now:number; versions:{Revision:number;Time:number;Device:string}[];
+ files:Record<string,{size:number}>;
+ reports:Record<string,{Seen:number;Directory:string;BaseDir?:string;Paused:boolean;Error:string;Revision:number;Conflicts:number;Command:{ID:string}}>;
+};

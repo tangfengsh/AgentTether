@@ -283,6 +283,8 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 AGENTTETHER_SETUP_ADMIN_PORT=19443 ./i
 
 ### 同步 Worker 的 Codex Skills
 
+手机和桌面打开 **设置 → 技能与同步 → 同步目录**，可在电脑用户目录的 `AgentTetherSkills` 下新建同步文件夹、暂停、恢复或立即同步。已有目录请在电脑上用下方命令设置。**技能库** 可预览文本文件。在主 Hub 的 **历史版本** 中恢复会为整个共享库创建新版本，修改和删除会跨空间同步到所有已启用的电脑。 在每台电脑的卡片上选择 **设置目录** 或 **更改目录**。切换后保留旧文件和暂停状态。
+
 升级 Hub 和 Worker 后，用运行 Worker 的本机账号配置 Skill 目录。同一台 Hub 或同一对主备 Hub 下，所有配置了目录的 Worker 共享一份 Skills，可以跨 AgentTether 空间同步。先配置已有 Skills 的电脑作为初始来源。其他电脑各自指定本地目录，空目录会自动拉取现有内容。
 
 Windows（PowerShell）
@@ -299,7 +301,7 @@ macOS
 
 把各个 Skill 目录放在同步根目录下，例如 `D:\project\skill\my-skill\SKILL.md`。Worker 每三秒检查一次，自动双向同步添加、修改、重命名和删除。离线期间可以继续编辑。不同文件的修改会合并，同一文件发生冲突时，本机副本会保存在 Worker 配置目录的 `skill-sync` 下，Worker 日志会记录副本路径和已同步版本。同步上限是每个文件 4 MiB，共享目录合计 16 MiB 和 1024 个文件。Worker 跳过未跟踪的软链接、`.git`、`.env`、`.env.*` 和 `node_modules`。
 
-Worker 在本机 Codex 用户目录创建一个 `~/.agents/skills/agenttether` 目录软链接，指向该机的实际同步目录。同步目录已经位于 Codex 扫描目录时，Codex 可以直接读取。Windows 若提示权限不足，用启用了开发者模式或具有创建软链接权限的同一账号重试。
+配置同步目录后，Worker 为本机 Codex 创建一个 `~/.agents/skills/agenttether` 目录软链接。同步目录已经位于 Codex 扫描目录时，Codex 可以直接读取。在 macOS 上，托管入口会隐藏与本机已安装 Skill 目录同名的共享副本。原有 Skill 保留，配置的整个目录继续同步。Windows 若提示权限不足，用启用了开发者模式或具有创建软链接权限的同一账号重试。
 
 双 Hub 部署需要升级两台 Hub。主 Hub 统一发布版本，备用 Hub 复制相同的版本和文件，并将连到备用 Hub 的 Worker 上传转交给主 Hub。主 Hub 暂时不可达时，备用 Hub 可提供最近已复制的版本，本机改动会在主 Hub 恢复后继续同步。以前按空间保存的版本会合并到共享目录，遇到同路径的冲突时优先采用默认空间的版本，其他版本保留在原有历史中。
 

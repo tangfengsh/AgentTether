@@ -26,6 +26,12 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 管理頁面僅限本機存取，網址為 `https://localhost:19443`。請使用終端機指出的 `hub.env` 內的管理員權杖登入。本機 CA 檔案為 `admin-tls/root.crt`。在 macOS 和 Ubuntu 上請保留終端機視窗，按 Ctrl+C 可停止兩個程序。重新啟動會沿用原有資料，預設不共用對話。
 
+## Codex Skills
+
+在手機或桌面開啟 **设置 → 技能与同步 → 同步目录**，可在 `~/AgentTetherSkills` 下建立新資料夾、暫停、繼續或立即同步。已有資料夾請使用[本機指令](README.zh-CN.md#同步-worker-的-codex-skills)。**技能库** 可預覽文字檔案。在主 Hub 的 **历史版本** 還原會為整個共用庫建立新版本，修改與刪除會跨空間同步至所有已啟用的電腦。 在各台電腦的卡片上選擇 **设置目录** 或 **更改目录**。切換後會保留舊檔案和暫停狀態。
+
+在 macOS 上，設定同步後，Codex 的共享入口會隱藏與本機已安裝 Skill 資料夾同名的副本。原有 Skill 保留，整個同步資料夾仍會同步。
+
 ## Windows 桌面版
 
 將 `AgentTether-Windows-BUILD.zip` 解壓縮到自選資料夾。Intel 或 AMD x64 電腦開啟 `AgentTether.exe`，ARM64 電腦開啟 `AgentTether-arm64.exe`。將 `hub-url.txt` 放在程式旁邊，並填入可連線的 Hub HTTPS 位址。登入後，點選右上角的空間名稱即可切換或管理空間。更新時保留原有的 `hub-url.txt`。[打包方式](README.md#windows-desktop-console)

@@ -26,6 +26,12 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 管理画面 `https://localhost:19443` にはこのコンピューターからのみアクセスできます。端末に表示されたパスの `hub.env` にある管理者トークンでログインします。ローカル CA は `admin-tls/root.crt` です。macOS と Ubuntu では端末を開いたままにしてください。Ctrl+C で両方を停止できます。再起動時もデータは保持され、初期設定ではセッションは共有されません。
 
+## Codex Skills
+
+スマートフォンやデスクトップの **设置 → 技能与同步 → 同步目录** で、`~/AgentTetherSkills` 配下にフォルダーを作成し、同期を一時停止、再開、または即時実行できます。既存のフォルダーには[ローカルコマンド](README.md#sync-codex-skills-across-workers)を使います。**技能库** でテキストをプレビューできます。プライマリ Hub の **历史版本** から復元すると、共有ライブラリ全体の新しい版が作成され、変更と削除がスペースをまたいで同期中の全端末に反映されます。 各パソコンのカードで **设置目录** または **更改目录** を選びます。切り替えても元のファイルと一時停止状態は維持されます。
+
+macOS では、同期を設定すると、Codex の共有リンクはローカルにインストール済みの Skill と同名のフォルダーを非表示にします。既存の Skill はそのまま使え、同期フォルダー全体の同期も続きます。
+
 ## Windows デスクトップ版
 
 `AgentTether-Windows-BUILD.zip` を任意のフォルダーに展開します。Intel または AMD の x64 PC では `AgentTether.exe`、ARM64 PC では `AgentTether-arm64.exe` を開きます。実行ファイルと同じフォルダーの `hub-url.txt` に Hub の HTTPS アドレスを設定します。ログイン後、右上のスペース名から切り替えや管理ができます。更新時は既存の `hub-url.txt` を残してください。[ビルド方法（英語）](README.md#windows-desktop-console)

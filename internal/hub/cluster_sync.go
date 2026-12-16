@@ -64,17 +64,18 @@ type hubCluster struct {
 }
 
 type replicaExchange struct {
-	Pair            string           `json:"pair"`
-	Node            string           `json:"node"`
-	Through         int64            `json:"through"`
-	Changes         []replicaChange  `json:"changes,omitempty"`
-	Workers         []string         `json:"workers,omitempty"`
-	Spaces          bool             `json:"spaces,omitempty"`
-	Workflows       bool             `json:"workflows,omitempty"`
-	Skills          bool             `json:"skills,omitempty"`
-	Backlog         int64            `json:"backlog,omitempty"`
-	SlowRead        *slowRead        `json:"slowRead,omitempty"`
-	SlowSQLiteWrite *slowSQLiteWrite `json:"slowSQLiteWrite,omitempty"`
+	SkillReports    map[string]skillReport `json:"skillReports,omitempty"`
+	Pair            string                 `json:"pair"`
+	Node            string                 `json:"node"`
+	Through         int64                  `json:"through"`
+	Changes         []replicaChange        `json:"changes,omitempty"`
+	Workers         []string               `json:"workers,omitempty"`
+	Spaces          bool                   `json:"spaces,omitempty"`
+	Workflows       bool                   `json:"workflows,omitempty"`
+	Skills          bool                   `json:"skills,omitempty"`
+	Backlog         int64                  `json:"backlog,omitempty"`
+	SlowRead        *slowRead              `json:"slowRead,omitempty"`
+	SlowSQLiteWrite *slowSQLiteWrite       `json:"slowSQLiteWrite,omitempty"`
 }
 
 func canonicalClusterURL(raw string) bool {
@@ -179,6 +180,14 @@ func (s *Server) readReplicaExchange(ctx context.Context) (replicaExchange, erro
 		x.SlowRead = s.lastSlowRead.Load()
 	}
 	s.mu.Lock()
+	for id, v := range s.skillReports {
+		if time.Now().UnixMilli()-v.Seen < 30000 || v.Expires > time.Now().UnixMilli() {
+			if x.SkillReports == nil {
+				x.SkillReports = map[string]skillReport{}
+			}
+			x.SkillReports[id] = v
+		}
+	}
 	for device := range s.online {
 		x.Workers = append(x.Workers, device)
 	}
@@ -249,6 +258,7 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 		if err = tx.Rollback(); err != nil {
 			return err
 		}
+		s.mergeSkillReports(x.SkillReports)
 		s.recordPeerPresence(workers)
 		return nil
 	}
@@ -345,6 +355,7 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.mergeSkillReports(x.SkillReports)
 	s.recordPeerPresence(workers)
 	for _, change := range x.Changes {
 		switch change.Table {

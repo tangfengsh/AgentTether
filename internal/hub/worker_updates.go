@@ -1,15 +1,19 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"agenttether/internal/protocol"
@@ -269,6 +273,7 @@ func (s *Server) workerUpdatePackage(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("ETag", `"`+release.Digest+`"`)
 	http.ServeContent(w, r, release.BinaryName(), time.Time{}, file)
 }
 
@@ -350,4 +355,136 @@ func updateError(w http.ResponseWriter, err error) {
 		return
 	}
 	internalError(w, err)
+}
+
+// Use the standby Web ingress, which the primary updater already reaches.
+// Only the three update operations can cross this boundary. The pair MAC
+// binds the original Worker proof, verified again after stripping the prefix.
+const updateRelayPrefix = "/v1/hub-pair/update-relay"
+
+func updateRelayProof(key string, r *http.Request) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte("AgentTether update relay v1\n" + r.Header.Get("X-AgentTether-Signature")))
+	return protocol.Encode(mac.Sum(nil))
+}
+
+func (s *Server) updateRelayRoutes(mux *http.ServeMux, options ClusterOptions) {
+	if options.Node != protocol.OfficeHub || options.Key == "" {
+		return
+	}
+	inner := http.NewServeMux()
+	inner.HandleFunc("POST /v1/workers/updates/check", s.checkWorkerUpdate)
+	inner.HandleFunc("POST /v1/workers/updates/report", s.reportWorkerUpdate)
+	inner.HandleFunc("GET /v1/workers/updates/{id}/package", s.workerUpdatePackage)
+	target := http.StripPrefix(updateRelayPrefix, inner)
+	relay := func(w http.ResponseWriter, r *http.Request) {
+		if !hmac.Equal([]byte(r.Header.Get("X-AgentTether-Update-Relay")), []byte(updateRelayProof(options.Key, r))) {
+			http.NotFound(w, r)
+			return
+		}
+		target.ServeHTTP(w, r)
+	}
+	mux.HandleFunc("POST "+updateRelayPrefix+"/", relay)
+	mux.HandleFunc("GET "+updateRelayPrefix+"/", relay)
+}
+
+// Advertise only verified local copies. The authority checks the device,
+// policy and active job before returning a matching strong ETag.
+func (s *Server) cachedWorkerPackages() map[string]*os.File {
+	files := make(map[string]*os.File)
+	for _, platform := range []string{"windows", "darwin"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			rel := s.workerReleases.latest(platform, arch)
+			if rel == nil {
+				continue
+			}
+			f, err := s.workerReleases.root.Open(rel.BinaryName())
+			if err != nil {
+				continue
+			}
+			h := sha256.New()
+			n, err := io.Copy(h, io.LimitReader(f, rel.Size+1))
+			if err != nil || n != rel.Size || hex.EncodeToString(h.Sum(nil)) != rel.Digest {
+				f.Close()
+				continue
+			}
+			files[`"`+rel.Digest+`"`] = f
+		}
+	}
+	return files
+}
+
+// Keep one update policy and job ledger when Workers stay on the primary.
+// Relay only authenticated update routes. The office verifies the original
+// method, URI, device signature and body digest again before acting.
+func (s *Server) workerUpdateRoute(local http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c := s.cluster
+		if c == nil || c.options.Node != protocol.HomeHub {
+			local(w, r)
+			return
+		}
+		if c.options.OfficeWeb == "" || c.options.Key == "" || r.Header.Get("X-AgentTether-Update-Relay") != "" {
+			fail(w, 503, "Worker update authority unavailable")
+			return
+		}
+		_, digest, ok := s.signedWorker(w, r, "worker-updates")
+		if !ok {
+			return
+		}
+		var body io.Reader
+		if r.Method == http.MethodPost {
+			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+			sum := sha256.Sum256(raw)
+			if err != nil || protocol.Encode(sum[:]) != digest {
+				fail(w, 400, "invalid update body")
+				return
+			}
+			body = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, c.options.OfficeWeb+updateRelayPrefix+r.URL.RequestURI(), body)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		for _, key := range []string{"X-AgentTether-Device", "X-AgentTether-Time", "X-AgentTether-SHA256", "X-AgentTether-Signature", "Content-Type"} {
+			req.Header.Set(key, r.Header.Get(key))
+		}
+		req.Header.Set("X-AgentTether-Update-Relay", updateRelayProof(c.options.Key, req))
+		var cached map[string]*os.File
+		if r.Method == http.MethodGet {
+			cached = s.cachedWorkerPackages()
+			var tags []string
+			for tag, f := range cached {
+				defer f.Close()
+				tags = append(tags, tag)
+			}
+			if len(tags) > 0 {
+				req.Header.Set("If-None-Match", strings.Join(tags, ", "))
+			}
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
+		}
+		res, err := c.client.Do(req)
+		if err != nil {
+			fail(w, 503, "Worker update authority unavailable")
+			return
+		}
+		defer res.Body.Close()
+		w.Header().Set("Cache-Control", "private, no-store")
+		if res.StatusCode == http.StatusNotModified {
+			f := cached[res.Header.Get("ETag")]
+			if f == nil {
+				fail(w, 502, "unexpected Worker package validator")
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			http.ServeContent(w, r, "worker.bin", time.Time{}, f)
+			return
+		}
+		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
+		w.WriteHeader(res.StatusCode)
+		if _, err := io.Copy(w, res.Body); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
 }

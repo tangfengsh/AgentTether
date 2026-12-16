@@ -18,6 +18,12 @@ import (
 )
 
 func TestWorkerUpdatePolicyAndAuthorization(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { testWorkerUpdates(t, false, false) })
+	t.Run("primaryRelay", func(t *testing.T) { testWorkerUpdates(t, true, false) })
+	t.Run("primaryCached", func(t *testing.T) { testWorkerUpdates(t, true, true) })
+}
+
+func testWorkerUpdates(t *testing.T, relay, cached bool) {
 	dir := t.TempDir()
 	const origin = "https://hub.example.test"
 	admin := protocol.Token()
@@ -60,6 +66,40 @@ func TestWorkerUpdatePolicyAndAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := h.Handler()
+	workerHandler := handler
+	if relay {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /", http.NotFound)
+		pairKey := protocol.Token()
+		h.updateRelayRoutes(mux, ClusterOptions{Node: protocol.OfficeHub, Key: pairKey})
+		denied := httptest.NewRecorder()
+		mux.ServeHTTP(denied, httptest.NewRequest("POST", updateRelayPrefix+"/v1/workers/updates/check", nil))
+		if denied.Code != 404 {
+			t.Fatal("missing pair authentication")
+		}
+		office := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if cached && r.Method == "GET" && r.Header.Get("If-None-Match") == "" {
+				t.Error("missing cached package validator")
+			}
+			if cached && r.Method == "GET" {
+				result := httptest.NewRecorder()
+				mux.ServeHTTP(result, r)
+				if result.Code != http.StatusNotModified && result.Code != http.StatusNotFound {
+					t.Errorf("unexpected conditional package response %d", result.Code)
+				}
+				w.Header().Set("ETag", result.Header().Get("ETag"))
+				w.WriteHeader(result.Code)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}))
+		defer office.Close()
+		primary := &Server{db: h.db, cluster: &hubCluster{options: ClusterOptions{Node: protocol.HomeHub, WorkerIdentity: origin, OfficeWeb: office.URL, Key: pairKey}, client: office.Client()}}
+		if cached {
+			primary.workerReleases = h.workerReleases
+		}
+		workerHandler = primary.WorkerHandler()
+	}
 	call := func(method, path string, data any, cookie *http.Cookie, key ed25519.PrivateKey, id string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		var body []byte
@@ -84,7 +124,11 @@ func TestWorkerUpdatePolicyAndAuthorization(t *testing.T) {
 				protocol.WorkerRequestProof("worker-updates", origin, id, method, r.URL.RequestURI(), stamp, digest))))
 		}
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
+		if key != nil {
+			workerHandler.ServeHTTP(w, r)
+		} else {
+			handler.ServeHTTP(w, r)
+		}
 		if w.Code != want {
 			t.Fatalf("%s %s = %d, want %d: %s", method, path, w.Code, want, w.Body)
 		}
