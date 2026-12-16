@@ -34,14 +34,15 @@ export default function App() {
   </SafeAreaProvider>;
 }
 
-// Android 15+ forces edge-to-edge, so `adjustResize` no longer shrinks the window; pad by the measured keyboard height instead.
 function KeyboardShell({ children }: { children: React.ReactNode }) {
-  const keyboard = useKeyboardPadding();
   if (Platform.OS === "ios") return <KeyboardAvoidingView style={styles.root} behavior="padding">{children}</KeyboardAvoidingView>;
-  if (Platform.OS !== "android") return <View style={styles.root}>{children}</View>;
-  return <View style={styles.root} onLayout={keyboard.onLayout} testID="keyboard-shell">
-    <View style={[styles.root, keyboard.paddingBottom > 0 && { paddingBottom: keyboard.paddingBottom }]}>{children}</View>
-  </View>;
+  if (Platform.OS === "android") return <AndroidKeyboardShell>{children}</AndroidKeyboardShell>;
+  return <View style={styles.root}>{children}</View>;
+}
+
+function AndroidKeyboardShell({ children }: { children: React.ReactNode }) {
+  const paddingBottom = useKeyboardPadding();
+  return <View style={[styles.root, { paddingBottom }]} testID="keyboard-shell">{children}</View>;
 }
 
 function Entry() {

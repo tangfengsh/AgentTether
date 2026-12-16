@@ -19,7 +19,7 @@ test("a hidden keyboard needs no padding", () => {
   assert.equal(keyboardInset(0, 2000, 2000), 0);
 });
 
-test("a window taller than its resting height is still padded by the keyboard", () => {
+test("a frame taller than the window is still padded by the keyboard", () => {
   assert.equal(keyboardInset(900, 2000, 2100), 900);
   assert.equal(keyboardInset(300, 2000, 2100), 300);
 });
