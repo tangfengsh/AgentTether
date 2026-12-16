@@ -1,48 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, Platform, type LayoutChangeEvent } from "react-native";
+import { useSyncExternalStore } from "react";
+import { Keyboard, useWindowDimensions } from "react-native";
+import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { keyboardInset } from "./keyboardInset";
 
-type Inset = { paddingBottom: number; onLayout: (event: LayoutChangeEvent) => void };
-
-const listeners = new Set<(height: number) => void>();
-let keyboardHeight = 0;
-let started = false;
-
-function listen() {
-  if (started) return;
-  started = true;
-  Keyboard.addListener("keyboardDidShow", (event) => {
-    keyboardHeight = event.endCoordinates.height;
-    listeners.forEach((notify) => notify(keyboardHeight));
-  });
-  Keyboard.addListener("keyboardDidHide", () => {
-    keyboardHeight = 0;
-    listeners.forEach((notify) => notify(0));
-  });
+function subscribe(notify: () => void) {
+  const show = Keyboard.addListener("keyboardDidShow", notify);
+  const hide = Keyboard.addListener("keyboardDidHide", notify);
+  return () => {
+    show.remove();
+    hide.remove();
+  };
 }
 
-export function useKeyboardPadding(): Inset {
-  const [paddingBottom, setPaddingBottom] = useState(0);
-  const resting = useRef(0);
-  const current = useRef(0);
+function keyboardHeight() {
+  return Keyboard.metrics()?.height ?? 0;
+}
 
-  const sync = useCallback((height: number) => {
-    setPaddingBottom(keyboardInset(height, resting.current, current.current));
-  }, []);
-
-  useEffect(() => {
-    if (Platform.OS !== "android") return;
-    listen();
-    listeners.add(sync);
-    sync(keyboardHeight);
-    return () => { listeners.delete(sync); };
-  }, [sync]);
-
-  const onLayout = useCallback((event: LayoutChangeEvent) => {
-    current.current = event.nativeEvent.layout.height;
-    if (!keyboardHeight) resting.current = current.current;
-    sync(keyboardHeight);
-  }, [sync]);
-
-  return { paddingBottom, onLayout };
+export function useKeyboardPadding() {
+  const height = useSyncExternalStore(subscribe, keyboardHeight);
+  // Android window metrics follow rotation and split screen independently of the IME.
+  // The root provider measures the actual layout before SafeAreaView adds its padding.
+  const window = useWindowDimensions();
+  const frame = useSafeAreaFrame();
+  return keyboardInset(height, window.height, frame.height);
 }

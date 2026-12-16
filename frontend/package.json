@@ -38,6 +38,7 @@
     "@playwright/test": "1.62.1",
     "@types/node": "^24.0.0",
     "@types/react": "~19.3.0",
+    "@types/react-dom": "~19.3.0",
     "esbuild": "0.27.4",
     "pdfjs-dist": "5.4.624",
     "typescript": "~6.0.0"
