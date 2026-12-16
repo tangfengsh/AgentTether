@@ -23,7 +23,7 @@ export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, o
   const [pasted, setPasted] = useState("");
   const [scan, setScan] = useState(false);
   const [password, setPassword] = useState(false);
-  const desktop = windowsDesktop && !mobileWeb;
+  const desktop = windowsDesktop && Platform.OS === "web";
   const receive = (url: string) => {
     setScan(false);
     onURL(url);
@@ -46,14 +46,17 @@ export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, o
               <Action label={label("确认登录")} kind="primary" onPress={onPair} disabled={busy} />
               <Action label={label("取消")} onPress={onCancel} disabled={busy} />
             </View>
-          </> : desktop && !password ? <>
+          </> : desktop && (mobileWeb || !password) ? <>
             <Text accessibilityRole="header" style={common.section}>{label("配对桌面版")}</Text>
-            <Text style={common.muted}>{label("在已登录的 Hub 网页中打开「设置 → 配对桌面版」，生成并复制链接。")}</Text>
+            <Text selectable style={common.code}>{label("连接地址 {origin}", { origin: window.location.origin })}</Text>
+            <Text style={common.muted}>{mobileWeb
+              ? label("在 Hub 管理端打开「设置 → 连接手机 → 外网手机浏览器」，生成二维码后复制下方的「二维码链接」，粘贴到这里。")
+              : label("在已登录的 Hub 网页中打开「设置 → 配对桌面版」，生成并复制链接。")}</Text>
             <Field label={label("桌面配对链接")} testID="desktop-pair-link" value={pasted} onChangeText={setPasted}
               autoCapitalize="none" autoCorrect={false} onSubmitEditing={() => { if (!busy && pasted.trim()) receive(pasted); }} />
             <View style={common.row}>
               <Action label={label("使用链接")} kind="primary" disabled={busy || !pasted.trim()} onPress={() => receive(pasted)} />
-              <Action label={label("使用 Hub 密码")} kind="quiet" disabled={busy} onPress={() => setPassword(true)} />
+              {!mobileWeb && <Action label={label("使用 Hub 密码")} kind="quiet" disabled={busy} onPress={() => setPassword(true)} />}
             </View>
           </> : mobileWeb ? <>
             <Text accessibilityRole="header" style={common.section}>{label("扫码登录")}</Text>

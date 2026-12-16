@@ -36,6 +36,8 @@ No macOS, ao configurar a sincronização, o link compartilhado do Codex oculta 
 
 Extraia `AgentTether-Windows-BUILD.zip` na pasta de sua preferência. Abra `AgentTether.exe` em computadores Intel ou AMD x64 e `AgentTether-arm64.exe` em computadores ARM64. Mantenha `hub-url.txt` ao lado do executável e informe nele o endereço HTTPS do Hub. Após entrar, selecione o nome do espaço no canto superior direito para alternar ou gerenciar espaços. Preserve `hub-url.txt` nas atualizações. [Como gerar o pacote (em inglês)](README.md#windows-desktop-console)
 
+Se usar o endereço público no Windows, abra Settings → Connect a phone → Public mobile browser no console do mesmo Hub. Gere o código QR e cole no aplicativo o link de uso único exibido abaixo dele. A senha só funciona no endereço de administração.
+
 ## Escolha a forma de acesso
 
 | Modo | Quando usar | Onde os dados ficam |

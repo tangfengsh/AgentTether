@@ -440,7 +440,7 @@ function Entry() {
       <Action label={label("重试连接")} disabled={retrying} onPress={() => retryNow.current?.()} />
     </View>;
   }
-  const qrOnly = Platform.OS === "web" && (mobileWeb !== false || harmonyShell() || !!connection?.hubPair);
+  const qrOnly = Platform.OS === "web" && (mobileWeb !== false || harmonyShell() || (!windowsDesktop && !!connection?.hubPair));
   return <View style={styles.root}>
     {restoring && !pending && !webCode && <View style={styles.retry}>
       <Notice message={label("正在重新连接 Hub，已保存的发送记录会自动恢复。")} />

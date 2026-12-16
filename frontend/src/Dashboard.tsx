@@ -2064,7 +2064,7 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
     {valid && <>
       {!desktop && <View accessibilityLabel={label("AgentTether 登录二维码")} style={styles.qr}><QRCode value={url} size={170} /></View>}
       <Field label={label(desktop ? "桌面配对链接" : "二维码链接")} value={url} editable={false} selectTextOnFocus />
-      {desktop && <Action label={label(copied ? "已复制" : "复制链接")} onPress={() => void copyLink()} />}
+      <Action label={label(copied ? "已复制" : "复制链接")} onPress={() => void copyLink()} />
     </>}
     {valid && <Text style={common.muted}>
       {!desktop && <><Text style={[common.label, { fontVariant: ["tabular-nums"] }]}>

@@ -36,6 +36,8 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 將 `AgentTether-Windows-BUILD.zip` 解壓縮到自選資料夾。Intel 或 AMD x64 電腦開啟 `AgentTether.exe`，ARM64 電腦開啟 `AgentTether-arm64.exe`。將 `hub-url.txt` 放在程式旁邊，並填入可連線的 Hub HTTPS 位址。登入後，點選右上角的空間名稱即可切換或管理空間。更新時保留原有的 `hub-url.txt`。[打包方式](README.md#windows-desktop-console)
 
+Windows 桌面版連到公網位址時，請在同一台 Hub 的管理介面選擇「設定 → 連接手機 → 公網手機瀏覽器」，產生 QR 碼並將下方的一次性連結貼到桌面版。密碼登入僅限管理位址。
+
 ## 選擇部署方式
 
 | 方式 | 適用情況 | 資料位置 |

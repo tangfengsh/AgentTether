@@ -138,7 +138,7 @@ to open its conversation.
    space name to switch spaces, create a space, or manage its Workers.
 
 Use the Hub's management HTTPS address in `hub-url.txt` for desktop pairing or
-password login. The public mobile address opens the QR sign-in screen. Include the
+password login. If Windows opens the public mobile address, use **Settings → Connect a phone → Public mobile browser** in the same Hub's management console. Generate a QR code and paste the one-time link below it into the Windows app. Password login is unavailable on the public address. Include the
 port if needed and reopen the launcher after changing the file. To update from
 a new ZIP, close the launcher window and retain your existing `hub-url.txt`.
 

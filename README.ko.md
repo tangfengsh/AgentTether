@@ -36,6 +36,8 @@ macOS에서 동기화를 설정하면 Codex의 공유 링크에서 로컬에 설
 
 `AgentTether-Windows-BUILD.zip`의 압축을 원하는 폴더에 풉니다. Intel 또는 AMD x64 PC에서는 `AgentTether.exe`, ARM64 PC에서는 `AgentTether-arm64.exe`를 실행합니다. 실행 파일 옆의 `hub-url.txt`에 Hub의 HTTPS 주소를 입력합니다. 로그인 후 오른쪽 위의 공간 이름에서 공간을 전환하거나 관리할 수 있습니다. 업데이트할 때는 기존 `hub-url.txt`를 유지하세요. [빌드 방법 (영어)](README.md#windows-desktop-console)
 
+Windows 앱에서 공개 주소에 연결할 때는 같은 Hub의 관리 콘솔에서 설정 → 휴대폰 연결 → 외부 접속용 모바일 브라우저를 선택하고 QR 코드를 생성한 다음 아래의 일회용 링크를 앱에 붙여넣으세요. 비밀번호 로그인은 관리 주소에서만 가능합니다.
+
 ## 연결 방식 선택
 
 | 방식 | 적합한 경우 | 데이터 저장 위치 |

@@ -92,3 +92,28 @@ test("已配对浏览器启动时连续读取失败可切换到已同步备用�
   await expect(page).toHaveURL(office + "/?hub=stay", { timeout: 8000 });
   await expect(page.getByRole("heading", { name: "最近会话" })).toBeVisible();
 });
+
+test("Windows 公网入口支持粘贴同源链接且不显示密码", async ({ page }) => {
+  const calls = await open(page, ["mobile401"], false, true, "?desktop=windows");
+  const input = page.getByTestId("desktop-pair-link");
+  await expect(page.getByText(/外网手机浏览器/)).toBeVisible();
+  await expect(page.getByText("使用 Hub 密码")).toHaveCount(0);
+  const use = page.getByRole("button", { name: "使用链接" });
+  const link = "/#pair=" + "b".repeat(43);
+  await input.fill(office + link);
+  await use.click();
+  await expect(page.getByText("请粘贴当前 Hub 生成的桌面配对链接。")).toBeVisible();
+  expect(calls.pairs).toBe(0);
+  await input.fill(home + link);
+  await use.click();
+  await page.getByRole("button", { name: "确认登录" }).click();
+  await expect(page.getByRole("heading", { name: "最近会话" })).toBeVisible();
+  expect(calls.pairs).toBe(1);
+});
+
+test("Windows 管理入口有主备缓存时仍可配对或使用密码", async ({ page }) => {
+  await open(page, ["401"], false, true, "?desktop=windows");
+  await expect(page.getByTestId("desktop-pair-link")).toBeVisible();
+  await page.getByRole("button", { name: "使用 Hub 密码" }).click();
+  await expect(page.getByLabel(password)).toBeVisible();
+});

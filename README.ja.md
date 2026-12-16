@@ -36,6 +36,8 @@ macOS では、同期を設定すると、Codex の共有リンクはローカ�
 
 `AgentTether-Windows-BUILD.zip` を任意のフォルダーに展開します。Intel または AMD の x64 PC では `AgentTether.exe`、ARM64 PC では `AgentTether-arm64.exe` を開きます。実行ファイルと同じフォルダーの `hub-url.txt` に Hub の HTTPS アドレスを設定します。ログイン後、右上のスペース名から切り替えや管理ができます。更新時は既存の `hub-url.txt` を残してください。[ビルド方法（英語）](README.md#windows-desktop-console)
 
+Windows 版で公開アドレスに接続する場合は、同じ Hub の管理画面で「設定 → スマートフォンを接続 → 外部ネットワーク用ブラウザー」を開き、QR コードを作成して下のワンタイムリンクを Windows 版に貼り付けます。パスワードは管理用アドレスでのみ使えます。
+
 ## 接続方式を選ぶ
 
 | 方式 | 適した用途 | データの保存先 |
