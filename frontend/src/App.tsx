@@ -7,6 +7,7 @@ import { APIError, apiFor, errorMessage, type API, type Connection, type Profile
 import Dashboard from "./Dashboard";
 import { browserHubReady, loadPairedNativeHub, peerOrigin, trustedHubPair, waitForBrowserHub } from "./hubPair";
 import { restoreLanguage, useLanguage } from "./i18n";
+import { useKeyboardPadding } from "./keyboard";
 import { desktopPairCode, parsePairURL, type PairLink, type SessionRoute } from "./links";
 import LogIn from "./LogIn";
 import { useHubLive } from "./live";
@@ -28,11 +29,19 @@ export default function App() {
   return <SafeAreaProvider initialMetrics={Platform.OS === "web" ? undefined : initialWindowMetrics}>
     <SafeAreaView style={styles.root} edges={["top", "right", "bottom", "left"]} testID="app-safe-area">
       {Platform.OS !== "web" && <StatusBar barStyle="dark-content" />}
-      <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-        <Entry />
-      </KeyboardAvoidingView>
+      <KeyboardShell><Entry /></KeyboardShell>
     </SafeAreaView>
   </SafeAreaProvider>;
+}
+
+// Android 15+ forces edge-to-edge, so `adjustResize` no longer shrinks the window; pad by the measured keyboard height instead.
+function KeyboardShell({ children }: { children: React.ReactNode }) {
+  const keyboard = useKeyboardPadding();
+  if (Platform.OS === "ios") return <KeyboardAvoidingView style={styles.root} behavior="padding">{children}</KeyboardAvoidingView>;
+  if (Platform.OS !== "android") return <View style={styles.root}>{children}</View>;
+  return <View style={styles.root} onLayout={keyboard.onLayout} testID="keyboard-shell">
+    <View style={[styles.root, keyboard.paddingBottom > 0 && { paddingBottom: keyboard.paddingBottom }]}>{children}</View>
+  </View>;
 }
 
 function Entry() {
