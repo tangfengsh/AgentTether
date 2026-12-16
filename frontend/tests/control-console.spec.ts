@@ -168,9 +168,10 @@ test("QR login, worker dispatch, live output, approvals, and notification landin
     await expect(page.getByText("Hub 实时连接", { exact: true })).toBeVisible();
     await expect.poll(() => subscribedAfter).toBe(recent.through);
     await expect(page.getByRole("heading", { name: "manual session fixture", exact: true })).toBeVisible();
-    for (const width of [1907, 900]) {
+    // The sidebar clamps to 356 or 290 px, including its divider, page padding and list borders.
+    for (const [width, sidebarWidth] of [[1907, 356], [900, 290]] as const) {
       await page.setViewportSize({ width, height: 900 });
-      await expect.poll(async () => (await row.boundingBox())?.width ?? 0).toBeGreaterThan(300);
+      await expect.poll(async () => (await row.boundingBox())?.width).toBe(sidebarWidth - 1 - 32 - 2);
       const [rowBox, historyBox, backBox] = await Promise.all([row.boundingBox(), history.boundingBox(), back.boundingBox()]);
       if (!rowBox || !historyBox || !backBox) throw new Error("Desktop session controls must be visible");
       expect(Math.max(rowBox.x + rowBox.width, historyBox.x + historyBox.width)).toBeLessThan(backBox.x);
