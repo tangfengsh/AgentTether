@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS task_events (
 	task_id TEXT NOT NULL REFERENCES tasks(id),
 	body TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS task_queued_event ON task_events(task_id) WHERE json_extract(body,'$.kind')='queued';
 CREATE INDEX IF NOT EXISTS task_events_cursor ON task_events(task_id,seq);
 CREATE INDEX IF NOT EXISTS task_dispatch_origin_task ON task_events(task_id) WHERE json_extract(body,'$.kind')='dispatch_origin';
 CREATE INDEX IF NOT EXISTS task_dispatch_origin_session ON task_events(json_extract(body,'$.toolTarget')) WHERE json_extract(body,'$.kind')='dispatch_origin';
@@ -56,11 +57,17 @@ CREATE TABLE IF NOT EXISTS task_approvals (
 `
 
 const taskColumns = "id,device_id,project_id,prompt,status,created_at,updated_at"
-const taskReadColumns = taskColumns + "," + taskExecutionAgent
+
+// The original queued event travels with the task across Hubs and also
+// preserves the selected model for idempotent retries after completion.
+const queuedEvent = ` FROM task_events WHERE task_id=tasks.id AND json_extract(body,'$.kind')='queued'`
+const taskModelColumns = `,COALESCE((SELECT json_extract(body,'$.model')` + queuedEvent + ` LIMIT 1),''),
+ COALESCE((SELECT json_extract(body,'$.reasoningEffort')` + queuedEvent + ` LIMIT 1),'')`
+const taskReadColumns = taskColumns + "," + taskExecutionAgent + taskModelColumns
 
 func scanTask(row interface{ Scan(...any) error }) (protocol.Task, error) {
 	var t protocol.Task
-	err := row.Scan(&t.ID, &t.DeviceID, &t.ProjectID, &t.Prompt, &t.Status, &t.CreatedAt, &t.UpdatedAt, &t.Agent)
+	err := row.Scan(&t.ID, &t.DeviceID, &t.ProjectID, &t.Prompt, &t.Status, &t.CreatedAt, &t.UpdatedAt, &t.Agent, &t.Model, &t.ReasoningEffort)
 	return t, err
 }
 
@@ -77,6 +84,7 @@ func readRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		dispatchSource
+		workflowModel
 		ID           string `json:"id"`
 		DeviceID     string `json:"deviceId"`
 		SpaceID      string `json:"spaceId"`
@@ -97,6 +105,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Agent == "" {
 		input.Agent = protocol.AgentCodex
+	}
+	if (input.Model != "" || input.Effort != "") && !validWorkflowModel(input.Agent, input.workflowModel) {
+		fail(w, http.StatusBadRequest, errWorkflowModel.Error())
+		return
 	}
 	if !input.valid() || (input.ContinueFrom != "" && (!protocol.ValidID(input.ContinueFrom) || input.ContinueFrom == input.ID)) || !protocol.ValidID(input.ID) || isWorkflowTaskID(input.ID) || !protocol.ValidDeviceID(input.DeviceID) || !protocol.ValidDispatchWorkspace(input.ProjectID) ||
 		!protocol.ValidDispatchAgent(input.Agent) || strings.TrimSpace(input.Prompt) == "" || len(input.Prompt) > protocol.MaxPrompt {
@@ -125,7 +137,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if existing.DeviceID != input.DeviceID || existing.ProjectID != input.ProjectID || existing.Agent != input.Agent || !samePrompt {
+		if existing.DeviceID != input.DeviceID || existing.ProjectID != input.ProjectID || existing.Agent != input.Agent ||
+			existing.Model != input.Model || existing.ReasoningEffort != input.Effort || !samePrompt {
 			fail(w, http.StatusConflict, "task ID is already in use")
 			return
 		}
@@ -219,10 +232,21 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "这台电脑暂时无法启动所选 Agent")
 		return
 	}
+	if input.Model != "" {
+		err := checkWorkflowModel(ctx, tx, input.DeviceID, input.Agent, input.workflowModel)
+		if errors.Is(err, errWorkflowWorker) || errors.Is(err, errWorkflowModel) {
+			fail(w, http.StatusConflict, errWorkflowModel.Error())
+			return
+		}
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+	}
 	now := time.Now().UnixMilli()
 	t := protocol.Task{ID: input.ID, DeviceID: input.DeviceID, ProjectID: input.ProjectID, Agent: input.Agent,
-		Prompt: input.Prompt, Status: "queued", CreatedAt: now, UpdatedAt: now}
-	queued := protocol.Event{TaskID: t.ID, Kind: "queued"}
+		Model: input.Model, ReasoningEffort: input.Effort, Prompt: input.Prompt, Status: "queued", CreatedAt: now, UpdatedAt: now}
+	queued := protocol.Event{ID: "queued", TaskID: t.ID, Kind: "queued", CreatedAt: now, Model: t.Model, ReasoningEffort: t.ReasoningEffort}
 	if input.ContinueFrom != "" {
 		prompt, err := taskFollowupPrompt(ctx, tx, input.ContinueFrom, t)
 		switch {
@@ -863,11 +887,7 @@ func applyWorkerEventMode(ctx context.Context, tx *sql.Tx, device string, e prot
 	return appendEvent(ctx, tx, e)
 }
 
-func takeDispatch(ctx context.Context, tx *sql.Tx, device string, allowNew bool) (*protocol.Dispatch, error) {
-	return takeDispatchMode(ctx, tx, device, allowNew, false, false)
-}
-
-func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, paired, workflows bool) (*protocol.Dispatch, error) {
+func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, paired bool, worker protocol.Message) (*protocol.Dispatch, error) {
 	var id string
 	err := tx.QueryRowContext(ctx, "SELECT id FROM tasks WHERE device_id=? AND status IN ('dispatching','claimed','running')", device).Scan(&id)
 	if err == nil {
@@ -898,9 +918,11 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 		return nil, nil
 	}
 	var msg protocol.Dispatch
+	workflows := worker.WorkflowTasks
 	ready := ""
 	if paired {
-		ready = " AND EXISTS(SELECT 1 FROM task_execution WHERE task_id=tasks.id)"
+		// A replica may have received the task before its model selection.
+		ready = " AND EXISTS(SELECT 1 FROM task_execution WHERE task_id=tasks.id) AND EXISTS(SELECT 1" + queuedEvent + ")"
 	}
 	if paired || !workflows {
 		// Also exclude reserved IDs while a workflow_steps row is in transit.
@@ -913,8 +935,8 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 	if !workflows {
 		ready += " AND NOT EXISTS(SELECT 1 FROM workflow_steps WHERE task_id=tasks.id)"
 	}
-	err = tx.QueryRowContext(ctx, "SELECT id,project_id,prompt,"+taskExecutionAgent+" FROM tasks WHERE device_id=? AND status='queued'"+ready+" ORDER BY created_at,id LIMIT 1", device).
-		Scan(&msg.TaskID, &msg.ProjectID, &msg.Prompt, &msg.Agent)
+	err = tx.QueryRowContext(ctx, "SELECT id,project_id,prompt,"+taskExecutionAgent+taskModelColumns+" FROM tasks WHERE device_id=? AND status='queued'"+ready+" ORDER BY created_at,id LIMIT 1", device).
+		Scan(&msg.TaskID, &msg.ProjectID, &msg.Prompt, &msg.Agent, &msg.Model, &msg.ReasoningEffort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -929,20 +951,27 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 	}
 	var allowed bool
 	detail := "执行电脑当前无法启动所选 Agent"
+	model := workflowModel{msg.Model, msg.ReasoningEffort}
 	if msg.Workflow != nil {
 		allowed, err = workflowAssignment(ctx, tx, msg.TaskID)
 		detail = "workflow_assignment_unavailable"
-		if err == nil && allowed && msg.Workflow.Slot != "" && msg.Workflow.Model != "" {
-			err = checkWorkflowModel(ctx, tx, device, msg.Agent, workflowModel{msg.Workflow.Model, msg.Workflow.ReasoningEffort})
-			if errors.Is(err, errWorkflowWorker) {
-				return nil, nil
-			}
-			if errors.Is(err, errWorkflowModel) {
-				allowed, err, detail = false, nil, errWorkflowModel.Error()
-			}
+		if msg.Workflow.Slot != "" {
+			model = workflowModel{msg.Workflow.Model, msg.Workflow.ReasoningEffort}
 		}
+	} else if msg.Model != "" && !worker.TaskModels {
+		// Older Workers ignore the optional model fields. Never run with another model.
+		allowed, detail = false, errWorkflowWorker.Error()
 	} else {
 		allowed, err = deviceCanDispatch(ctx, tx, device, msg.Agent)
+	}
+	if err == nil && allowed && model.Model != "" {
+		err = checkWorkflowModel(ctx, tx, device, msg.Agent, model)
+		if errors.Is(err, errWorkflowWorker) {
+			return nil, nil // Wait for the reconnected Worker's inventory.
+		}
+		if errors.Is(err, errWorkflowModel) {
+			allowed, err, detail = false, nil, errWorkflowModel.Error()
+		}
 	}
 	if err != nil {
 		return nil, err

@@ -468,6 +468,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 			heartbeat.HubPairCapable = ready.HubPair != nil
 			heartbeat.WorkflowTasks = ready.WorkflowTasks
 			heartbeat.TeamWorkflows = ready.TeamWorkflows
+			heartbeat.TaskModels = auth.TaskModels
 			response, err = s.syncTasks(r.Context(), auth.DeviceID, conn, heartbeat)
 			if err != nil {
 				log.Printf("worker task synchronization failed: %v", err)

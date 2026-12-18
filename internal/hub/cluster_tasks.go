@@ -37,6 +37,9 @@ func prepareTaskReceipts(ctx context.Context, tx *sql.Tx, device string, receipt
 	for _, r := range receipts {
 		job := r.Dispatch
 		validState := r.State == "staged" || taskProgress(r.State) >= 2
+		if (job.Model != "" || job.ReasoningEffort != "") && (job.Workflow != nil || !validWorkflowModel(job.Agent, workflowModel{job.Model, job.ReasoningEffort})) {
+			return errors.New("invalid paired task model")
+		}
 		if !validState || !protocol.ValidID(job.TaskID) || !protocol.ValidDispatchWorkspace(job.ProjectID) || !protocol.ValidDispatchAgent(job.Agent) ||
 			job.Control != nil || len(job.Prompt) == 0 || len(job.Prompt) > protocol.MaxPrompt || len(r.Detail) > protocol.MaxOutput || r.UpdatedAt <= 0 {
 			return errors.New("invalid paired task receipt")
@@ -71,9 +74,16 @@ func prepareTaskReceipts(ctx context.Context, tx *sql.Tx, device string, receipt
 			if _, err = tx.ExecContext(ctx, "INSERT INTO task_execution(task_id,agent,workspace) VALUES(?,?,'')", job.TaskID, job.Agent); err != nil {
 				return err
 			}
+			// A staged or active receipt can reach the peer before task history.
+			if job.Model != "" || taskProgress(r.State) < 4 {
+				if err := appendEvent(ctx, tx, protocol.Event{ID: "queued", TaskID: job.TaskID, Kind: "queued", CreatedAt: created, Model: job.Model, ReasoningEffort: job.ReasoningEffort}); err != nil {
+					return err
+				}
+			}
 		} else if err != nil {
 			return err
-		} else if existing.DeviceID != device || existing.ProjectID != job.ProjectID || existing.Agent != job.Agent || existing.Prompt != job.Prompt {
+		} else if existing.Model != job.Model || existing.ReasoningEffort != job.ReasoningEffort ||
+			existing.DeviceID != device || existing.ProjectID != job.ProjectID || existing.Agent != job.Agent || existing.Prompt != job.Prompt {
 			return errors.New("paired task receipt does not match its assignment")
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO hub_pair_dispatches(task_id) VALUES(?)", job.TaskID); err != nil {
@@ -141,17 +151,27 @@ func takePairDispatch(ctx context.Context, tx *sql.Tx, device string, msg protoc
 		if err != nil || !active {
 			return nil, err
 		}
-		return takeDispatch(ctx, tx, device, false)
+		return takeDispatchMode(ctx, tx, device, false, true, msg)
 	}
 	if msg.DrainForUpdate {
 		return nil, nil
 	}
 	var job protocol.Dispatch
-	err := tx.QueryRowContext(ctx, `SELECT id,project_id,prompt,`+taskExecutionAgent+`,created_at FROM tasks
+	err := tx.QueryRowContext(ctx, `SELECT id,project_id,prompt,`+taskExecutionAgent+taskModelColumns+`,created_at FROM tasks
 		WHERE device_id=? AND status IN ('dispatching','claimed','running')
 		AND ((length(id)=46 AND substr(id,1,3)='wf-') OR EXISTS(SELECT 1 FROM hub_pair_dispatches WHERE task_id=tasks.id))
-		ORDER BY updated_at,id LIMIT 1`, device).Scan(&job.TaskID, &job.ProjectID, &job.Prompt, &job.Agent, &job.CreatedAt)
+		ORDER BY updated_at,id LIMIT 1`, device).Scan(&job.TaskID, &job.ProjectID, &job.Prompt, &job.Agent, &job.Model, &job.ReasoningEffort, &job.CreatedAt)
 	if err == nil {
+		// Do not replay an incomplete assignment while its queued event is in transit.
+		if !isWorkflowTaskID(job.TaskID) {
+			var queued bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+queuedEvent+") FROM tasks WHERE id=?", job.TaskID).Scan(&queued); err != nil || !queued {
+				return nil, err
+			}
+		}
+		if job.Model != "" && !msg.TaskModels {
+			return nil, nil
+		}
 		if isWorkflowTaskID(job.TaskID) {
 			var ready bool
 			if err := tx.QueryRowContext(ctx, "SELECT "+pairedWorkflowReady+" FROM tasks WHERE id=?", job.TaskID).Scan(&ready); err != nil {
@@ -180,7 +200,7 @@ func takePairDispatch(ctx context.Context, tx *sql.Tx, device string, msg protoc
 	if err := interruptActive(ctx, tx, device); err != nil {
 		return nil, err
 	}
-	next, err := takeDispatchMode(ctx, tx, device, true, true, msg.WorkflowTasks)
+	next, err := takeDispatchMode(ctx, tx, device, true, true, msg)
 	if err != nil || next == nil || next.Control != nil {
 		return next, err
 	}

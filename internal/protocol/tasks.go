@@ -18,14 +18,16 @@ func ValidDispatchAgent(agent string) bool {
 }
 
 type Task struct {
-	ID        string `json:"id"`
-	DeviceID  string `json:"deviceId"`
-	ProjectID string `json:"projectId"`
-	Agent     string `json:"agent"`
-	Prompt    string `json:"prompt"`
-	Status    string `json:"status"`
-	CreatedAt int64  `json:"createdAt"`
-	UpdatedAt int64  `json:"updatedAt"`
+	ID              string `json:"id"`
+	DeviceID        string `json:"deviceId"`
+	ProjectID       string `json:"projectId"`
+	Agent           string `json:"agent"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	Prompt          string `json:"prompt"`
+	Status          string `json:"status"`
+	CreatedAt       int64  `json:"createdAt"`
+	UpdatedAt       int64  `json:"updatedAt"`
 }
 
 type Control struct {
@@ -38,13 +40,15 @@ type Control struct {
 }
 
 type Dispatch struct {
-	TaskID    string        `json:"taskId"`
-	ProjectID string        `json:"projectId,omitempty"`
-	Agent     string        `json:"agent,omitempty"`
-	Prompt    string        `json:"prompt,omitempty"`
-	CreatedAt int64         `json:"createdAt,omitempty"`
-	Control   *Control      `json:"control,omitempty"`
-	Workflow  *WorkflowTask `json:"workflow,omitempty"`
+	TaskID          string        `json:"taskId"`
+	ProjectID       string        `json:"projectId,omitempty"`
+	Agent           string        `json:"agent,omitempty"`
+	Model           string        `json:"model,omitempty"`
+	ReasoningEffort string        `json:"reasoningEffort,omitempty"`
+	Prompt          string        `json:"prompt,omitempty"`
+	CreatedAt       int64         `json:"createdAt,omitempty"`
+	Control         *Control      `json:"control,omitempty"`
+	Workflow        *WorkflowTask `json:"workflow,omitempty"`
 }
 
 type Event struct {

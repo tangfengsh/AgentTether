@@ -336,7 +336,7 @@ func connect(ctx context.Context, path string, cfg Config, key ed25519.PrivateKe
 	auth := protocol.Message{Type: "authenticate", Version: protocol.Version, WorkerVersion: protocol.ReleaseVersion, DeviceID: cfg.DeviceID,
 		Projects: projects, DispatchAgents: &agents, HubPairCapable: worker != nil, LocalReports: worker != nil, MessageReports: worker != nil,
 		LANReports: worker != nil, SessionFiles: worker != nil,
-		SessionDiffs: worker != nil, WorkflowTasks: worker != nil, TeamWorkflows: worker != nil,
+		SessionDiffs: worker != nil, WorkflowTasks: worker != nil, TeamWorkflows: worker != nil, TaskModels: worker != nil,
 		Signature: protocol.Encode(ed25519.Sign(key, protocol.Proof("connect", cfg.Hub, cfg.DeviceID, challenge.Nonce)))}
 	if err := wsjson.Write(dialCtx, conn, auth); err != nil {
 		return false, err

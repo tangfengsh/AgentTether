@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, us
 import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 
-import { APIError, allAgentSessionsID, codexQuestionTool, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem } from "./api";
+import { APIError, allAgentSessionsID, codexQuestionTool, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem, type WorkflowModel } from "./api";
 import AttachmentPicker from "./AttachmentPicker";
 import { imageType, type DraftFile } from "./attachmentTypes";
 import { ClaudeQuestions } from "./ClaudeQuestions";
@@ -19,7 +19,7 @@ import { useReplyDraft } from "./useReplyDraft";
 import { LoginSessionsDialog } from "./LoginSessions";
 import { LoadMore, useListPagination } from "./ListPagination";
 import { DraftPreview } from "./Media";
-import { ModelPicker, ModelPickerButton, reasoningLabel } from "./ModelPicker";
+import { ModelPicker, ModelPickerButton, TaskModelPicker, reasoningLabel } from "./ModelPicker";
 import { NewProjectDialog, canCreateProject } from "./NewProject";
 import { WorkflowDetail, WorkflowDialog } from "./Workflows";
 import { WorkflowAcceptanceCard, WorkflowAcceptanceDialog } from "./WorkflowAcceptance";
@@ -1922,6 +1922,10 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   const project = projectId ? projects.find((item) => item.id === projectId) : projects.length === 1 ? projects[0] : undefined;
   const runnable = device ? dispatchAgents(device) : [];
   const agent = agentId ? runnable.find((item) => item === agentId) : runnable[0];
+  const [choosingModel, setChoosingModel] = useState(false);
+  const [selection, setSelection] = useState<{ target: string; value: WorkflowModel }>();
+  const target = JSON.stringify([workflowSpace, device?.id, agent]);
+  const chosen = selection?.target === target ? selection.value : undefined;
   const unavailable = (device ? knownAgents?.[device.id] ?? [] : []).filter((item) => !runnable.includes(item));
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1931,12 +1935,12 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   async function send(value = prompt) {
     const text = value.trim();
     if (!device || !agent || !project || !text || busy) return;
-    const key = JSON.stringify([device.id, agent, project.id, text]);
+    const key = JSON.stringify([target, project.id, chosen, text]);
     if (request.current?.key !== key) request.current = { key, id: randomID("task") };
     setBusy(true);
     setError("");
     try {
-      const result = await api.create({ id: request.current.id, deviceId: device.id, spaceId: targetSpace, originSessionId, agent, projectId: project.id, prompt: text });
+      const result = await api.create({ id: request.current.id, deviceId: device.id, spaceId: targetSpace, originSessionId, agent, projectId: project.id, prompt: text, ...chosen });
       done(result.id, targetSpace);
     } catch (error) { setError(spaceError(error)); }
     finally { setBusy(false); }
@@ -1956,6 +1960,15 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
     setProjectPanel(null);
   };
 
+  if (choosingModel && device && agent && workflowSpace) {
+    return <TaskModelPicker key={target} api={api} space={workflowSpace} device={device.id} agent={agent}
+      value={chosen} close={() => setChoosingModel(false)} apply={(value) => {
+        setAgent(agent);
+        setSelection(value ? { target, value } : undefined);
+        setChoosingModel(false);
+        setError("");
+      }} />;
+  }
   if (orchestrating && workflow && workflowSpace) {
     const workflowDevices = options.filter((item) => (item.spaceId ?? defaultSpaceId) === workflowSpace);
     return <WorkflowDialog key={workflowSpace} api={api} pair={pair} space={workflowSpace}
@@ -1985,6 +1998,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
           label={item.online || item.standby || item.peerOnline ? item.name : label("{p0} · 离线", { p0: item.name })}
           onPress={() => {
             setDevice(item.id);
+            setSelection(undefined);
             setAgent("");
             setProject("");
             setError("");
@@ -1993,8 +2007,13 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
           <Text style={common.label}>{label("执行 Agent")}</Text>
           <View style={common.row}>
             {runnable.map((item) => <Action key={item} role="radio" selected={agent === item} label={agentName(item)}
-              onPress={() => { setAgent(item); setError(""); }} disabled={busy} />)}
+              onPress={() => { if (item !== agent) setSelection(undefined); setAgent(item); setError(""); }} disabled={busy} />)}
           </View>
+          {!!agent && <View style={common.row}>
+            <Text style={common.label}>{label("模型")}</Text>
+            <Action selected={!!chosen} label={chosen ? [chosen.model, chosen.reasoningEffort && reasoningLabel(chosen.reasoningEffort)].filter(Boolean).join(" · ") : label("Agent 默认")}
+              disabled={busy} onPress={() => { Keyboard.dismiss(); setChoosingModel(true); }} />
+          </View>}
           {!runnable.length && <Notice message={label("这台电脑未检测到可派活的 Agent。")} />}
           {!!unavailable.length && <Text style={common.muted}>{unavailable.map(agentName).join("、")} {label("暂不可在这台电脑派活。")}</Text>}
           <Text style={common.label}>{label("项目")}</Text>
@@ -2008,7 +2027,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
             <View style={styles.mobileTaskPrompt}>
               <Field label={label("任务指令")} value={prompt} onChangeText={setPrompt} multiline maxLength={composerTextLimit} placeholder={label("描述要执行的工作")} />
             </View>
-            <DictationButton desktop={!mobile} disabled={busy} sendTarget={agent && project ? JSON.stringify([device.id, agent, project.id]) : ""}
+            <DictationButton desktop={!mobile} disabled={busy} sendTarget={agent && project ? JSON.stringify([target, project.id, chosen]) : ""}
               onDictated={applyDictation} onError={setError} />
           </View>
         </>}

@@ -122,6 +122,8 @@ O conector do Hub privado abre uma conexão de saída WSS na porta 443 do gatewa
 - Siga [o guia de pareamento](README.md#pair-and-authorize-a-computer) e instale o Worker na conta de usuário com acesso aos projetos.
 - O Hub pode distribuir [atualizações assinadas do Worker](README.md#manage-signed-worker-updates). O [manual completo em inglês](README.md) também explica sessões, aprovações, notificações e verificações.
 
+**Modelo por tarefa.** Atualize o Hub e o Worker. Ao criar uma tarefa ou enviá-la de uma conversa, escolha o computador e o agente. Em **Model**, abra **Agent default** e selecione um modelo disponível. Com o Codex, você também pode escolher o nível de raciocínio. Toque em **Apply settings** para aplicar a seleção somente a essa tarefa. Ao trocar de computador ou agente, a seleção volta ao padrão. [Guia de tarefas](README.md#dispatch-an-agent-task)
+
 ## Fluxos com vários bots
 
 Atualize os Hubs e Workers. No celular ou desktop, abra a orquestração de tarefas e mapeie os projetos Git com o mesmo commit base. Escolha um modelo de fluxo e um ou mais bots por etapa. Os computadores podem trabalhar em paralelo e cada Worker executa uma tarefa por vez. Salve a equipe, as instruções por função e os padrões do projeto. A escolha do modelo segue a ordem de tarefa, bot, projeto e agente. Confira o plano antes de iniciar. Defeitos de código confirmados permitem de 0 a 3 revisões automáticas antes da aprovação manual. Veja o [guia completo](README.md#multi-bot-workflows).

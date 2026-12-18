@@ -53,6 +53,7 @@ func main() {
 			"threadId": "test-thread", "turnId": "test-turn", "itemId": itemID,
 		}})
 	}
+	var thread struct{ Model string }
 	for input.Scan() {
 		var m message
 		if json.Unmarshal(input.Bytes(), &m) != nil {
@@ -64,10 +65,11 @@ func main() {
 		case "model/list":
 			response(m.ID, map[string]any{"data": []any{map[string]any{"model": "fixture", "displayName": "Fixture", "isDefault": true, "defaultReasoningEffort": "high", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "high"}}}}})
 		case "thread/start":
+			_ = json.Unmarshal(m.Params, &thread)
 			response(m.ID, map[string]any{"thread": map[string]string{"id": "test-thread"}})
 		case "turn/start":
 			var p struct {
-				Cwd            string
+				Cwd, Effort    string
 				Input          []struct{ Text string }
 				ApprovalPolicy string
 				SandboxPolicy  struct {
@@ -80,6 +82,14 @@ func main() {
 			sameRoot := p.Cwd == root || (runtime.GOOS == "windows" && strings.EqualFold(p.Cwd, root))
 			if !sameRoot || p.ApprovalPolicy != "on-request" || p.SandboxPolicy.Type != "workspaceWrite" || p.SandboxPolicy.NetworkAccess {
 				os.Exit(2)
+			}
+			if len(p.Input) == 1 && p.Input[0].Text == "Check dispatch model" {
+				if thread.Model != "fixture" || p.Effort != "high" {
+					os.Exit(10)
+				}
+				response(m.ID, map[string]any{"turn": turn("inProgress")})
+				event("turn/completed", map[string]any{"turn": turn("completed")})
+				continue
 			}
 			if fixture := os.Getenv("AGENTTETHER_TEST_WORKFLOW_STARTS"); fixture != "" && len(p.Input) == 1 {
 				if _, prompt, found := strings.Cut(p.Input[0].Text, "AgentTether workflow step: "); found {

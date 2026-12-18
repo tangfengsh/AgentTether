@@ -171,8 +171,9 @@ func run(ctx context.Context, options Options, controls <-chan protocol.Control,
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-	}, emit: emit, root: options.Root, prompt: options.Task.Prompt, assistantText: options.AssistantText,
-		pending: map[string]pendingCall{}, approvals: map[string]approval{}, resolutions: map[string]approvalResolution{}, fileChanges: map[string]string{}, startedAt: time.Now()}
+	}, emit: emit, root: options.Root, prompt: options.Task.Prompt, model: options.Task.Model, effort: options.Task.ReasoningEffort,
+		assistantText: options.AssistantText,
+		pending:       map[string]pendingCall{}, approvals: map[string]approval{}, resolutions: map[string]approvalResolution{}, fileChanges: map[string]string{}, startedAt: time.Now()}
 	if workflow := options.Task.Workflow; workflow != nil {
 		s.model, s.effort = workflow.Model, workflow.ReasoningEffort
 	}

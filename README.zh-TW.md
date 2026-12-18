@@ -122,6 +122,8 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 ./scripts/self-host.sh local
 - 在工作電腦上依[Worker 配對指南](README.md#pair-and-authorize-a-computer)安裝，以持有專案權限的使用者帳戶執行。
 - [Worker 更新](README.md#manage-signed-worker-updates)由 Hub 發布簽章套件。[完整英文文件](README.md)涵蓋專案授權、既有對話、通知與驗證。
 
+**指定任務模型**　更新 Hub 和 Worker 後，在「派送任務」或「從本會話派工」選好電腦和 Agent，點「模型」旁的「Agent 預設」選擇可用模型。Codex 也能選擇推理級別。點「套用設定」後僅對本次任務生效，切換電腦或 Agent 會恢復預設。[派送任務指南](README.md#dispatch-an-agent-task)
+
 ## 多 Bot 工作流程
 
 更新 Hub 和 Worker 後，在手機或桌面開啟「派活 → 編排任務」，對應各台電腦上具有相同基準提交的 Git 專案。選擇範本，每階段可選多個 Bot。不同電腦可並行，同一台電腦依序執行。可儲存團隊、角色指令及專案預設值。模型依本次指定、Bot、專案、Agent 預設值的順序決定。預覽後啟動。已確認的程式碼缺陷可觸發 0–3 次返工，最後手動驗收。請參閱[完整說明](README.md#multi-bot-workflows)。

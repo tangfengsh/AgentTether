@@ -443,7 +443,7 @@ func (w *taskWorker) execute(job protocol.Dispatch, controls <-chan protocol.Con
 	case "", protocol.AgentCodex:
 		codex.Run(ctx, codex.Options{Binary: cfg.CodexBinary, Root: root, Task: job}, controls, emit)
 	case protocol.AgentClaudeCode:
-		kind, message := runClaudeTask(ctx, claudeBinary(), root, job.Prompt, controls, emit)
+		kind, message := runClaudeTaskWithModel(ctx, claudeBinary(), root, job.Prompt, job.Model, controls, emit, nil)
 		emit(protocol.Event{Kind: kind, Text: message})
 	default:
 		emit(protocol.Event{Kind: "failed", Text: "本机 Worker 无法启动所选 Agent"})

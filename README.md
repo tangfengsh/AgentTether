@@ -975,6 +975,8 @@ signed release to this directory is picked up on the next check.
 
 ## Dispatch an Agent task
 
+In **New task** or **Dispatch from this conversation**, select a computer and agent. Under **Model**, choose **Agent default** to see the models reported by that computer. Pick a model and, for Codex, an available reasoning effort. Choose **Apply settings** to use the selection for this task only. Switching computers or agents resets the selection. Update the Hub and Worker together to enable model selection.
+
 Select **New task**, then choose a computer, an installed agent and a working directory. Each
 Worker reports its Codex and Claude Code CLI availability. Search the project
 picker by name or directory to find dispatch-enabled projects and eligible recent

@@ -98,7 +98,7 @@ export type SessionDispatch = {
   id: string; title?: string; device: string; agent: Agent; status: string; initiator: "agent" | "operator";
   initiatorAgent: Agent; result?: string; pendingApproval?: boolean; createdAt: number;
 };
-export type Task = { id: string; deviceId: string; projectId: string; agent: Agent; prompt: string; status: string };
+export type Task = Partial<WorkflowModel> & { id: string; deviceId: string; projectId: string; agent: Agent; prompt: string; status: string };
 export type WorkflowRole = "develop" | "review" | "regression" | "ba" | "pm" | "architect" | "devops" | "custom";
 export type WorkflowModel = { model: string; reasoningEffort?: string };
 export type WorkflowCatalog = Record<string, Record<string, CodexModel[]>>;

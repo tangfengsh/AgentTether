@@ -122,6 +122,8 @@ El conector sale desde el Hub privado hacia la pasarela por WSS en el puerto 443
 - Instala el Worker con [una invitación](README.md#pair-and-authorize-a-computer) en la cuenta de usuario que tiene acceso a los proyectos.
 - Usa [las actualizaciones firmadas](README.md#manage-signed-worker-updates) para distribuir nuevas versiones desde el Hub. El [manual completo en inglés](README.md) incluye sesiones, aprobaciones, notificaciones y verificación.
 
+**Modelo por tarea.** Actualiza el Hub y el Worker. Al crear una tarea o enviarla desde una conversación, elige el equipo y el agente. En **Model**, abre **Agent default** y selecciona un modelo disponible. Con Codex también puedes elegir el nivel de razonamiento. Pulsa **Apply settings** para aplicar la selección solo a esta tarea. Si cambias de equipo o agente, se restablece el valor predeterminado. [Guía de tareas](README.md#dispatch-an-agent-task)
+
 ## Flujos con varios bots
 
 Actualiza los Hubs y Workers. En el móvil o escritorio, abre la orquestación de tareas y vincula los proyectos Git con el mismo commit de base. Elige una plantilla y uno o varios bots por etapa. Los equipos pueden trabajar en paralelo y cada Worker ejecuta una tarea a la vez. Guarda el equipo, las instrucciones de rol y los valores del proyecto. La selección de modelo sigue el orden de tarea, bot, proyecto y agente. Revisa el plan antes de iniciar. Los defectos de código confirmados permiten de 0 a 3 revisiones automáticas antes de la aceptación manual. Consulta la [guía completa](README.md#multi-bot-workflows).

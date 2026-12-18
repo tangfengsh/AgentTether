@@ -236,7 +236,7 @@ func takeSingleDispatch(ctx context.Context, tx *sql.Tx, device string, msg prot
 			return nil, err
 		}
 	}
-	return takeDispatchMode(ctx, tx, device, !msg.DrainForUpdate, false, msg.WorkflowTasks)
+	return takeDispatchMode(ctx, tx, device, !msg.DrainForUpdate, false, msg)
 }
 
 func reconcileWorkflowReceipts(ctx context.Context, tx *sql.Tx, device string, receipts []protocol.TaskReceipt) error {

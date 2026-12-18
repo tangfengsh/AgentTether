@@ -413,6 +413,8 @@ Agent 回复里的 `localhost` 链接、本机文件路径和 Codex 可视化报
 
 ## 从会话派活
 
+在「派活」或「从本会话派活」中，先选电脑和执行 Agent，再点「模型」旁的「Agent 默认」，选择该电脑上可用的模型。Codex 还可选择支持的思考级别。点「应用设置」后仅对本次任务生效，切换电脑或 Agent 会恢复默认。使用此功能需同时更新 Hub 和 Worker。
+
 打开 AgentTether 中的原会话，选择「从本会话派活」。原会话下方显示目标电脑、发起方和任务状态。任务完成后可在卡片里展开结果，或打开任务详情查看完整过程。执行过程需要你确认时，仍可从「待审批」处理。
 
 在 Codex 里通过命令派活，可以把现有任务请求 JSON 传给 `agenttether-hub dispatch -hub https://你的管理地址 < task.json`。命令从环境读取 `AGENTTETHER_ADMIN_TOKEN`，并将 `CODEX_THREAD_ID` 作为 `originThreadId` 提交。直接调用管理 API 的脚本也可在 `POST /v1/admin/tasks` 的 JSON 中带上 `originThreadId` 或 AgentTether 的 `originSessionId`。来源会话需已同步，且与接收任务的电脑位于同一空间。
