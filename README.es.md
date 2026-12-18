@@ -26,6 +26,10 @@ Inicia sesión en el escritorio como usuario normal, desbloquea el depósito de 
 
 Solo puedes acceder a `https://localhost:19443` desde este equipo. Inicia sesión con el token de administración de `hub.env` en la ruta que muestra la terminal. El certificado de la CA local está en `admin-tls/root.crt`. En macOS y Ubuntu, mantén abierta la terminal. Pulsa Ctrl+C para detener ambos procesos. Los datos se conservan al reiniciar y las sesiones no se comparten de forma predeterminada.
 
+## Responder a las preguntas de Codex
+
+En el teléfono o el ordenador, abre **Approvals** o elige **View question** en la conversación original. Selecciona una opción o escribe tu respuesta y pulsa **Submit answer** para cada pregunta. El Worker comprueba que la conversación admita respuestas remotas y que la pregunta siga pendiente. La respuesta se envía solo al turno original, sin iniciar otro turno ni aprobar comandos.
+
 ## Codex Skills
 
 En el móvil o el escritorio, abre **设置 → 技能与同步 → 同步目录** para crear una carpeta en `~/AgentTetherSkills`, pausar, reanudar o sincronizar ahora. Para usar una carpeta existente, usa el [comando local](README.md#sync-codex-skills-across-workers). **技能库** permite previsualizar texto. Restaurar desde **历史版本** en el Hub principal crea una versión de toda la biblioteca compartida. Los cambios y las eliminaciones se propagan a todos los equipos con sincronización activa, incluso entre espacios. Selecciona **设置目录** o **更改目录** en la tarjeta de cada equipo. Al cambiar de carpeta se conservan los archivos anteriores y el estado de pausa.
@@ -36,7 +40,7 @@ En macOS, al configurar la sincronización, el enlace compartido de Codex oculta
 
 Extrae `AgentTether-Windows-BUILD.zip` en la carpeta que prefieras. Abre `AgentTether.exe` en equipos Intel o AMD x64 y `AgentTether-arm64.exe` en equipos ARM64. Mantén `hub-url.txt` junto al ejecutable y escribe en él la dirección HTTPS de tu Hub. Tras iniciar sesión, selecciona el nombre del espacio en la parte superior derecha para cambiarlo o administrarlo. Conserva `hub-url.txt` al actualizar. [Cómo compilar el paquete (en inglés)](README.md#windows-desktop-console)
 
-Si usas la dirección pública en Windows, abre Settings → Connect a phone → Public mobile browser en la consola del mismo Hub. Genera el código QR y pega en la aplicación el enlace de un solo uso que aparece debajo. La contraseña solo funciona en la dirección de administración.
+En Settings → Pair the desktop app, elige la dirección que aparece en Windows, genera el enlace de un solo uso y cópialo. Si hay una dirección pública, se selecciona de forma predeterminada. Solo la dirección de administración admite contraseñas.
 
 ## Elegir el modo de conexión
 
@@ -117,6 +121,10 @@ El conector sale desde el Hub privado hacia la pasarela por WSS en el puerto 443
 - Los navegadores y HarmonyOS NEXT pueden abrir la web móvil pública. Los clientes nativos de iOS y Android se emparejan mediante el Hub privado. [Conectar el teléfono](README.md#open-the-control-console)
 - Instala el Worker con [una invitación](README.md#pair-and-authorize-a-computer) en la cuenta de usuario que tiene acceso a los proyectos.
 - Usa [las actualizaciones firmadas](README.md#manage-signed-worker-updates) para distribuir nuevas versiones desde el Hub. El [manual completo en inglés](README.md) incluye sesiones, aprobaciones, notificaciones y verificación.
+
+## Flujos con varios bots
+
+Actualiza los Hubs y Workers. En el móvil o escritorio, abre la orquestación de tareas y vincula los proyectos Git con el mismo commit de base. Elige una plantilla y uno o varios bots por etapa. Los equipos pueden trabajar en paralelo y cada Worker ejecuta una tarea a la vez. Guarda el equipo, las instrucciones de rol y los valores del proyecto. La selección de modelo sigue el orden de tarea, bot, proyecto y agente. Revisa el plan antes de iniciar. Los defectos de código confirmados permiten de 0 a 3 revisiones automáticas antes de la aceptación manual. Consulta la [guía completa](README.md#multi-bot-workflows).
 
 ## Alta disponibilidad con dos Hubs
 

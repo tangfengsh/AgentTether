@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"log"
 	"path/filepath"
 	"runtime"
@@ -56,10 +55,19 @@ func (w *taskWorker) refreshCodexService() {
 		}
 	}()
 	var lastError string
-	var lastRuntimeCheck time.Time
+	var lastRuntimeCheck, lastModelCheck time.Time
 	for w.ctx.Err() == nil {
 		state, err := w.checkCodexService()
 		w.reportCodexService(state)
+		if state == protocol.CodexServiceUnavailable && time.Since(lastModelCheck) >= time.Minute {
+			lastModelCheck = time.Now()
+			if cfg, loadErr := w.loadConfig(); loadErr == nil && len(cfg.Projects) > 0 {
+				if models, ok := codex.CLIModels(w.ctx, cfg.CodexBinary); ok {
+					w.models.Store(&models)
+					w.notify()
+				}
+			}
+		}
 		if err != nil && w.ctx.Err() == nil && err.Error() != lastError {
 			lastError = err.Error()
 			log.Printf("Codex reply service: %v", err)
@@ -140,10 +148,6 @@ func (w *taskWorker) probeCodex(endpoint codex.DesktopEndpoint) error {
 	defer cancel()
 	models, err := codex.DesktopModels(ctx, endpoint)
 	if err != nil {
-		if errors.Is(err, codex.ErrDesktopUnavailable) {
-			empty := []protocol.CodexModel{}
-			w.models.Store(&empty)
-		}
 		return err
 	}
 	w.models.Store(&models)

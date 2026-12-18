@@ -16,6 +16,15 @@ const (
 
 // WorkflowTask is the immutable checkout and agent configuration for one task.
 type WorkflowTask struct {
+	OriginalBase    string `json:"originalBase,omitempty"`
+	BaseTask        string `json:"baseTask,omitempty"`
+	Slot            string `json:"slot,omitempty"`
+	Stage           int    `json:"stage,omitempty"`
+	Pre             bool   `json:"pre,omitempty"`
+	Seed            bool   `json:"seed,omitempty"`
+	Partial         bool   `json:"partial,omitempty"`
+	Merge           string `json:"merge,omitempty"`
+	Handoff         string `json:"handoff,omitempty"`
 	RunID           string `json:"runId"`
 	Role            string `json:"role"`
 	Repository      string `json:"repository,omitempty"`
@@ -33,7 +42,11 @@ type WorkflowResult struct {
 }
 
 func ValidWorkflowRole(role string) bool {
-	return role == WorkflowDevelop || role == WorkflowReview || role == WorkflowRegression
+	switch role {
+	case WorkflowDevelop, WorkflowReview, WorkflowRegression, "ba", "architect", "pm", "devops", "custom":
+		return true
+	}
+	return false
 }
 
 var workflowCommit = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -63,13 +76,38 @@ func ValidWorkflowPath(path string) bool {
 }
 
 func (t WorkflowTask) Valid() bool {
-	if !ValidID(t.RunID) || !ValidWorkflowRole(t.Role) || !ValidWorkflowPath(t.Repository) || !ValidWorkflowPath(t.Module) ||
-		(t.Model != "" && !ValidCodexModel(t.Model)) ||
+	if !ValidID(t.RunID) || (!ValidWorkflowRole(t.Role) && !(t.Seed && t.Role == "prepare" && t.Slot == "s000")) || !ValidWorkflowPath(t.Repository) || !ValidWorkflowPath(t.Module) ||
+		(t.Model != "" && !ValidWorkflowModel(t.Model)) ||
 		(t.ReasoningEffort != "" && (t.Model == "" || !ValidCodexReasoningEffort(t.ReasoningEffort))) {
 		return false
+	}
+	if t.OriginalBase != "" && (!ValidWorkflowCommit(t.OriginalBase) || (!t.Seed && !ValidID(t.BaseTask))) {
+		return false
+	}
+	if t.Slot != "" {
+		if !ValidID(t.Slot) || t.Stage < 1 || t.Stage > 32 || len(t.Handoff) > 6000 {
+			return false
+		}
+		for _, hash := range strings.Fields(t.Merge) {
+			id, hash, ok := strings.Cut(hash, "@")
+			if !ok || !ValidID(id) || !ValidWorkflowCommit(hash) {
+				return false
+			}
+		}
+		if t.Seed && (t.Role != "prepare" || t.Slot != "s000") || t.Merge != "" && (t.Role != WorkflowDevelop || t.Partial) {
+			return false
+		}
+		if t.Seed {
+			return ValidWorkflowRef(t.BaseRef) && t.Base == "" && t.Commit == ""
+		}
 	}
 	if t.Role == WorkflowDevelop {
 		return ValidWorkflowRef(t.BaseRef) && t.Base == "" && t.Commit == ""
 	}
 	return t.BaseRef == "" && ValidWorkflowCommit(t.Base) && ValidWorkflowCommit(t.Commit) && len(t.Base) == len(t.Commit)
+}
+
+// Claude Code can return provider-qualified model IDs with a context-size suffix.
+func ValidWorkflowModel(id string) bool {
+	return ValidCodexModel(strings.TrimSuffix(strings.TrimSuffix(id, "[1m]"), "[200k]")) && len(id) <= 128 && strings.Count(id, "[") <= 1
 }

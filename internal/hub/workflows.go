@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,21 @@ import (
 )
 
 const workflowSchema = `
+CREATE TABLE IF NOT EXISTS workflow_parts(
+ task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ part INTEGER NOT NULL, parts INTEGER NOT NULL, base TEXT NOT NULL, commit_id TEXT NOT NULL,digest TEXT NOT NULL,content BLOB NOT NULL,
+ PRIMARY KEY(task_id,part)
+);
+CREATE TABLE IF NOT EXISTS workflow_agents (
+ device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+ models TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_profiles (
+ space_id TEXT NOT NULL, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ project_id TEXT NOT NULL,repository TEXT NOT NULL,spec TEXT NOT NULL,
+ PRIMARY KEY(space_id,device_id,project_id,repository)
+);
+
 CREATE TABLE IF NOT EXISTS device_workflow_tasks (
 	device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE
 );
@@ -34,6 +50,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS workflow_previous ON workflow_runs(json_extract(request,'$.revision.previous'));
 CREATE TABLE IF NOT EXISTS workflow_steps (
 	run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
 	role TEXT NOT NULL,
@@ -73,12 +90,24 @@ type workflowBot struct {
 	Role            string `json:"role"`
 	Name            string `json:"name"`
 	Agent           string `json:"agent"`
+	Specialty       string `json:"specialty,omitempty"`
+	Skills          string `json:"skills,omitempty"`
+	RolePrompt      string `json:"rolePrompt,omitempty"`
 	Instructions    string `json:"instructions,omitempty"`
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
 
 type workflowSelection struct {
+	Role       string `json:"role,omitempty"`
+	Stage      int    `json:"stage,omitempty"`
+	Agent      string `json:"agent,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Effort     string `json:"reasoningEffort,omitempty"`
+	Assignment string `json:"assignment,omitempty"`
+	Partial    bool   `json:"partial,omitempty"`
+	Pre        bool   `json:"pre,omitempty"`
+	System     string `json:"system,omitempty"`
 	BotID      string `json:"botId"`
 	DeviceID   string `json:"deviceId"`
 	ProjectID  string `json:"projectId"`
@@ -86,16 +115,30 @@ type workflowSelection struct {
 }
 
 type workflowRequest struct {
-	ID       string                  `json:"id"`
-	SpaceID  string                  `json:"spaceId"`
-	Prompt   string                  `json:"prompt"`
-	Module   string                  `json:"module,omitempty"`
-	BaseRef  string                  `json:"baseRef"`
-	Steps    []workflowSelection     `json:"steps"`
-	Revision *workflowRevisionSource `json:"revision,omitempty"`
+	Version      int                     `json:"version,omitempty"`
+	Retries      int                     `json:"retries,omitempty"`
+	Round        int                     `json:"round,omitempty"`
+	Instructions string                  `json:"instructions,omitempty"`
+	Skills       string                  `json:"skills,omitempty"`
+	Template     string                  `json:"template,omitempty"`
+	ID           string                  `json:"id"`
+	SpaceID      string                  `json:"spaceId"`
+	Prompt       string                  `json:"prompt"`
+	Module       string                  `json:"module,omitempty"`
+	BaseRef      string                  `json:"baseRef"`
+	Steps        []workflowSelection     `json:"steps"`
+	Revision     *workflowRevisionSource `json:"revision,omitempty"`
 }
 
 type workflowStep struct {
+	Stage         int    `json:"stage,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Effort        string `json:"reasoningEffort,omitempty"`
+	Prompt        string `json:"prompt,omitempty"`
+	Started       int64  `json:"started,omitempty"`
+	Updated       int64  `json:"updated,omitempty"`
+	Pre           bool   `json:"-"`
+	Partial       bool   `json:"-"`
 	Role          string `json:"role"`
 	TaskID        string `json:"taskId"`
 	SessionID     string `json:"sessionId"`
@@ -113,6 +156,10 @@ type workflowStep struct {
 }
 
 type workflowRun struct {
+	Round           int                 `json:"round,omitempty"`
+	Next            string              `json:"next,omitempty"`
+	Plan            *workflowRequest    `json:"plan,omitempty"`
+	Expected        int                 `json:"-"`
 	ID              string              `json:"id"`
 	SessionID       string              `json:"sessionId"`
 	SpaceID         string              `json:"spaceId"`
@@ -137,6 +184,9 @@ var errWorkflowWorker = errors.New("workflow_worker_unavailable")
 var errWorkflowBot = errors.New("workflow_bot_changed")
 
 func (s *Server) workflowRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/app/workflow-models", s.operator(s.workflowModels))
+	mux.HandleFunc("GET /v1/app/workflow-profile", s.operator(s.workflowProfile))
+	mux.HandleFunc("PUT /v1/app/workflow-profile", s.operator(s.workflowProfile))
 	mux.HandleFunc("GET /v1/app/workflow-bots", s.operator(s.listWorkflowBots))
 	mux.HandleFunc("PUT /v1/app/workflow-bots/{id}", s.operator(s.saveWorkflowBot))
 	mux.HandleFunc("DELETE /v1/app/workflow-bots/{id}", s.operator(s.removeWorkflowBot))
@@ -186,7 +236,7 @@ func (s *Server) saveWorkflowBot(w http.ResponseWriter, r *http.Request) {
 	}
 	if bot.ID != r.PathValue("id") || !protocol.ValidID(bot.ID) || !protocol.ValidDeviceID(bot.DeviceID) ||
 		!protocol.ValidName(bot.Name) || !protocol.ValidWorkflowRole(bot.Role) || !protocol.ValidDispatchAgent(bot.Agent) ||
-		len(bot.Instructions) > 2000 || (bot.Model != "" && !protocol.ValidCodexModel(bot.Model)) ||
+		len(bot.Specialty) > 300 || len(bot.Skills) > 500 || len(bot.RolePrompt) > 1600 || len(bot.Instructions) > 2000 || (bot.Model != "" && !validWorkflowModel(bot.Agent, workflowModel{bot.Model, bot.ReasoningEffort})) ||
 		(bot.ReasoningEffort != "" && (bot.Model == "" || bot.Agent != protocol.AgentCodex || !protocol.ValidCodexReasoningEffort(bot.ReasoningEffort))) {
 		fail(w, http.StatusBadRequest, "workflow_bot_invalid")
 		return
@@ -263,7 +313,7 @@ func workflowProject(ctx context.Context, db workflowQuery, device, project stri
 }
 
 func workflowError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errWorkflowProject) || errors.Is(err, errWorkflowWorker) || errors.Is(err, errWorkflowBot) {
+	if errors.Is(err, errWorkflowModel) || errors.Is(err, errWorkflowProject) || errors.Is(err, errWorkflowWorker) || errors.Is(err, errWorkflowBot) {
 		fail(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -318,7 +368,7 @@ func (s *Server) createWorkflow(w http.ResponseWriter, r *http.Request) {
 		input.BaseRef = "HEAD"
 	}
 	if !protocol.ValidID(input.ID) || !validSpace(input.SpaceID) || input.Revision != nil || input.Prompt == "" || len(input.Prompt) > 3800 ||
-		len(input.Steps) != len(workflowRoles) || !protocol.ValidWorkflowRef(input.BaseRef) || !protocol.ValidWorkflowPath(input.Module) {
+		!prepareTeamPlan(&input) || !protocol.ValidWorkflowRef(input.BaseRef) || !protocol.ValidWorkflowPath(input.Module) {
 		fail(w, http.StatusBadRequest, "workflow_invalid")
 		return
 	}
@@ -378,8 +428,16 @@ func (s *Server) createWorkflow(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	for i, role := range workflowRoles {
-		if err := insertWorkflowStep(ctx, tx, input, input.Steps[i], role, now); err != nil {
+	if input.Version == 2 && !s.teamEnabled() {
+		fail(w, 503, "workflow_pair_sync_pending")
+		return
+	}
+	for i, step := range input.Steps {
+		role := step.Role
+		if input.Version == 0 {
+			role = workflowRoles[i]
+		}
+		if err := insertWorkflowStep(ctx, tx, input, input.Steps[i], role, i, now); err != nil {
 			workflowError(w, err)
 			return
 		}
@@ -391,7 +449,7 @@ func (s *Server) createWorkflow(w http.ResponseWriter, r *http.Request) {
 	s.writeWorkflow(w, r, input.ID, http.StatusCreated)
 }
 
-func insertWorkflowStep(ctx context.Context, tx *sql.Tx, input workflowRequest, selection workflowSelection, role string, now int64) error {
+func insertWorkflowStep(ctx context.Context, tx *sql.Tx, input workflowRequest, selection workflowSelection, role string, index int, now int64) error {
 	var raw string
 	err := tx.QueryRowContext(ctx, "SELECT spec FROM workflow_bots WHERE id=? AND role=? AND device_id=?",
 		selection.BotID, role, selection.DeviceID).Scan(&raw)
@@ -419,6 +477,37 @@ func insertWorkflowStep(ctx context.Context, tx *sql.Tx, input workflowRequest, 
 	}
 	task := protocol.Task{DeviceID: bot.DeviceID, ProjectID: selection.ProjectID, Agent: bot.Agent,
 		Prompt: strings.TrimSpace(input.Prompt + "\n\n" + bot.Instructions)}
+	if input.Version == 2 {
+		if bot.Agent != selection.Agent {
+			return errWorkflowBot
+		}
+		if err := checkWorkflowModel(ctx, tx, bot.DeviceID, bot.Agent, workflowModel{selection.Model, selection.Effort}); err != nil {
+			return err
+		}
+		checkout.Slot = fmt.Sprintf("s%03d", index)
+		checkout.Stage, checkout.Pre, checkout.Partial = selection.Stage, selection.Pre, selection.Partial
+		checkout.Model, checkout.ReasoningEffort = selection.Model, selection.Effort
+		checkout.BaseRef = ""
+		task.Prompt = teamPrompt(input, selection, bot)
+		if len(task.Prompt) > protocol.MaxPrompt-maxWorkflowFeedback-160 {
+			return errWorkflowBot
+		}
+		switch selection.System {
+		case "prepare":
+			checkout.Seed = true
+			checkout.Role = "prepare"
+			checkout.BaseRef = input.BaseRef
+			bot.Name = "Git"
+			task.Prompt = "核对仓库和基线"
+		case "integrate":
+			bot.Name = "Git"
+			task.Prompt = "整合开发成果"
+		}
+		if selection.System != "" {
+			checkout.Model = ""
+			checkout.ReasoningEffort = ""
+		}
+	}
 	if err := insertWorkflowTask(ctx, tx, checkout, task, bot.Name, workspace, now); err != nil {
 		return err
 	}
@@ -435,10 +524,14 @@ func insertWorkflowStep(ctx context.Context, tx *sql.Tx, input workflowRequest, 
 
 func insertWorkflowTask(ctx context.Context, tx *sql.Tx, checkout protocol.WorkflowTask, task protocol.Task, botName, workspace string, now int64) error {
 	status := "pending"
-	if checkout.Role == protocol.WorkflowDevelop {
+	slot := checkout.Role
+	if checkout.Slot != "" {
+		slot = checkout.Slot
+	}
+	if checkout.Seed || (checkout.Slot == "" && checkout.Role == protocol.WorkflowDevelop) {
 		status = "queued"
 	}
-	hash := sha256.Sum256([]byte(checkout.RunID + "\x00" + checkout.Role))
+	hash := sha256.Sum256([]byte(checkout.RunID + "\x00" + slot))
 	id := "wf-" + protocol.Encode(hash[:])
 	if _, err := tx.ExecContext(ctx, "INSERT INTO tasks("+taskColumns+") VALUES(?,?,?,?,?,?,?)",
 		id, task.DeviceID, task.ProjectID, task.Prompt, status, now, now); err != nil {
@@ -452,7 +545,7 @@ func insertWorkflowTask(ctx context.Context, tx *sql.Tx, checkout protocol.Workf
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_steps(run_id,role,task_id,bot_name,checkout) VALUES(?,?,?,?,?)",
-		checkout.RunID, checkout.Role, id, botName, string(raw)); err != nil {
+		checkout.RunID, slot, id, botName, string(raw)); err != nil {
 		return err
 	}
 	if status == "queued" {
@@ -476,7 +569,7 @@ func (s *Server) writeWorkflow(w http.ResponseWriter, r *http.Request, id string
 		fail(w, http.StatusNotFound, "workflow_not_found")
 	case err != nil:
 		internalError(w, err)
-	case s.cluster != nil && len(run.Steps) != len(workflowRoles):
+	case s.cluster != nil && len(run.Steps) != run.Expected:
 		fail(w, http.StatusServiceUnavailable, "workflow_pair_sync_pending")
 	default:
 		write(w, status, run)
@@ -490,14 +583,27 @@ func (s *Server) readWorkflow(ctx context.Context, id string) (workflowRun, erro
 		return run, err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `SELECT space_id,status,base,candidate,
+	var plan string
+	err = tx.QueryRowContext(ctx, `SELECT request,space_id,status,base,candidate,
 		json_extract(request,'$.prompt'),COALESCE(json_extract(request,'$.module'),''),json_extract(request,'$.baseRef'),
 		COALESCE(json_extract(request,'$.revision.previous'), '')
-		FROM workflow_runs WHERE id=?`, id).Scan(&run.SpaceID, &run.Status, &run.Base, &run.Candidate, &run.Prompt, &run.Module, &run.BaseRef, &run.RevisionOf)
+		FROM workflow_runs WHERE id=?`, id).Scan(&plan, &run.SpaceID, &run.Status, &run.Base, &run.Candidate, &run.Prompt, &run.Module, &run.BaseRef, &run.RevisionOf)
 	if err != nil {
 		return run, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT s.role,t.id,s.bot_name,x.agent,t.device_id,d.name,x.workspace,
+	var req workflowRequest
+	if err := json.Unmarshal([]byte(plan), &req); err != nil {
+		return run, err
+	}
+	run.Expected = len(req.Steps)
+	if req.Version == 2 {
+		run.Plan = &req
+		run.Round = req.Round + 1
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT id FROM workflow_runs WHERE json_extract(request,'$.revision.previous')=? LIMIT 1),'')`, id).Scan(&run.Next); err != nil {
+			return run, err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT s.checkout,t.prompt,t.updated_at,COALESCE((SELECT MIN(json_extract(body,'$.createdAt')) FROM task_events WHERE task_id=t.id AND json_extract(body,'$.kind')='running'),0),t.id,s.bot_name,x.agent,t.device_id,d.name,x.workspace,
 		COALESCE(json_extract(s.checkout,'$.repository'),''),t.status,s.checked_commit,
 		COALESCE((SELECT json_extract(e.body,'$.text') FROM task_events e
 			WHERE e.task_id=t.id AND json_extract(e.body,'$.kind') IN ('failed','stopped','unknown') ORDER BY seq DESC LIMIT 1),''),
@@ -509,19 +615,29 @@ func (s *Server) readWorkflow(ctx context.Context, id string) (workflowRun, erro
 			ORDER BY e.seq DESC LIMIT 160
 		)),'')
 		FROM workflow_steps s JOIN tasks t ON t.id=s.task_id JOIN task_execution x ON x.task_id=t.id JOIN devices d ON d.id=t.device_id
-		WHERE s.run_id=? ORDER BY CASE s.role WHEN 'develop' THEN 1 WHEN 'review' THEN 2 ELSE 3 END`, id)
+		WHERE s.run_id=? ORDER BY CASE s.role WHEN 'develop' THEN 1 WHEN 'review' THEN 2 ELSE 3 END,s.role`, id)
 	if err != nil {
 		return run, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var step workflowStep
-		if err := rows.Scan(&step.Role, &step.TaskID, &step.Bot, &step.Agent, &step.DeviceID, &step.Device, &step.Project,
+		var raw string
+		if err := rows.Scan(&raw, &step.Prompt, &step.Updated, &step.Started, &step.TaskID, &step.Bot, &step.Agent, &step.DeviceID, &step.Device, &step.Project,
 			&step.Repository, &step.Status, &step.CheckedCommit, &step.Detail, &step.Preview); err != nil {
 			return run, err
 		}
+		var cfg protocol.WorkflowTask
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return run, err
+		}
+		step.Role, step.Pre, step.Partial, step.Stage, step.Model, step.Effort = cfg.Role, cfg.Pre, cfg.Partial, cfg.Stage, cfg.Model, cfg.ReasoningEffort
+		if cfg.Merge != "" {
+			step.Role = "integrate"
+		}
+		step.Prompt += cfg.Handoff
 		step.SessionID = protocol.ManagedSessionID(step.TaskID)
-		step.Preview = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(step.Preview, "AT_WORKFLOW_PASS"), "AT_WORKFLOW_FAIL"))
+		step.Preview = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(step.Preview), "AT_WORKFLOW_PASS"), "AT_WORKFLOW_FAIL"), "AT_WORKFLOW_DEFECT"))
 		run.Steps = append(run.Steps, step)
 	}
 	err = rows.Err()
@@ -529,10 +645,10 @@ func (s *Server) readWorkflow(ctx context.Context, id string) (workflowRun, erro
 	if err != nil {
 		return run, err
 	}
-	if run.Status == "completed" && protocol.ValidWorkflowCommit(run.Candidate) && len(run.Steps) == len(workflowRoles) {
+	if run.Status == "completed" && protocol.ValidWorkflowCommit(run.Candidate) && len(run.Steps) == run.Expected {
 		verified := true
 		for _, step := range run.Steps {
-			verified = verified && step.Status == "completed" && step.CheckedCommit == run.Candidate
+			verified = verified && step.Status == "completed" && (step.CheckedCommit == run.Candidate || step.Pre && step.CheckedCommit == run.Base || step.Partial && protocol.ValidWorkflowCommit(step.CheckedCommit))
 		}
 		if verified {
 			decision, err := readWorkflowAcceptance(ctx, tx, run.Steps[0].TaskID, run.Candidate)

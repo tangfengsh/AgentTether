@@ -26,6 +26,10 @@ Entre no ambiente gráfico como usuário comum, desbloqueie o chaveiro do GNOME 
 
 Só é possível acessar `https://localhost:19443` neste computador. Entre com o token de administrador do arquivo `hub.env` no caminho indicado pelo terminal. O certificado da autoridade local fica em `admin-tls/root.crt`. No macOS e no Ubuntu, mantenha o terminal aberto. Pressione Ctrl+C para parar os dois processos. Os dados são preservados ao reiniciar e o compartilhamento de sessões fica desativado por padrão.
 
+## Responder às perguntas do Codex
+
+No celular ou computador, abra **Approvals** ou selecione **View question** na conversa original. Escolha uma opção ou digite sua resposta e selecione **Submit answer** para cada pergunta. O Worker verifica se a conversa permite respostas remotas e se a pergunta continua pendente. A resposta vai apenas para o turno original, sem iniciar outro turno nem aprovar comandos.
+
 ## Codex Skills
 
 No celular ou computador, abra **设置 → 技能与同步 → 同步目录** para criar uma pasta em `~/AgentTetherSkills`, pausar, retomar ou sincronizar agora. Para pastas existentes, use o [comando local](README.md#sync-codex-skills-across-workers). Veja arquivos de texto em **技能库**. Restaurar em **历史版本** no Hub principal cria uma versão de toda a biblioteca compartilhada. Alterações e exclusões se propagam entre espaços para todos os computadores com sincronização ativa. Selecione **设置目录** ou **更改目录** no cartão de cada computador. A troca de pasta preserva os arquivos anteriores e o estado de pausa.
@@ -36,7 +40,7 @@ No macOS, ao configurar a sincronização, o link compartilhado do Codex oculta 
 
 Extraia `AgentTether-Windows-BUILD.zip` na pasta de sua preferência. Abra `AgentTether.exe` em computadores Intel ou AMD x64 e `AgentTether-arm64.exe` em computadores ARM64. Mantenha `hub-url.txt` ao lado do executável e informe nele o endereço HTTPS do Hub. Após entrar, selecione o nome do espaço no canto superior direito para alternar ou gerenciar espaços. Preserve `hub-url.txt` nas atualizações. [Como gerar o pacote (em inglês)](README.md#windows-desktop-console)
 
-Se usar o endereço público no Windows, abra Settings → Connect a phone → Public mobile browser no console do mesmo Hub. Gere o código QR e cole no aplicativo o link de uso único exibido abaixo dele. A senha só funciona no endereço de administração.
+Em Settings → Pair the desktop app, selecione o endereço exibido no Windows, gere o link de uso único e copie-o. Se houver um endereço público, ele será selecionado por padrão. A senha só funciona no endereço de administração.
 
 ## Escolha a forma de acesso
 
@@ -117,6 +121,10 @@ O conector do Hub privado abre uma conexão de saída WSS na porta 443 do gatewa
 - Navegadores e HarmonyOS NEXT podem usar a web móvel pública. Os aplicativos nativos iOS e Android fazem o pareamento pelo Hub privado. [Conectar o celular](README.md#open-the-control-console)
 - Siga [o guia de pareamento](README.md#pair-and-authorize-a-computer) e instale o Worker na conta de usuário com acesso aos projetos.
 - O Hub pode distribuir [atualizações assinadas do Worker](README.md#manage-signed-worker-updates). O [manual completo em inglês](README.md) também explica sessões, aprovações, notificações e verificações.
+
+## Fluxos com vários bots
+
+Atualize os Hubs e Workers. No celular ou desktop, abra a orquestração de tarefas e mapeie os projetos Git com o mesmo commit base. Escolha um modelo de fluxo e um ou mais bots por etapa. Os computadores podem trabalhar em paralelo e cada Worker executa uma tarefa por vez. Salve a equipe, as instruções por função e os padrões do projeto. A escolha do modelo segue a ordem de tarefa, bot, projeto e agente. Confira o plano antes de iniciar. Defeitos de código confirmados permitem de 0 a 3 revisões automáticas antes da aprovação manual. Veja o [guia completo](README.md#multi-bot-workflows).
 
 ## Alta disponibilidade com dois Hubs
 

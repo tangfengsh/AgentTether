@@ -21,7 +21,10 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-func TestWorkflowCandidateAndReconnect(t *testing.T) {
+func TestWorkflowCandidateAndReconnect(t *testing.T) { runWorkflowTest(t, false) }
+func TestWorkflowTeam(t *testing.T)                  { runWorkflowTest(t, true) }
+
+func runWorkflowTest(t *testing.T, team bool) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("native pairing platforms only")
 	}
@@ -90,6 +93,10 @@ func TestWorkflowCandidateAndReconnect(t *testing.T) {
 	cookie := request(http.MethodPost, "/login", map[string]string{"token": admin}, nil, http.StatusCreated, nil)
 	if cookie == nil {
 		t.Fatal("browser login did not establish a session")
+	}
+	if team {
+		testTeam(t, ctx, server, cookie, mac.DeviceID, other.DeviceID)
+		return
 	}
 	type assignment struct{ bot, device, project string }
 	assignments := []assignment{{"develop", mac.DeviceID, "work"}, {"review", mac.DeviceID, "work"},
@@ -327,4 +334,110 @@ func workflowAPI(t *testing.T, ctx context.Context, server *httptest.Server) fun
 		}
 		return nil
 	}
+}
+
+func testTeam(t *testing.T, ctx context.Context, server *httptest.Server, cookie *http.Cookie, first, second string) {
+	request := workflowAPI(t, ctx, server)
+	for {
+		var models map[string]map[string][]protocol.CodexModel
+		request("GET", "/workflow-models?space=default", nil, cookie, 200, &models)
+		if len(models[first]["codex"]) > 0 && len(models[second]["codex"]) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	profile := map[string]any{"spaceId": "default", "deviceId": first, "projectId": "work", "models": map[string]any{"codex": map[string]string{"model": "fixture"}}, "team": map[string][]string{"regression": {"qa1", "qa2"}}, "retries": 2}
+	request("PUT", "/workflow-profile", profile, cookie, 200, nil)
+	var saved struct {
+		Team    map[string][]string
+		Retries int
+	}
+	request("GET", "/workflow-profile?space=default&deviceId="+first+"&projectId=work", nil, cookie, 200, &saved)
+	if saved.Retries != 2 || len(saved.Team["regression"]) != 2 {
+		t.Fatalf("profile: %+v", saved)
+	}
+	var steps []map[string]any
+	for _, item := range []struct {
+		id, role, device, assignment string
+		stage                        int
+	}{
+		{"dev1", "develop", first, "first module", 1}, {"dev2", "develop", second, "second module", 1},
+		{"review", "review", first, "review both", 2}, {"qa1", "regression", first, "qa", 3}, {"qa2", "regression", second, "other qa", 3},
+	} {
+		project := "work"
+		if item.device == second {
+			project = "different-project-id"
+		}
+		request("PUT", "/workflow-bots/"+item.id, map[string]string{"id": item.id, "name": item.id, "role": item.role, "agent": "codex", "deviceId": item.device}, cookie, 200, nil)
+		steps = append(steps, map[string]any{"botId": item.id, "role": item.role, "stage": item.stage, "agent": "codex", "deviceId": item.device, "projectId": project, "assignment": item.assignment, "model": "fixture", "reasoningEffort": "high"})
+	}
+	input := map[string]any{"version": 2, "id": "workflow-team", "spaceId": "default", "module": "module", "prompt": "require both", "steps": steps}
+	steps[0]["model"] = "bad"
+	request("POST", "/workflows", input, cookie, 409, nil)
+	steps[0]["model"] = "fixture"
+	request("POST", "/workflows", input, cookie, 201, nil)
+	request("POST", "/workflows", input, cookie, 200, nil)
+	type run struct {
+		Status, Base, Candidate, Next string
+		Round                         int
+		Steps                         []struct{ Status, Role, Detail, CheckedCommit, Model, ReasoningEffort string }
+		Acceptance                    *struct{ Writable bool }
+	}
+	wait := func(id, status string) run {
+		start := time.Now()
+		for {
+			var r run
+			request("GET", "/workflows/"+id, nil, cookie, 200, &r)
+			if r.Status == status {
+				return r
+			}
+			if (r.Status != "queued" && r.Status != "running") || time.Since(start) > 16*time.Second {
+				t.Fatalf("unexpected workflow %s: %+v", id, r)
+			}
+			time.Sleep(120 * time.Millisecond)
+		}
+	}
+	r := wait("workflow-team", "completed")
+	if len(r.Steps) != 7 || r.Acceptance == nil || r.Base == r.Candidate || r.Steps[3].Role != "integrate" {
+		t.Fatalf("invalid plan %+v", r)
+	}
+	for _, step := range r.Steps[4:] {
+		if step.CheckedCommit != r.Candidate || step.Model != "fixture" || step.ReasoningEffort != "high" {
+			t.Fatalf("wrong candidate/model %+v", step)
+		}
+	}
+	// The other developer has never imported the integrated candidate.
+	// On revision the source must provide that commit before development.
+	input["steps"] = []map[string]any{steps[0], steps[1], steps[2], steps[3]}
+	input["id"], input["prompt"], input["retries"] = "workflow-defect", "defective", 1
+	request("POST", "/workflows", input, cookie, 201, nil)
+	bad := wait("workflow-defect", "failed")
+	if bad.Next == "" || bad.Steps[5].Status != "skipped" {
+		t.Fatalf("expected linked retry %+v", bad)
+	}
+	last := wait(bad.Next, "failed")
+	if last.Next != "" || last.Round != 2 || last.Base != bad.Candidate {
+		t.Fatalf("retry limit %+v", last)
+	}
+	input["id"], input["prompt"] = "workflow-conflict", "conflicting edits"
+	steps[1]["assignment"] = "Change the fixture value to 3."
+	request("POST", "/workflows", input, cookie, 201, nil)
+	conflict := wait("workflow-conflict", "failed")
+	if conflict.Next != "" || conflict.Steps[3].Detail != "workflow_merge_conflict" || conflict.Steps[4].Status != "skipped" {
+		t.Fatalf("conflict: %+v", conflict)
+	}
+	input["id"], input["prompt"], input["steps"] = "workflow-unverified", "tools unavailable", []map[string]any{steps[0], steps[2], steps[3]}
+	request("POST", "/workflows", input, cookie, 201, nil)
+	blocked := wait("workflow-unverified", "failed")
+	if blocked.Next != "" || blocked.Steps[2].Detail != "workflow_check_failed" {
+		t.Fatalf("unverified: %+v", blocked)
+	}
+	steps[3]["stage"], steps[4]["stage"] = 1, 2
+	input["id"], input["prompt"], input["steps"] = "workflow-qa", "baseline only", steps[3:]
+	request("POST", "/workflows", input, cookie, 201, nil)
+	qa := wait("workflow-qa", "completed")
+	if qa.Base != qa.Candidate || qa.Acceptance == nil || !qa.Acceptance.Writable {
+		t.Fatalf("QA only: %+v", qa)
+	}
+	request("POST", "/workflows/workflow-qa/acceptance", map[string]string{"candidate": qa.Candidate, "decision": "accepted"}, cookie, 200, nil)
 }

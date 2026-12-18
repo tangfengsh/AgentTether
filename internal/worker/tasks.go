@@ -42,6 +42,7 @@ type taskWorker struct {
 	claudeStops           atomic.Pointer[claudeStopReport]
 	activeTextReplies     sync.Map
 	media                 attachmentTransport
+	claudeModels          atomic.Pointer[[]protocol.CodexModel]
 	models                atomic.Pointer[[]protocol.CodexModel]
 	localCodex            atomic.Pointer[codex.LocalAppServer]
 	codexService          atomic.Pointer[codexServiceCheck]
@@ -150,7 +151,7 @@ func (w *taskWorker) synchronize(ctx context.Context, conn *websocket.Conn, read
 	}
 	if paired {
 		for i, r := range msg.TaskReceipts {
-			if ready.WorkflowTasks && r.State == "completed" && r.Dispatch.Workflow != nil && r.Dispatch.Workflow.Role == protocol.WorkflowDevelop {
+			if ready.WorkflowTasks && r.State == "completed" && r.Dispatch.Workflow != nil && (r.Dispatch.Workflow.Role == protocol.WorkflowDevelop || r.Dispatch.Workflow.Seed && r.Dispatch.Workflow.OriginalBase != "") {
 				msg.TaskReceipts[i].BundleAvailable = w.canRestoreWorkflowBundle(request, r.Dispatch)
 			}
 		}
@@ -200,6 +201,9 @@ func (w *taskWorker) synchronize(ctx context.Context, conn *websocket.Conn, read
 	}
 	if len(msg.Events) == 0 {
 		msg.CodexModels = w.models.Load()
+		if ready.TeamWorkflows {
+			msg.ClaudeModels = w.claudeModels.Load()
+		}
 	}
 	if err := wsjson.Write(request, conn, msg); err != nil {
 		return err
@@ -252,6 +256,9 @@ func (w *taskWorker) synchronize(ctx context.Context, conn *websocket.Conn, read
 	}
 	if stopReport != nil {
 		w.claudeStops.CompareAndSwap(stopReport, nil)
+	}
+	if msg.ClaudeModels != nil {
+		w.claudeModels.CompareAndSwap(msg.ClaudeModels, nil)
 	}
 	if msg.CodexModels != nil {
 		w.models.CompareAndSwap(msg.CodexModels, nil)

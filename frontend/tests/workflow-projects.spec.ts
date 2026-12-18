@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Device, WorkflowBot, WorkflowInput } from "../src/api";
+import type { Device, WorkflowBot, WorkflowInput, WorkflowProfile } from "../src/api";
 
 for (const width of [390, 1240]) {
   for (const paired of [false,true]) test(`${paired ? "Paired" : "Single"} Hub project-first workflow with computer-specific checkouts at width ${width}`, async ({ page }) => {
@@ -20,9 +20,15 @@ for (const width of [390, 1240]) {
       });
     }
     const bots: WorkflowBot[] = [
-      { id: "review", role: "review", name: "Reviewer", deviceId: "win", agent: "codex" },
+      { id: "review", role: "review", name: "Reviewer", model: "review-model", deviceId: "win", agent: "codex" },
       { id: "regression", role: "regression", name: "Tester", deviceId: "win", agent: "codex" },
     ];
+    bots.push({ id: "qa2", role: "regression", name: "QA2", deviceId: "mac", agent: "codex" });
+    const models = [{ id: "review-model", name: "Review" }, { id: "project-model", name: "Project" }, { id: "actual", name: "Actual", default: true, reasoningEfforts: ["low", "high"], defaultReasoningEffort: "high" }];
+    await page.route("**/v1/app/workflow-models?**", (route) => route.fulfill({ json: { win: { codex: models }, mac: { codex: models } } }));
+    await page.route("**/v1/app/workflow-profile?**", (route) => route.fulfill({ json: {
+      spaceId: "default", deviceId: "mac", projectId: "mac-wcs", retries: 2, team: { regression: ["regression"] },
+    } }));
     await page.route("**/v1/app/devices?**", (route) => route.fulfill({ json: devices }));
     await page.route("**/v1/app/workflow-bots?**", (route) => route.fulfill({ json: bots }));
     await page.route("**/v1/app/workflow-bots/*", (route) => {
@@ -33,6 +39,11 @@ for (const width of [390, 1240]) {
     await page.route("**/v1/app/workflow-project-locations?**", (route) => {
       const project = new URL(route.request().url()).searchParams.get("projectId");
       return route.fulfill({ json: project === "ops" ? [{ deviceId: "win", projectId: "current", repository: "ops" }] : [] });
+    });
+    let saved: WorkflowProfile | undefined;
+    await page.route("**/v1/app/workflow-profile", (route) => {
+      saved = route.request().postDataJSON();
+      return route.fulfill({ json: saved });
     });
     let launched: WorkflowInput | undefined;
     await page.route("**/v1/app/workflows", (route) => {
@@ -71,17 +82,44 @@ for (const width of [390, 1240]) {
     await button("选择 Bot").click();
     await button("添加 Bot").click();
     await page.getByLabel("Bot 名称").fill("Developer");
+    const prompt = page.getByLabel("角色指令", { exact: true });
+    await expect(prompt).toHaveValue(/验收标准/);
+    await prompt.fill("custom instruction");
+    await button("恢复默认指令").click();
+    await expect(prompt).toHaveValue(/验收标准/);
     await button("保存").click();
     await expect(button("Developer · Mac mini")).toBeVisible();
     await expect(page.getByLabel("任务指令", { exact: true })).toHaveValue("Review the target repository");
+    await button("开发交付").first().click();
+    await button("仅测试").click();
+    await expect(button("Reviewer · Windows")).toHaveCount(0);
+    await button("仅测试").click();
+    await button("开发交付").click();
+    await button("QA2 · Mac mini").click();
+    await expect(page.getByText("不同电脑可并行，同一台电脑依次执行。")).toBeVisible();
+    await button("actual · 高").first().click();
+    await button("低").click();
+    await button("项目默认与模板").click();
+    await button("Agent 默认").first().click();
+    await button("project-model").click();
+    await button("保存为项目默认团队和配置").click();
+    await expect(page.getByText("已保存项目默认配置")).toBeVisible();
+    expect(saved?.models?.codex?.model).toBe("project-model");
+    expect(saved?.team?.regression).toHaveLength(2);
     await button("预览计划").click();
     await expect(page.getByText("Windows · Work / services/wcs", { exact: true })).toHaveCount(2);
     await test.info().attach("workflow-plan", { body: await page.screenshot(), contentType: "image/png" });
     await button("启动工作流").click();
     await expect.poll(() => launched?.id).toMatch(paired ? /^workflow-home-/ : /^workflow-[^-]+-[^-]+$/);
-    await expect.poll(() => launched?.steps).toEqual([
+    expect(launched?.version).toBe(2);
+    expect(launched?.retries).toBe(2);
+    expect(launched?.steps.map((s) => [s.stage, s.model, s.reasoningEffort])).toEqual([
+      [1, "actual", "low"], [2, "review-model", undefined], [3, "project-model", undefined], [3, "project-model", undefined],
+    ]);
+    expect(launched?.steps).toMatchObject([
       { botId: expect.stringMatching(/^bot-/), deviceId: "mac", projectId: "mac-wcs" },
       { botId: "review", deviceId: "win", projectId: "current", repository: "services/wcs" },
+      { botId: "qa2", deviceId: "mac", projectId: "mac-wcs" },
       { botId: "regression", deviceId: "win", projectId: "current", repository: "services/wcs" },
     ]);
   });

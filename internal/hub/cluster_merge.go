@@ -42,13 +42,13 @@ func mergeReplicaRow(ctx context.Context, tx *sql.Tx, table replicaTable, values
 		if err = json.Unmarshal([]byte(field("checkout")), &incoming); err != nil {
 			return false, err
 		}
-		if saved.Commit != "" {
+		if saved.Commit != "" || saved.Slot != "" && saved.BaseRef != "" {
 			values[table.columnIndex("checkout")] = checkout
 		}
 		if checked != "" {
 			values[table.columnIndex("checked_commit")] = checked
 		}
-		return newer || (saved.Commit == "" && incoming.Commit != "") || (checked == "" && field("checked_commit") != ""), nil
+		return newer || (saved.BaseRef == "" && incoming.BaseRef != "") || (saved.Commit == "" && incoming.Commit != "") || (checked == "" && field("checked_commit") != ""), nil
 	case "devices":
 		if !newer {
 			_, err := tx.ExecContext(ctx, "UPDATE devices SET revoked=1 WHERE id=? AND ?=1", field("id"), values[table.columnIndex("revoked")])

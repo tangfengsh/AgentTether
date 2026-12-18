@@ -107,7 +107,7 @@ function Entry() {
     if (windowsDesktop && Platform.OS === "web") {
       const code = desktopPairCode(url, window.location.origin);
       if (code) setWebCode(code);
-      setError(code ? "" : label("请粘贴当前 Hub 生成的桌面配对链接。"));
+      setError(code ? "" : label("链接无效或地址不匹配。请在「配对桌面版」选择 {origin}，重新生成链接。", { origin: window.location.origin }));
       return;
     }
     try { setPending(parsePairURL(url)); setError(""); }

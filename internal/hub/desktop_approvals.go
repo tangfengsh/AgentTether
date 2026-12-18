@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"agenttether/internal/protocol"
@@ -31,11 +32,17 @@ CREATE TABLE IF NOT EXISTS desktop_decisions (
 
 func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 	sessionID, approvalID := r.PathValue("id"), r.PathValue("approval")
-	var input struct{ Decision string }
+	var input struct{ Decision, Answer string }
 	if !readRequest(w, r, &input) {
 		return
 	}
-	if !validSessionID(sessionID) || !protocol.ValidID(approvalID) || (input.Decision != "accept" && input.Decision != "decline") {
+	answering := input.Decision == "answer"
+	valid := (input.Decision == "accept" || input.Decision == "decline") && input.Answer == ""
+	if answering {
+		valid = protocol.ValidQuestionAnswers([]string{input.Answer})
+		input.Decision = "answer:" + strings.TrimSpace(input.Answer)
+	}
+	if !validSessionID(sessionID) || !protocol.ValidID(approvalID) || !valid {
 		fail(w, http.StatusBadRequest, "无效的审批决定")
 		return
 	}
@@ -48,12 +55,25 @@ func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
 	issuer := currentApp(r).ID
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO desktop_decisions(session_id,approval_id,issuer_id,decision,state,expires_at)
+	var res sql.Result
+	if answering {
+		// A question can never authorize a command. Only an explicit retry of a
+		// failed delivery can replace a previously submitted answer.
+		res, err = tx.ExecContext(ctx, `INSERT INTO desktop_decisions(session_id,approval_id,issuer_id,decision,state,expires_at)
+            SELECT a.session_id,a.id,?,?,'queued',MIN(a.expires_at,?) FROM observed_approvals a
+            JOIN observed_sessions s ON s.id=a.session_id JOIN devices d ON d.id=s.device_id
+            WHERE a.session_id=? AND a.id=? AND a.expires_at>? AND d.revoked=0 AND a.tool=? AND a.turn_id<>'' AND `+codexReplyGranted+`
+            ON CONFLICT(session_id,approval_id) DO UPDATE SET issuer_id=excluded.issuer_id,decision=excluded.decision,state='queued',expires_at=excluded.expires_at
+            WHERE desktop_decisions.state='failed' OR (desktop_decisions.state IN ('queued','sending') AND desktop_decisions.expires_at<=?)`,
+			issuer, input.Decision, now+(90*time.Second).Milliseconds(), sessionID, approvalID, now, protocol.CodexQuestionTool, now)
+	} else {
+		res, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO desktop_decisions(session_id,approval_id,issuer_id,decision,state,expires_at)
 		SELECT a.session_id,a.id,?,?,'queued',a.expires_at FROM observed_approvals a
 		JOIN desktop_approval_options o ON o.session_id=a.session_id AND o.approval_id=a.id
 		JOIN observed_sessions s ON s.id=a.session_id JOIN devices d ON d.id=s.device_id
 		WHERE a.session_id=? AND a.id=? AND a.expires_at>? AND d.revoked=0 AND (o.can_approve=1 OR ?='decline')`,
-		issuer, input.Decision, sessionID, approvalID, now, input.Decision)
+			issuer, input.Decision, sessionID, approvalID, now, input.Decision)
+	}
 	if err != nil {
 		internalError(w, err)
 		return
@@ -86,19 +106,26 @@ func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 func takeDesktopDecision(ctx context.Context, tx *sql.Tx, device string) (*protocol.DesktopDecision, error) {
 	now := time.Now().UnixMilli()
 	var decision protocol.DesktopDecision
-	var sessionID string
-	err := tx.QueryRowContext(ctx, `SELECT q.session_id,q.approval_id,s.native_id,s.project_id,q.decision,q.expires_at
+	var sessionID, tool string
+	err := tx.QueryRowContext(ctx, `SELECT q.session_id,q.approval_id,s.native_id,s.project_id,q.decision,q.expires_at,a.tool,a.turn_id
 		FROM desktop_decisions q JOIN observed_sessions s ON s.id=q.session_id
 		JOIN observed_approvals a ON a.session_id=q.session_id AND a.id=q.approval_id
 		JOIN app_sessions issuer ON issuer.id=q.issuer_id
 		WHERE s.device_id=? AND q.state='queued' AND q.expires_at>? AND a.expires_at>?
 		AND (issuer.expires_at=0 OR issuer.expires_at>?) ORDER BY q.expires_at LIMIT 1`, device, now, now, now).
-		Scan(&sessionID, &decision.ApprovalID, &decision.ThreadID, &decision.ProjectID, &decision.Decision, &decision.ExpiresAt)
+		Scan(&sessionID, &decision.ApprovalID, &decision.ThreadID, &decision.ProjectID, &decision.Decision, &decision.ExpiresAt, &tool, &decision.TurnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if tool == protocol.CodexQuestionTool {
+		answer, ok := strings.CutPrefix(decision.Decision, "answer:")
+		if !ok || !protocol.ValidQuestionAnswers([]string{answer}) || !protocol.ValidID(decision.TurnID) {
+			return nil, errors.New("invalid question decision")
+		}
+		decision.Decision, decision.Answer = "answer", answer
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE desktop_decisions SET state='sending' WHERE session_id=? AND approval_id=?`, sessionID, decision.ApprovalID)
 	return &decision, err
@@ -122,6 +149,9 @@ func acceptDesktopDecision(ctx context.Context, tx *sql.Tx, device string, e pro
 		if _, err = tx.ExecContext(ctx, `DELETE FROM observed_approvals WHERE session_id=? AND id=?`, sessionID, e.ApprovalID); err != nil {
 			return err
 		}
+	}
+	if e.Tool == protocol.CodexQuestionTool && e.Success {
+		e.Kind = "local_approval_resolved"
 	}
 	return appendSessionReplyEvent(ctx, tx, sessionID, e)
 }

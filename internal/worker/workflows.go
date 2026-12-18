@@ -40,13 +40,50 @@ func (w *taskWorker) runWorkflowTask(ctx context.Context, cfg Config, root strin
 		failed(err)
 		return
 	}
+	if job.Workflow.Seed && job.Workflow.OriginalBase == "" {
+		emit(protocol.Event{Kind: "running"})
+		emit(protocol.Event{Kind: "completed", Workflow: &protocol.WorkflowResult{Base: ws.base, Commit: ws.base}})
+		return
+	}
 	if _, err := w.outbox.db.ExecContext(ctx, `INSERT INTO workflow_workspaces(owner,task_id,project_id,project_root,repo,checkout,directory,base)
 		VALUES(?,?,?,?,?,?,?,?)`, replyOwner(w.identity), job.TaskID, job.ProjectID, root, ws.repository, ws.checkout, ws.directory, ws.base); err != nil {
 		failed(errors.New("workflow_workspace_unavailable"))
 		return
 	}
 	spec := *job.Workflow
-	job.Prompt += workflowInstructions(spec, ws)
+	if spec.Seed {
+		emit(protocol.Event{Kind: "running"})
+		export, stop := context.WithTimeout(ctx, 4*time.Minute)
+		defer stop()
+		ws.base = spec.OriginalBase
+		if _, err := ws.command(export, ws.checkout, "merge-base", "--is-ancestor", ws.base, ws.commit); err != nil {
+			failed(errors.New("workflow_base_unavailable"))
+			return
+		}
+		if err := w.publishWorkflowBundle(export, job, ws, ws.commit); err != nil {
+			failed(err)
+			return
+		}
+		emit(protocol.Event{Kind: "completed", Workflow: &protocol.WorkflowResult{Base: ws.commit, Commit: ws.commit}})
+		return
+	}
+	if spec.Merge != "" {
+		emit(protocol.Event{Kind: "running"})
+		mergeCtx, stop := context.WithTimeout(ctx, 4*time.Minute)
+		defer stop()
+		if err := w.mergeWorkflowParts(mergeCtx, job, ws); err != nil {
+			failed(err)
+			return
+		}
+		result, err := w.completeWorkflowTask(mergeCtx, job, ws, "")
+		if err != nil {
+			failed(err)
+			return
+		}
+		emit(protocol.Event{Kind: "completed", Workflow: &result})
+		return
+	}
+	job.Prompt += spec.Handoff + workflowInstructions(spec, ws)
 	var assistantText string
 	report := func(text string) {
 		assistantText += text
@@ -141,10 +178,35 @@ func (w *taskWorker) prepareWorkflowWorkspace(ctx context.Context, root string, 
 	if err != nil || !withinProject(repository, gitRoot) || !withinProject(gitRoot, repository) {
 		return ws, errors.New("workflow_repository_invalid")
 	}
-	if err := os.Mkdir(filepath.Dir(ws.checkout), 0700); err != nil {
+	if spec.OriginalBase != "" && !spec.Seed {
+		base := spec.Base
+		if spec.Role == protocol.WorkflowDevelop {
+			base = spec.BaseRef
+		}
+		if ws.revision(ctx, repository, base) != base {
+			if ws.revision(ctx, repository, spec.OriginalBase) != spec.OriginalBase {
+				return ws, errors.New("workflow_base_unavailable")
+			}
+			if err := os.MkdirAll(filepath.Dir(ws.checkout), 0700); err != nil {
+				return ws, err
+			}
+			ws.base, ws.commit = spec.OriginalBase, base
+			if err := w.importWorkflowBundle(ctx, job, ws, spec.BaseTask); err != nil {
+				return ws, err
+			}
+		}
+	}
+	if spec.Seed && spec.OriginalBase == "" {
+		ws.base = ws.revision(ctx, repository, spec.BaseRef)
+		if ws.base == "" {
+			return ws, errors.New("workflow_base_unavailable")
+		}
+		return ws, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(ws.checkout), 0700); err != nil {
 		return ws, errors.New("workflow_workspace_unavailable")
 	}
-	if spec.Role == protocol.WorkflowDevelop {
+	if spec.Role == protocol.WorkflowDevelop || spec.Seed {
 		ws.base = ws.revision(ctx, repository, spec.BaseRef)
 		ws.commit = ws.base
 	} else {
@@ -183,13 +245,19 @@ func workflowInstructions(spec protocol.WorkflowTask, ws workflowWorkspace) stri
 	prefix := fmt.Sprintf("\n\nAgentTether workflow step: %s. Repository: %q. Module: %q. Initial commit: %s.\n"+
 		"Use this isolated checkout. Work within the specified module. Leave push, merge and deployment to the operator. Answer in the language of the request.\n",
 		spec.Role, ws.checkout, scope, ws.commit)
+	verdict := workflowVerdictInstruction
+	if spec.Slot != "" && (spec.Role == protocol.WorkflowReview || spec.Role == protocol.WorkflowRegression) {
+		verdict += " Only for a confirmed code defect, give reproducible evidence and end with AT_WORKFLOW_DEFECT instead of AT_WORKFLOW_FAIL. Missing tools, permissions, or environment problems are never confirmed defects."
+	}
 	switch spec.Role {
 	case protocol.WorkflowDevelop:
 		return prefix + "Implement the requested change. Leave the changes in this checkout for the Worker to create and transfer the local candidate commit. Summarize what changed."
 	case protocol.WorkflowReview:
-		return prefix + "Review the exact candidate against base " + ws.base + ". Keep source files unchanged. Report any blocking findings with file references. " + workflowVerdictInstruction
+		return prefix + "Review the exact candidate against base " + ws.base + ". Keep source files unchanged. Report any blocking findings with file references. " + verdict
+	case protocol.WorkflowRegression:
+		return prefix + "Run the relevant regression tests for this exact candidate. Keep source files unchanged. Report the commands run, results and any report file paths. " + verdict
 	default:
-		return prefix + "Run the relevant regression tests for this exact candidate. Keep source files unchanged. Report the commands run, results and any report file paths. " + workflowVerdictInstruction
+		return prefix + "Perform your assigned analysis and summarize the evidence and next steps. Do not modify source files or deploy. " + verdict
 	}
 }
 
@@ -220,6 +288,11 @@ func (w *taskWorker) completeWorkflowTask(ctx context.Context, job protocol.Disp
 	switch lastLine {
 	case "AT_WORKFLOW_PASS":
 		return protocol.WorkflowResult{Base: ws.base, Commit: ws.commit}, nil
+	case "AT_WORKFLOW_DEFECT":
+		if job.Workflow.Slot != "" && (job.Workflow.Role == protocol.WorkflowReview || job.Workflow.Role == protocol.WorkflowRegression) {
+			return protocol.WorkflowResult{}, errors.New("workflow_defect")
+		}
+		return protocol.WorkflowResult{}, errors.New("workflow_check_failed")
 	case "AT_WORKFLOW_FAIL":
 		return protocol.WorkflowResult{}, errors.New("workflow_check_failed")
 	default:
@@ -290,6 +363,9 @@ func (w *taskWorker) publishWorkflowBundle(ctx context.Context, job protocol.Dis
 	if candidate != ws.base {
 		path := filepath.Join(filepath.Dir(ws.checkout), "candidate.bundle")
 		ref := workflowBundleRef(job.Workflow.RunID)
+		if job.Workflow.Partial || job.Workflow.Seed {
+			ref = workflowBundleRef(job.TaskID)
+		}
 		if _, err := ws.command(ctx, ws.checkout, "update-ref", ref, candidate, strings.Repeat("0", len(candidate))); err != nil {
 			return errors.New("workflow_snapshot_failed")
 		}
@@ -339,8 +415,31 @@ func (w *taskWorker) publishWorkflowBundle(ctx context.Context, job protocol.Dis
 	return err
 }
 
-func (w *taskWorker) importWorkflowBundle(ctx context.Context, job protocol.Dispatch, ws workflowWorkspace) error {
-	data, err := w.transferWorkflowBundle(ctx, http.MethodGet, workflowBundlePath(job.TaskID), nil)
+func (w *taskWorker) mergeWorkflowParts(ctx context.Context, job protocol.Dispatch, ws workflowWorkspace) error {
+	for _, input := range strings.Fields(job.Workflow.Merge) {
+		id, hash, _ := strings.Cut(input, "@")
+		if hash == ws.base {
+			continue
+		}
+		src := ws
+		src.commit = hash
+		if err := w.importWorkflowBundle(ctx, job, src, id); err != nil {
+			return err
+		}
+		if _, err := ws.command(ctx, ws.checkout, "-c", "user.name=AgentTether", "-c", "user.email=workflow@agenttether.invalid", "-c", "commit.gpgsign=false", "merge", "--no-edit", "--no-verify", hash); err != nil {
+			return errors.New("workflow_merge_conflict")
+		}
+	}
+	return nil
+}
+
+func (w *taskWorker) importWorkflowBundle(ctx context.Context, job protocol.Dispatch, ws workflowWorkspace, part ...string) error {
+	endpoint, ref := workflowBundlePath(job.TaskID), workflowBundleRef(job.Workflow.RunID)
+	if len(part) > 0 {
+		endpoint += "?part=" + url.QueryEscape(part[0])
+		ref = workflowBundleRef(part[0])
+	}
+	data, err := w.transferWorkflowBundle(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
@@ -350,7 +449,6 @@ func (w *taskWorker) importWorkflowBundle(ctx context.Context, job protocol.Disp
 	}
 	defer os.Remove(path)
 	heads, err := ws.command(ctx, ws.repository, "bundle", "list-heads", path)
-	ref := workflowBundleRef(job.Workflow.RunID)
 	if err != nil || strings.TrimSpace(string(heads)) != ws.commit+" "+ref {
 		return errors.New("workflow_bundle_invalid")
 	}

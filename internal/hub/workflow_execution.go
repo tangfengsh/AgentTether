@@ -36,22 +36,40 @@ func finishWorkflowEvent(ctx context.Context, tx *sql.Tx, event *protocol.Event,
 	if err != nil || checkout == nil {
 		return err
 	}
+	if checkout.Seed {
+		if event.Kind == "running" {
+			return nil
+		}
+		if event.Workflow == nil || checkout.OriginalBase != "" && event.Workflow.Base != checkout.BaseRef || !protocol.ValidWorkflowCommit(event.Workflow.Base) || event.Workflow.Base != event.Workflow.Commit {
+			event.Kind, event.Text, event.Workflow = "failed", "workflow_unverified_commit", nil
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET base=?1,candidate=CASE WHEN EXISTS(SELECT 1 FROM workflow_steps WHERE run_id=?2 AND json_extract(checkout,'$.role')='develop') THEN '' ELSE ?1 END WHERE id=?2`, event.Workflow.Base, checkout.RunID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE workflow_steps SET checked_commit=? WHERE task_id=?", event.Workflow.Commit, event.TaskID)
+		return err
+	}
 	if checkout.Role == protocol.WorkflowDevelop && event.Kind == "running" {
 		return nil
 	}
 	base, commit := checkout.Base, checkout.Commit
 	if checkout.Role == protocol.WorkflowDevelop {
-		err = tx.QueryRowContext(ctx, "SELECT base,commit_id FROM workflow_bundles WHERE run_id=?", checkout.RunID).Scan(&base, &commit)
+		if checkout.Partial {
+			err = tx.QueryRowContext(ctx, "SELECT base,commit_id FROM workflow_parts WHERE task_id=? GROUP BY base,commit_id,digest HAVING count(*)=max(parts)", event.TaskID).Scan(&base, &commit)
+		} else {
+			err = tx.QueryRowContext(ctx, "SELECT base,commit_id FROM workflow_bundles WHERE run_id=?", checkout.RunID).Scan(&base, &commit)
+		}
 		if err != nil && (paired || !errors.Is(err, sql.ErrNoRows)) {
 			return err
 		}
 	}
-	if !protocol.ValidWorkflowCommit(base) || !protocol.ValidWorkflowCommit(commit) ||
+	if checkout.Role == protocol.WorkflowDevelop && checkout.Slot != "" && checkout.BaseRef != base || !protocol.ValidWorkflowCommit(base) || !protocol.ValidWorkflowCommit(commit) ||
 		event.Workflow == nil || event.Workflow.Base != base || event.Workflow.Commit != commit {
 		event.Kind, event.Text, event.Workflow = "failed", "workflow_unverified_commit", nil
 		return nil
 	}
-	if checkout.Role == protocol.WorkflowDevelop {
+	if checkout.Role == protocol.WorkflowDevelop && !checkout.Partial {
 		if _, err := tx.ExecContext(ctx, "UPDATE workflow_runs SET base=?,candidate=? WHERE id=?", base, commit, checkout.RunID); err != nil {
 			return err
 		}
@@ -61,6 +79,16 @@ func finishWorkflowEvent(ctx context.Context, tx *sql.Tx, event *protocol.Event,
 }
 
 func advanceWorkflow(ctx context.Context, tx *sql.Tx, task string) error {
+	if !isWorkflowTaskID(task) {
+		return nil
+	}
+	// A team must only be scheduled after the corresponding event is persisted.
+	// Here we only reflect active dispatches, including system Git steps.
+	if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET status='running',updated_at=? WHERE id=(
+      SELECT run_id FROM workflow_steps s JOIN tasks t ON t.id=s.task_id
+      WHERE s.task_id=? AND s.role GLOB 's[0-9]*' AND t.status IN ('running','dispatching','claimed')) AND status='queued'`, time.Now().UnixMilli(), task); err != nil {
+		return err
+	}
 	var run, base, commit, development string
 	err := tx.QueryRowContext(ctx, `SELECT g.id,g.base,g.candidate,t.status FROM workflow_steps changed
 		JOIN workflow_runs g ON g.id=changed.run_id JOIN workflow_steps dev ON dev.run_id=g.id AND dev.role='develop'
@@ -116,14 +144,20 @@ func advanceWorkflow(ctx context.Context, tx *sql.Tx, task string) error {
 	return refreshWorkflowStatus(ctx, tx, run, now)
 }
 
-// Recompute from all three task rows, including when two Hubs finish siblings
+// Recompute from all task rows, including when two Hubs finish siblings
 // concurrently. A partial replication page cannot settle a run.
 func refreshWorkflowStatus(ctx context.Context, tx *sql.Tx, run string, now int64) error {
 	states, err := queryIDs(ctx, tx, `SELECT t.status FROM tasks t JOIN workflow_steps s ON s.task_id=t.id WHERE s.run_id=?`, run)
 	if err != nil {
 		return err
 	}
-	if len(states) != len(workflowRoles) {
+	var expected int
+	if err = tx.QueryRowContext(ctx, "SELECT COALESCE(json_array_length(request,'$.steps'),0) FROM workflow_runs WHERE id=?", run).Scan(&expected); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if expected == 0 || len(states) != expected {
 		return nil
 	}
 	status := "completed"
@@ -143,6 +177,9 @@ func refreshWorkflowStatus(ctx context.Context, tx *sql.Tx, run string, now int6
 		return err
 	}
 	if status != "queued" && status != "running" {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM workflow_parts WHERE task_id IN (SELECT task_id FROM workflow_steps WHERE run_id=?)", run); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM workflow_bundles WHERE run_id=?", run)
 	}
 	return err
@@ -264,7 +301,7 @@ func (s *Server) workflowBundleUpload(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var run string
 	err = tx.QueryRowContext(ctx, `SELECT s.run_id FROM workflow_steps s JOIN tasks t ON t.id=s.task_id JOIN devices d ON d.id=t.device_id
-		WHERE s.task_id=? AND t.device_id=? AND s.role='develop' AND (t.status IN ('claimed','running','dispatching') OR (? AND t.status='queued')) AND d.revoked=0`, task, device, s.cluster != nil).Scan(&run)
+		WHERE s.task_id=? AND t.device_id=? AND json_extract(s.checkout,'$.role') IN ('develop','prepare') AND (t.status IN ('claimed','running','dispatching') OR (? AND t.status='queued')) AND d.revoked=0`, task, device, s.cluster != nil).Scan(&run)
 	if errors.Is(err, sql.ErrNoRows) {
 		if s.cluster != nil {
 			fail(w, http.StatusServiceUnavailable, "workflow_pair_sync_pending")
@@ -284,6 +321,23 @@ func (s *Server) workflowBundleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if !allowed {
 		fail(w, http.StatusForbidden, "workflow_assignment_unavailable")
+		return
+	}
+	cfg, err := workflowCheckout(ctx, tx, task)
+	if err != nil || cfg == nil || cfg.Seed && (cfg.OriginalBase != base || cfg.BaseRef != commit) || !cfg.Seed && cfg.Slot != "" && cfg.BaseRef != base {
+		fail(w, 409, "workflow_unverified_commit")
+		return
+	}
+	if cfg.Partial || cfg.Seed {
+		if err := saveTeamParts(ctx, tx, task, base, commit, digest, content); err != nil {
+			fail(w, 409, "workflow_bundle_invalid")
+			return
+		}
+		if err = tx.Commit(); err != nil {
+			internalError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO workflow_bundles(run_id,base,commit_id,digest,content) VALUES(?,?,?,?,COALESCE(?,X''))",
@@ -335,11 +389,15 @@ func (s *Server) workflowBundleDownload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer tx.Rollback()
+	if part := r.URL.Query().Get("part"); part != "" {
+		s.sendTeamPart(ctx, tx, w, device, task, part)
+		return
+	}
 	var content []byte
 	var digest string
 	err = tx.QueryRowContext(ctx, `SELECT b.digest,b.content FROM workflow_steps s JOIN tasks t ON t.id=s.task_id
 		JOIN workflow_bundles b ON b.run_id=s.run_id JOIN devices d ON d.id=t.device_id
-		WHERE s.task_id=? AND t.device_id=? AND s.role<>'develop' AND t.status IN ('dispatching','claimed','running') AND d.revoked=0
+		WHERE s.task_id=? AND t.device_id=? AND json_extract(s.checkout,'$.role')<>'develop' AND t.status IN ('dispatching','claimed','running') AND d.revoked=0
 		AND b.base=json_extract(s.checkout,'$.base') AND b.commit_id=json_extract(s.checkout,'$.commit')`, task, device).Scan(&digest, &content)
 	if errors.Is(err, sql.ErrNoRows) {
 		if s.cluster != nil {

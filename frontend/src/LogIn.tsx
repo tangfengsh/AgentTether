@@ -50,8 +50,8 @@ export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, o
             <Text accessibilityRole="header" style={common.section}>{label("配对桌面版")}</Text>
             <Text selectable style={common.code}>{label("连接地址 {origin}", { origin: window.location.origin })}</Text>
             <Text style={common.muted}>{mobileWeb
-              ? label("在 Hub 管理端打开「设置 → 连接手机 → 外网手机浏览器」，生成二维码后复制下方的「二维码链接」，粘贴到这里。")
-              : label("在已登录的 Hub 网页中打开「设置 → 配对桌面版」，生成并复制链接。")}</Text>
+              ? label("在 Hub 管理端打开「设置 → 配对桌面版」，选择「公网地址」，生成链接后粘贴到这里。")
+              : label("在 Hub 管理端打开「设置 → 配对桌面版」，确认使用管理地址后生成链接。")}</Text>
             <Field label={label("桌面配对链接")} testID="desktop-pair-link" value={pasted} onChangeText={setPasted}
               autoCapitalize="none" autoCorrect={false} onSubmitEditing={() => { if (!busy && pasted.trim()) receive(pasted); }} />
             <View style={common.row}>

@@ -25,11 +25,12 @@ import (
 // to the private Hub. Lose the development bundle ACK and move its Worker to
 // the public Hub while the phone resumes the same workflow on the private Hub.
 func TestWorkflowAcrossHubPair(t *testing.T) {
-	t.Run("lost upload acknowledgement", func(t *testing.T) { testWorkflowAcrossHubPair(t, false) })
-	t.Run("acknowledged bundle missing on surviving Hub", func(t *testing.T) { testWorkflowAcrossHubPair(t, true) })
+	t.Run("lost upload acknowledgement", func(t *testing.T) { testWorkflowAcrossHubPair(t, false, false) })
+	t.Run("acknowledged bundle missing on surviving Hub", func(t *testing.T) { testWorkflowAcrossHubPair(t, true, false) })
 }
 
-func testWorkflowAcrossHubPair(t *testing.T, partition bool) {
+func TestWorkflowTeamAcrossHubPair(t *testing.T) { testWorkflowAcrossHubPair(t, false, true) }
+func testWorkflowAcrossHubPair(t *testing.T, partition, team bool) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("native pairing platforms only")
 	}
@@ -183,6 +184,23 @@ func testWorkflowAcrossHubPair(t *testing.T, partition bool) {
 	}
 	const id = "workflow-home-fixture"
 	input := map[string]any{"id": id, "spaceId": "default", "baseRef": "HEAD", "prompt": "Update the fixture", "steps": steps}
+	expected := 3
+	if team {
+		expected++
+		for {
+			var catalog map[string]map[string][]protocol.CodexModel
+			home("GET", "/workflow-models?space=default", nil, ph, 200, &catalog)
+			if len(catalog[mac]["codex"]) > 0 && len(catalog[win]["codex"]) > 0 {
+				break
+			}
+			time.Sleep(120 * time.Millisecond)
+		}
+		var selected []map[string]any
+		for i, step := range steps {
+			selected = append(selected, map[string]any{"botId": step["botId"], "role": step["botId"], "agent": "codex", "model": "fixture", "stage": i + 1, "deviceId": step["deviceId"], "projectId": step["projectId"]})
+		}
+		input["version"], input["steps"] = 2, selected
+	}
 	// The other node cannot invent the plan even before its first receipt.
 	office("POST", "/workflows", input, pc, 503, nil)
 	home("POST", "/workflows", input, ph, 201, nil)
@@ -196,7 +214,7 @@ func testWorkflowAcrossHubPair(t *testing.T, partition bool) {
 		Steps                              []struct{ Status, CheckedCommit string }
 	}
 	office("POST", "/workflows", input, pc, 200, &progress)
-	if progress.SessionID != "w-"+id || progress.Status != "running" || len(progress.Steps) != 3 {
+	if progress.SessionID != "w-"+id || progress.Status != "running" || len(progress.Steps) != expected {
 		t.Fatalf("switch did not recover running plan: %+v", progress)
 	}
 	if partition {
@@ -237,7 +255,7 @@ func testWorkflowAcrossHubPair(t *testing.T, partition bool) {
 			case <-time.After(120 * time.Millisecond):
 			}
 		}
-		if !protocol.ValidWorkflowCommit(progress.Candidate) || progress.Candidate == progress.Base || len(progress.Steps) != 3 {
+		if !protocol.ValidWorkflowCommit(progress.Candidate) || progress.Candidate == progress.Base || len(progress.Steps) != expected {
 			t.Fatalf("invalid candidate: %+v", progress)
 		}
 		if cut.Load() {
@@ -246,7 +264,7 @@ func testWorkflowAcrossHubPair(t *testing.T, partition bool) {
 			}
 			cut.Store(false)
 		}
-		for _, step := range progress.Steps {
+		for _, step := range progress.Steps[expected-3:] {
 			if step.CheckedCommit != progress.Candidate || step.Status != "completed" {
 				t.Fatalf("candidate mismatch: %+v", progress)
 			}

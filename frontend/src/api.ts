@@ -82,9 +82,10 @@ export type SessionProject = { key: string; deviceId: string; name: string; loca
 export type SessionSubagent = { id: string; name?: string; preview?: string; status: string; updatedAt: number };
 export type HistoryFilter = { deviceId?: string; agent?: Agent; search?: string; project?: string; space?: string; source?: "conversation" | "managed" };
 export type Question = { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean };
-export type Approval = { sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; expiresAt: number; liveStatus?: boolean; decisionState?: string };
+export const codexQuestionTool = "request_user_input_async";
+export type Approval = { tool?: string; sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; expiresAt: number; liveStatus?: boolean; decisionState?: string };
 export type Attachment = { id: string; name: string; mediaType: string; size: number };
-export type CodexModel = { id: string; name: string; images: boolean; reasoningEfforts?: string[]; defaultReasoningEffort?: string };
+export type CodexModel = { default?: boolean; id: string; name: string; images: boolean; reasoningEfforts?: string[]; defaultReasoningEffort?: string };
 export type ReplyStage = "queued" | "waiting_terminal" | "sending" | "received" | "accepted" | "completed" | "interrupted" | "failed" | "expired" | "unknown" | "cancelled";
 export type ReplyStatus = { id: string; state: ReplyStage; revision: number; detail?: string; canHandoff?: boolean; expiresAt: number; workerReceivedAt?: number; agentReceivedAt?: number; finishedAt?: number };
 export type TimelineEvent = { seq: number; model?: string; reasoningEffort?: string; kind: string; text?: string; tool?: string; toolTarget?: string; createdAt?: number; turnId?: string; approvalId?: string; questions?: Question[]; controlId?: string; replyState?: ReplyStage; success?: boolean; attachments?: Attachment[] };
@@ -98,15 +99,24 @@ export type SessionDispatch = {
   initiatorAgent: Agent; result?: string; pendingApproval?: boolean; createdAt: number;
 };
 export type Task = { id: string; deviceId: string; projectId: string; agent: Agent; prompt: string; status: string };
-export type WorkflowRole = "develop" | "review" | "regression";
+export type WorkflowRole = "develop" | "review" | "regression" | "ba" | "pm" | "architect" | "devops" | "custom";
+export type WorkflowModel = { model: string; reasoningEffort?: string };
+export type WorkflowCatalog = Record<string, Record<string, CodexModel[]>>;
+export type WorkflowProfile = WorkflowLocation & {
+  spaceId: string; models?: Record<string, WorkflowModel | undefined>; skills?: string; instructions?: string; retries: number;
+  template?: string; templates?: Record<string, WorkflowRole[]>; serial?: Partial<Record<WorkflowRole, boolean>>;
+  team?: Partial<Record<WorkflowRole, string[]>>;
+};
 export type WorkflowBot = {
+  rolePrompt?: string; specialty?: string; skills?: string;
   id: string; name: string; role: WorkflowRole; deviceId: string; agent: Agent; instructions?: string; model?: string; reasoningEffort?: string;
 };
 export type WorkflowLocation = { deviceId: string; projectId: string; repository?: string };
-export type WorkflowSelection = WorkflowLocation & { botId: string };
-export type WorkflowInput = { id: string; spaceId: string; prompt: string; module?: string; baseRef: string; steps: WorkflowSelection[] };
+export type WorkflowSelection = WorkflowLocation & Partial<WorkflowModel> & { botId: string; stage?: number; role?: WorkflowRole; agent?: string; assignment?: string };
+export type WorkflowInput = { version?: number; template?: string; instructions?: string; skills?: string; retries?: number; id: string; spaceId: string; prompt: string; module?: string; baseRef: string; steps: WorkflowSelection[] };
 export type WorkflowStep = {
-  role: WorkflowRole; taskId: string; sessionId: string; bot: string; agent: Agent; deviceId: string; device: string;
+  stage?: number; model?: string; reasoningEffort?: string; started?: number; updated?: number; prompt?: string;
+  role: WorkflowRole | "prepare" | "integrate"; taskId: string; sessionId: string; bot: string; agent: Agent; deviceId: string; device: string;
   project: string; repository?: string; status: string; checkedCommit?: string; detail?: string; preview?: string; online: boolean;
 };
 export type WorkflowDecision = "accepted" | "changes_requested";
@@ -115,6 +125,7 @@ export type WorkflowAcceptance = {
 };
 export type WorkflowAcceptanceItem = { id: string; title: string; candidate: string };
 export type WorkflowRun = {
+  round?: number; next?: string;
   peerSyncPending?: boolean;
   id: string; sessionId: string; spaceId: string; status: string; prompt: string; module?: string;
   baseRef: string; base?: string; candidate?: string; steps: WorkflowStep[];
@@ -198,6 +209,8 @@ export function apiFor(connection: Connection) {
     link: (target?: LinkTarget) => post<LinkCode>(target ? `/link-codes?target=${target}` : "/link-codes"),
     desktopDecision: (sessionId: string, approval: string, decision: "accept" | "decline") =>
       post<{ queued: boolean }>(`${sessionPath(sessionId)}/approvals/${encodeURIComponent(approval)}/decision`, { decision }),
+    answerCodexQuestion: (sessionId: string, approval: string, answer: string) =>
+      post<{ queued: boolean }>(`${sessionPath(sessionId)}/approvals/${encodeURIComponent(approval)}/decision`, { decision: "answer", answer }),
     workerCode: () => post<WorkerCode>("/worker-codes"),
     skills: (revision:number,signal?:AbortSignal)=>request<SkillPage>("/skills?revision="+revision,{signal}),
     skillFile: (revision:number,file:string)=>request<string>("/skills?revision="+revision+"&file="+encodeURIComponent(file)),
@@ -294,6 +307,14 @@ export function apiFor(connection: Connection) {
     projectCreation: (device: string, id: string, signal: AbortSignal) =>
       request<ProjectCreation>(`/devices/${encodeURIComponent(device)}/project-creations/${encodeURIComponent(id)}`, { signal }),
     create: (task: Omit<Task, "status"> & { spaceId?: string; continueFrom?: string; originSessionId?: string }) => post<Task>("/tasks", task),
+    workflowModels: (space: string, signal?: AbortSignal) => request<WorkflowCatalog>(`/workflow-models${querySpace(space)}`, { signal }),
+    workflowProfile: (space: string, source: WorkflowLocation, signal?: AbortSignal) => {
+      const query = new URLSearchParams({ space, deviceId: source.deviceId, projectId: source.projectId, repository: source.repository ?? "" });
+      return request<WorkflowProfile>(`/workflow-profile?${query}`, { signal });
+    },
+    saveWorkflowProfile: (profile: WorkflowProfile) => request<WorkflowProfile>("/workflow-profile", {
+      method: "PUT", body: JSON.stringify(profile), headers: { "Content-Type": "application/json" },
+    }),
     workflowBots: (space: string, signal?: AbortSignal) => request<WorkflowBot[]>(`/workflow-bots${querySpace(space)}`, { signal }),
     saveWorkflowBot: (bot: WorkflowBot) => request<WorkflowBot>(`/workflow-bots/${encodeURIComponent(bot.id)}`, {
       method: "PUT", body: JSON.stringify(bot), headers: { "Content-Type": "application/json" },

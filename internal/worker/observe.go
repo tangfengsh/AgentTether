@@ -68,6 +68,13 @@ type rolloutRecord struct {
 			SavedPath                  string         `json:"saved_path"`
 			Content                    []rolloutInput `json:"content"`
 		} `json:"item"`
+
+		Name      string          `json:"name"`
+		CallID    string          `json:"call_id"`
+		Arguments json.RawMessage `json:"arguments"`
+		Metadata  struct {
+			TurnID string `json:"turn_id"`
+		} `json:"internal_chat_message_metadata_passthrough"`
 	} `json:"payload"`
 }
 
@@ -278,9 +285,8 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 	}
 	project := projectForCWD(cfg, c.CWD)
 	var events []protocol.Event
-	makeEvent := func(at int64, r rolloutRecord) (protocol.Event, bool) {
-		event, ok := projectRollout(r)
-		if !ok || project == "" || r.Timestamp.IsZero() {
+	prepare := func(at int64, r rolloutRecord, event protocol.Event) (protocol.Event, bool) {
+		if project == "" || r.Timestamp.IsZero() {
 			return protocol.Event{}, false
 		}
 		event.ProjectID = project
@@ -292,6 +298,9 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 			return protocol.Event{}, false
 		}
 		kind := event.Kind
+		if event.Tool == protocol.CodexQuestionTool {
+			kind += "\x00" + event.ApprovalID // Multiple questions or answers can share a record.
+		}
 		if kind == "progress" {
 			kind = "output" // Preserve receipt IDs for previously projected assistant messages.
 		}
@@ -300,6 +309,13 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 		event.NativeSessionID = c.NativeID
 		event.SessionTitle = names[c.NativeID]
 		return event, true
+	}
+	makeEvent := func(at int64, r rolloutRecord) (protocol.Event, bool) {
+		event, ok := projectRollout(r)
+		if !ok {
+			return protocol.Event{}, false
+		}
+		return prepare(at, r, event)
 	}
 	metadataChanged := !c.CodexMetadata
 	if metadataChanged && child {
@@ -361,6 +377,11 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 		if record.Type == "turn_context" {
 			c.CWD = record.Payload.CWD
 			project = projectForCWD(cfg, c.CWD)
+		}
+		for _, question := range codexQuestionEvents(record) {
+			if event, ok := prepare(offset, record, question); ok {
+				events = append(events, event)
+			}
 		}
 		if event, ok := makeEvent(offset, record); ok {
 			if (event.Kind == "user_message" && event.ControlID == "") || event.Kind == "output" {

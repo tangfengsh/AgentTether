@@ -23,8 +23,8 @@ func workflowTaskKey(key string) bool {
 }
 
 const pairedWorkflowReady = `EXISTS (SELECT 1 FROM workflow_steps w WHERE w.task_id=tasks.id
- AND (SELECT count(*) FROM workflow_steps WHERE run_id=w.run_id)=3
- AND (w.role='develop' OR EXISTS(SELECT 1 FROM workflow_bundles b WHERE b.run_id=w.run_id
+ AND (SELECT count(*) FROM workflow_steps WHERE run_id=w.run_id)=(SELECT json_array_length(request,'$.steps') FROM workflow_runs WHERE id=w.run_id)
+ AND (w.role='develop' OR (json_extract(w.checkout,'$.role') IN ('prepare','develop') AND json_extract(w.checkout,'$.baseRef') IS NOT NULL) OR json_extract(w.checkout,'$.base')=json_extract(w.checkout,'$.commit') OR EXISTS(SELECT 1 FROM workflow_bundles b WHERE b.run_id=w.run_id
  AND b.base=json_extract(w.checkout,'$.base') AND b.commit_id=json_extract(w.checkout,'$.commit'))))`
 
 func enableWorkflowReplication(ctx context.Context, tx *sql.Tx, c *hubCluster) error {
@@ -125,6 +125,24 @@ func reconcileWorkflowChange(ctx context.Context, tx *sql.Tx, change replicaChan
 			return nil
 		}
 		runs[run] = true
+	case "task_events":
+		if len(change.Body) == 0 || !strings.Contains(string(change.Body), `"wf-`) {
+			return nil
+		}
+		var values []json.RawMessage
+		if json.Unmarshal(change.Body, &values) != nil {
+			return nil
+		}
+		for _, value := range values {
+			var task string
+			if json.Unmarshal(value, &task) == nil && isWorkflowTaskID(task) {
+				var run string
+				if tx.QueryRowContext(ctx, "SELECT run_id FROM workflow_steps WHERE task_id=?", task).Scan(&run) == nil {
+					runs[run] = true
+				}
+				break
+			}
+		}
 	case "tasks":
 		if !workflowTaskKey(change.Key) {
 			return nil

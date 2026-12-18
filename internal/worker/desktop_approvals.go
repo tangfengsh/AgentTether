@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"time"
 
 	"agenttether/internal/codex"
@@ -114,8 +115,14 @@ func (w *taskWorker) syncDesktopApprovals(cfg Config, home string, waiting map[s
 func (w *taskWorker) applyDesktopDecision(decision protocol.DesktopDecision) {
 	defer func() { w.decidingDesktop.Store(false); w.notify() }()
 	event := protocol.Event{Kind: "desktop_approval_result", NativeSessionID: decision.ThreadID, ProjectID: decision.ProjectID, ApprovalID: decision.ApprovalID}
+	if decision.Decision == "answer" {
+		event.Tool = protocol.CodexQuestionTool
+	}
 	if err := w.sendDesktopDecision(decision); err != nil {
 		event.Text = err.Error()
+	} else if decision.Decision == "answer" {
+		event.Success = true
+		event.Text = "Codex 已接收回答"
 	} else {
 		event.Success = true
 		event.Text = "原会话的审批请求已关闭"
@@ -129,7 +136,7 @@ func (w *taskWorker) sendDesktopDecision(decision protocol.DesktopDecision) erro
 	cfg, err := Load(w.path)
 	if err != nil || cfg.DeviceID != w.identity.DeviceID || cfg.Hub != w.identity.Hub || cfg.ObserveSince == 0 ||
 		!protocol.ValidID(decision.ThreadID) || !protocol.ValidID(decision.ApprovalID) ||
-		(decision.Decision != "accept" && decision.Decision != "decline") {
+		(decision.Decision != "accept" && decision.Decision != "decline" && decision.Decision != "answer") {
 		return errors.New("本机未授权处理这条审批")
 	}
 	ctx, cancel := context.WithDeadline(w.ctx, time.UnixMilli(decision.ExpiresAt))
@@ -139,6 +146,20 @@ func (w *taskWorker) sendDesktopDecision(decision protocol.DesktopDecision) erro
 		return errors.New("本机 Codex 配置不可用")
 	}
 	endpoint := w.codexEndpoint(home)
+	if decision.Decision == "answer" {
+		project, ok := cfg.workspace(decision.ProjectID)
+		if (!ok && !cfg.ObserveAllAgentSessions) || slices.Contains(project.BlockedCodexThreads, decision.ThreadID) {
+			return errors.New("本机未授权这条会话接收远程回复")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := codex.AnswerDesktopQuestion(ctx, endpoint, decision, func(cwd string) bool {
+			return decision.ProjectID != "" && projectForCWD(cfg, cwd) == decision.ProjectID
+		}); err != nil {
+			return errors.New("Codex 未确认回答，请检查原回合或稍后重试")
+		}
+		return nil
+	}
 	waiting, err := codex.DesktopWaitingApprovals(ctx, endpoint)
 	if err != nil || waiting[decision.ThreadID] == "" || projectForCWD(cfg, waiting[decision.ThreadID]) != decision.ProjectID {
 		return errors.New("无法确认原会话仍在授权范围内并等待审批")

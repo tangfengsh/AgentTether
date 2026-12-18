@@ -61,6 +61,8 @@ func main() {
 		switch m.Method {
 		case "initialize":
 			response(m.ID, map[string]any{})
+		case "model/list":
+			response(m.ID, map[string]any{"data": []any{map[string]any{"model": "fixture", "displayName": "Fixture", "isDefault": true, "defaultReasoningEffort": "high", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "high"}}}}})
 		case "thread/start":
 			response(m.ID, map[string]any{"thread": map[string]string{"id": "test-thread"}})
 		case "turn/start":
@@ -84,15 +86,34 @@ func main() {
 					role, _, _ := strings.Cut(prompt, ". ")
 					checkout, err := exec.Command("git", "rev-parse", "HEAD").Output()
 					value := "2\n"
+					if strings.Contains(p.Input[0].Text, "baseline only") {
+						value = "1\n"
+					}
 					if strings.Contains(p.Input[0].Text, "Change the fixture value to 3.") {
 						value = "3\n"
 					}
-					if err != nil || !runWorkflowFixture(root, fixture, role, strings.TrimSpace(string(checkout)), value) {
+					if strings.Contains(p.Input[0].Text, "[Assignment] second module") && role == "develop" {
+						if os.WriteFile(filepath.Join(root, "second.txt"), []byte("merged"), 0600) != nil {
+							os.Exit(8)
+						}
+					} else if err != nil || !runWorkflowFixture(root, fixture, role, strings.TrimSpace(string(checkout)), value) {
 						os.Exit(7)
 					}
 					event("turn/started", map[string]any{"turn": turn("inProgress")})
 					response(m.ID, map[string]any{"turn": turn("inProgress")})
-					event("item/agentMessage/delta", map[string]any{"turnId": "test-turn", "delta": "Verified workflow fixture.\nAT_WORKFLOW_PASS"})
+					verdict := "Verified workflow fixture.\nAT_WORKFLOW_PASS"
+					if role == "regression" && strings.Contains(p.Input[0].Text, "require both") {
+						if _, err := os.Stat(filepath.Join(root, "second.txt")); err != nil || !strings.Contains(p.Input[0].Text, "[Upstream reports") {
+							os.Exit(9)
+						}
+					}
+					if role == "review" && strings.Contains(p.Input[0].Text, "tools unavailable") {
+						verdict = "Missing tools.\nAT_WORKFLOW_FAIL"
+					}
+					if role == "review" && strings.Contains(p.Input[0].Text, "defective") {
+						verdict = "Missing value.\nAT_WORKFLOW_DEFECT"
+					}
+					event("item/agentMessage/delta", map[string]any{"turnId": "test-turn", "delta": verdict})
 					event("turn/completed", map[string]any{"turn": turn("completed")})
 					continue
 				}

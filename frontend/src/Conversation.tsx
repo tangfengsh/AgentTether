@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Alert, Image, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { label } from "./i18n";
 
-import { errorMessage, type Agent, type API, type ReplyStage, type TimelineEvent } from "./api";
+import { codexQuestionTool, errorMessage, type Agent, type API, type ReplyStage, type TimelineEvent } from "./api";
 import { ClaudeQuestions } from "./ClaudeQuestions";
 import { ImagePreview, MessageAttachment } from "./Media";
 import { MessageCode } from "./MessageBlocks";
@@ -295,7 +295,7 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
   const questionResults = useMemo(() => {
     const results = new Map<string, boolean>();
     for (const event of events) {
-      if (event.approvalId && event.tool === "AskUserQuestion" &&
+      if (event.approvalId && (event.tool === "AskUserQuestion" || event.tool === codexQuestionTool) &&
           (event.kind === "approval_closed" || event.kind === "local_approval_resolved")) {
         results.set(event.approvalId, !!event.success);
       }
@@ -331,15 +331,18 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
     if ("tools" in entry) return <ToolActivity key={entry.seq} events={entry.tools} />;
     if (entry.questions?.length) {
       const resolved = entry.approvalId ? questionResults.get(entry.approvalId) : undefined;
-      return <View key={entry.seq} style={common.card} testID="claude-question-history">
+      return <View key={entry.seq} style={common.card} testID={entry.tool === codexQuestionTool ? "codex-question-history" : "claude-question-history"}>
         <View style={common.row}>
-          <Text style={common.label}>{label("Claude Code 提问")}</Text>
+          <Text style={common.label}>{label(entry.tool === codexQuestionTool ? "Codex 提问" : "Claude Code 提问")}</Text>
           {resolved !== undefined && <Chip tone={resolved ? "good" : "neutral"}>{resolved ? label("已回答") : label("已结束")}</Chip>}
         </View>
         <ClaudeQuestions questions={entry.questions} />
       </View>;
     }
-    if (entry.tool === "AskUserQuestion" && (entry.kind === "approval_closed" || entry.kind === "local_approval_resolved")) return null;
+    if ((entry.tool === "AskUserQuestion" || entry.tool === codexQuestionTool) && (entry.kind === "approval_closed" || entry.kind === "local_approval_resolved")) return null;
+    if (entry.tool === codexQuestionTool && entry.kind === "desktop_approval_result") {
+      return <Text key={entry.seq} style={common.muted}>{label("Codex 未确认回答，请检查原回合或稍后重试")}</Text>;
+    }
     const fromUser = entry.kind === "user_reply" || entry.kind === "user_message";
     const receipt = entry.controlId ? receipts.get(entry.controlId) : undefined;
     const saved = entry.controlId ? statuses.get(entry.controlId) : undefined;

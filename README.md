@@ -137,8 +137,10 @@ to open its conversation.
    confirm. The app opens maximized and remembers its login. Click the current
    space name to switch spaces, create a space, or manage its Workers.
 
-Use the Hub's management HTTPS address in `hub-url.txt` for desktop pairing or
-password login. If Windows opens the public mobile address, use **Settings → Connect a phone → Public mobile browser** in the same Hub's management console. Generate a QR code and paste the one-time link below it into the Windows app. Password login is unavailable on the public address. Include the
+Set the Hub HTTPS address in `hub-url.txt`. In **Settings → Pair the desktop app**,
+select the address shown in Windows before generating the link. The public
+address is selected by default when configured. Only the management address
+supports password login. Include the
 port if needed and reopen the launcher after changing the file. To update from
 a new ZIP, close the launcher window and retain your existing `hub-url.txt`.
 
@@ -426,9 +428,13 @@ the fallback when the device language is unavailable.
 
 ## Multi-bot workflows
 
-Open **New task → Orchestrate task** on the phone or web. Choose the development computer and project. For each other computer doing review or regression, select its local copy of the same repository. Project names and paths can differ. If a project contains several Git repositories, enter the relative path to the intended repository on each computer. To register an existing checkout, use **New project → Add folder** in the picker.
+On a phone or desktop, open **New task → Orchestrate task**. Choose the source computer and a Git project. Map the same repository on each participating computer, entering relative repository paths if needed. Each checkout must have the initial base commit. Use **New project → Add folder** to register an existing checkout. Confirm matching names the first time. The Hub remembers the mappings used for this repository.
 
-Select **Choose bots** to assign development, review and regression. You can add a bot under a role on first use. A bot has a fixed computer and agent. The project and module belong to the run. Preview the assignments, then start. The Hub remembers the cross-computer locations used for this source repository. You can change them on the next run. A matching name alone requires confirmation. Review and regression computers need the development base commit locally. Their Workers verify and use the same candidate commit in isolated worktrees.
+Select **Choose bots** and pick a template or build a sequence of roles. Each stage supports multiple bots. Include a bot on the source computer in the first stage and in development, if present. Computers can work in parallel. Each Worker runs one task at a time. Give each developer a separate assignment. The Worker integrates their changes in an isolated worktree and stops on conflicts. Review and QA check the same candidate.
+
+In **Manage bots**, select a computer, agent, model and available reasoning effort. Edit the built-in role instructions or reference skills by name. Install referenced skills on the relevant computers separately. **Project defaults and templates** saves the team, template, instructions and per-agent defaults. A run override takes precedence over the bot, then the project, then the default reported by the agent. Verify the resolved models in the preview. Missing or unsupported selections block launch.
+
+Update the Hubs and Workers first. The originating Hub advances stages and passes summaries to downstream bots. A confirmed code defect from review or QA can trigger up to three revisions when development is included. Set the limit to zero to disable automatic revisions. Environment errors and inconclusive checks stop the run. Open the workflow for results and revision history, then accept or request changes in the approvals inbox. The workflow does not push or deploy changes automatically.
 
 With paired Hubs, upgrade both Hubs and let them synchronize once. Open either address and select Worker projects in the current space, including computers connected to the other Hub. Both addresses show the same workflow and step sessions. During an interruption each Hub shows the progress it has received. New changes and Git bundles catch up after reconnection. Retrying the original submission uses the same run and step IDs. A Worker that already started a step uses its saved receipt.
 
@@ -845,6 +851,10 @@ Code CLI installed, idle Claude Code sessions can receive text replies.
 The Worker resumes their original session ID in the original workspace
 with interactive permission prompts denied by the CLI. The Hub shows reply
 controls based on the capabilities advertised by the Worker.
+
+### Answer Codex questions
+
+On your phone or desktop, open **Approvals** or choose **View question** in the original conversation. Select an option or type a custom answer, then choose **Submit answer**. Each question is sent separately to the active Codex turn. The Worker checks that remote replies are enabled and the question is still open. An answer never starts a new turn or grants command approval.
 
 ## Sync Codex Skills across Workers
 

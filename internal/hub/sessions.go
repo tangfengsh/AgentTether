@@ -84,8 +84,9 @@ const legacyClaudeExit = `EXISTS(SELECT 1 FROM observed_events e INDEXED BY obse
 	AND ` + observedEventTime + `>=s.status_at)`
 
 const workflowSessions = `SELECT 'w-'||g.id,g.id,t.device_id,t.project_id,g.status,g.updated_at,'workflow',x.agent,x.workspace
-		FROM workflow_runs g JOIN workflow_steps step ON step.run_id=g.id AND step.role='develop'
+		FROM workflow_runs g JOIN workflow_steps step ON step.run_id=g.id AND step.role IN ('develop','s000')
 		JOIN tasks t ON t.id=step.task_id JOIN task_execution x ON x.task_id=t.id`
+const latestWorkflow = ` NOT EXISTS(SELECT 1 FROM workflow_runs child WHERE json_extract(child.request,'$.revision.previous')=g.id AND json_extract(child.request,'$.version')=2)`
 const manualSessions = `SELECT s.id,s.native_id,s.device_id,s.project_id,
 			CASE WHEN source.agent='claude-code' AND s.status='running' AND ` + legacyClaudeExit + ` THEN 'ended' ELSE s.status END,
 			s.updated_at,'manual',
@@ -110,7 +111,7 @@ var firstPageSQL = `WITH recent(id,reference,device_id,project_id,status,updated
  ))
  ORDER BY s.updated_at DESC,s.id LIMIT ?2
 ), page AS (
- SELECT * FROM recent UNION ALL ` + workflowSessions + ` WHERE (?1='' OR g.space_id=?1)
+ SELECT * FROM recent UNION ALL ` + workflowSessions + ` WHERE ` + latestWorkflow + ` AND (?1='' OR g.space_id=?1)
  ORDER BY updated_at DESC,id LIMIT ?2
 )` + sessionSummarySQL + " ORDER BY k.updated_at DESC,k.id"
 
@@ -121,7 +122,7 @@ const sessionCatalog = `
 	WITH all_sessions(id,reference,device_id,project_id,status,updated_at,source,agent,workspace) AS (
 		` + managedSessions + `
 		UNION ALL
-		` + workflowSessions + `
+		` + workflowSessions + " WHERE " + latestWorkflow + `
 		UNION ALL
 		` + manualSessions + `
 	), catalog AS (
@@ -472,16 +473,16 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	rows, err = s.reader().QueryContext(ctx, `SELECT a.session_id,s.device_id,s.project_id,a.id,a.text,a.expires_at,a.tool IN (?,?),COALESCE(o.can_approve,0),o.approval_id IS NOT NULL, COALESCE(CASE WHEN q.state IN ('queued','sending') AND q.expires_at<=? THEN 'failed' ELSE q.state END,''),
-		CASE WHEN a.tool=? THEN COALESCE((SELECT json_extract(e.body,'$.questions') FROM observed_events e
+	rows, err = s.reader().QueryContext(ctx, `SELECT a.session_id,s.device_id,s.project_id,a.id,a.text,a.expires_at,a.tool,a.tool IN (?,?),COALESCE(o.can_approve,0),o.approval_id IS NOT NULL, COALESCE(CASE WHEN q.state IN ('queued','sending') AND q.expires_at<=? THEN 'failed' ELSE q.state END,''),
+		CASE WHEN a.tool IN (?,?) THEN COALESCE((SELECT json_extract(e.body,'$.questions') FROM observed_events e
 			WHERE e.session_id=a.session_id AND json_extract(e.body,'$.kind')='approval' AND json_extract(e.body,'$.approvalId')=a.id
-			ORDER BY e.seq DESC LIMIT 1),'[]') ELSE '[]' END
+			ORDER BY e.seq DESC LIMIT 1),'[]') ELSE '[]' END, CASE WHEN a.tool=?5 AND a.turn_id<>'' THEN `+codexReplyGranted+` ELSE 0 END
 		FROM observed_approvals a LEFT JOIN desktop_approval_options o ON o.session_id=a.session_id AND o.approval_id=a.id
 		LEFT JOIN desktop_decisions q ON q.session_id=a.session_id AND q.approval_id=a.id
 		JOIN observed_sessions s ON s.id=a.session_id JOIN devices d ON d.id=s.device_id
 		WHERE a.expires_at>? AND d.revoked=0 AND (a.tool<>? OR NOT EXISTS (
-			SELECT 1 FROM observed_approvals other WHERE other.session_id=a.session_id AND other.tool<>a.tool AND other.expires_at>?
-		)) AND (?8='' OR `+deviceSpaceSQL("d.id")+`=?8)`, protocol.DesktopApprovalTool, protocol.DesktopCommandApprovalTool, now, protocol.ClaudeQuestionTool, now, protocol.DesktopApprovalTool, now, space)
+			SELECT 1 FROM observed_approvals other WHERE other.session_id=a.session_id AND other.tool<>a.tool AND other.tool<>?5 AND other.expires_at>?
+		)) AND (?9='' OR `+deviceSpaceSQL("d.id")+`=?9)`, protocol.DesktopApprovalTool, protocol.DesktopCommandApprovalTool, now, protocol.ClaudeQuestionTool, protocol.CodexQuestionTool, now, protocol.DesktopApprovalTool, now, space)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -489,14 +490,18 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		item := protocol.Approval{Source: "manual"}
+		var answerable bool
 		var questions string
-		if err := rows.Scan(&item.SessionID, &item.DeviceID, &item.ProjectID, &item.ID, &item.Text, &item.ExpiresAt, &item.LiveStatus, &item.CanApprove, &item.RemoteDecision, &item.DecisionState, &questions); err != nil {
+		if err := rows.Scan(&item.SessionID, &item.DeviceID, &item.ProjectID, &item.ID, &item.Text, &item.ExpiresAt, &item.Tool, &item.LiveStatus, &item.CanApprove, &item.RemoteDecision, &item.DecisionState, &questions, &answerable); err != nil {
 			internalError(w, err)
 			return
 		}
 		if err := json.Unmarshal([]byte(questions), &item.Questions); err != nil {
 			internalError(w, err)
 			return
+		}
+		if answerable && len(item.Questions) == 1 {
+			item.RemoteDecision = true
 		}
 		items = append(items, item)
 	}
@@ -516,8 +521,12 @@ func acceptWorkerEventMode(ctx context.Context, tx *sql.Tx, device string, e pro
 	if !protocol.ValidID(e.ID) || len(e.Text) > protocol.MaxOutput || len(e.ToolTarget) > 640 {
 		return errors.New("invalid worker event")
 	}
-	if len(e.Questions) != 0 && (e.Kind != "approval" || e.Tool != protocol.ClaudeQuestionTool || e.CanApprove || !protocol.ValidQuestions(e.Questions)) {
-		return errors.New("invalid question request")
+	if len(e.Questions) != 0 {
+		claude := e.Tool == protocol.ClaudeQuestionTool && protocol.ValidQuestions(e.Questions)
+		codex := e.Tool == protocol.CodexQuestionTool && e.Agent == protocol.AgentCodex && e.TaskID == "" && protocol.ValidCodexQuestions(e.Questions)
+		if e.Kind != "approval" || e.CanApprove || !(claude || codex) {
+			return errors.New("invalid question request")
+		}
 	}
 	pairReply := paired && protocol.ValidID(e.NativeSessionID) && protocol.ReplyDeliveryEvent(e.Kind)
 	if pairReply {
@@ -588,7 +597,7 @@ func acceptWorkerEventMode(ctx context.Context, tx *sql.Tx, device string, e pro
 }
 
 func observedApprovalWindow(tool string) time.Duration {
-	if tool == protocol.ClaudeQuestionTool {
+	if tool == protocol.ClaudeQuestionTool || tool == protocol.CodexQuestionTool {
 		return protocol.ObservedQuestionWindow
 	}
 	return 2 * time.Minute
@@ -666,7 +675,8 @@ func applyObservedEvent(ctx context.Context, tx *sql.Tx, device string, e protoc
 	case "approval":
 		status = "running"
 		if !protocol.ValidID(e.ApprovalID) || e.ExpiresAt <= 0 || e.ExpiresAt > e.CreatedAt+(observedApprovalWindow(e.Tool)+time.Minute).Milliseconds() ||
-			(e.Tool == protocol.ClaudeQuestionTool && (e.Agent != protocol.AgentClaudeCode || !protocol.ValidQuestions(e.Questions))) {
+			(e.Tool == protocol.ClaudeQuestionTool && (e.Agent != protocol.AgentClaudeCode || !protocol.ValidQuestions(e.Questions))) ||
+			(e.Tool == protocol.CodexQuestionTool && (e.Agent != protocol.AgentCodex || !protocol.ValidCodexQuestions(e.Questions))) {
 			return errors.New("invalid manual approval")
 		}
 		if e.Tool == protocol.DesktopCommandApprovalTool {
@@ -758,10 +768,10 @@ func applyObservedEvent(ctx context.Context, tx *sql.Tx, device string, e protoc
 		}
 	case "turn_completed", "interrupted", "session_ended", "local_approval_resolved", "local_turn_resolved":
 		deleted, err := tx.ExecContext(ctx, `DELETE FROM observed_approvals WHERE session_id=?
-			AND expires_at<=CASE WHEN tool=? THEN ? ELSE ? END
+			AND expires_at<=CASE WHEN tool IN (?,?) THEN ? ELSE ? END
 			AND (?='session_ended' OR ?='' OR turn_id=?)
 			AND (?<>'local_approval_resolved' OR ?='' OR tool=?)
-			AND (?<>'local_approval_resolved' OR ?='' OR id=?)`, id, protocol.ClaudeQuestionTool,
+			AND (?<>'local_approval_resolved' OR ?='' OR id=?)`, id, protocol.ClaudeQuestionTool, protocol.CodexQuestionTool,
 			e.CreatedAt+protocol.ObservedQuestionWindow.Milliseconds(), e.CreatedAt+int64(2*time.Minute/time.Millisecond), e.Kind, e.TurnID, e.TurnID,
 			e.Kind, e.Tool, e.Tool, e.Kind, e.ApprovalID, e.ApprovalID)
 		if err != nil {

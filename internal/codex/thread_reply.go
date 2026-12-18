@@ -224,19 +224,25 @@ func DesktopWaitingApprovals(ctx context.Context, endpoint DesktopEndpoint) (map
 	}
 }
 
-func (c *desktopClient) models(ctx context.Context) ([]protocol.CodexModel, error) {
-	var response struct {
-		Data []struct {
-			Model, DisplayName        string
-			Hidden                    bool
-			InputModalities           []string
-			DefaultReasoningEffort    string
-			SupportedReasoningEfforts []struct{ ReasoningEffort string }
-		}
+type modelList struct {
+	Data []struct {
+		IsDefault                 bool
+		Model, DisplayName        string
+		Hidden                    bool
+		InputModalities           []string
+		DefaultReasoningEffort    string
+		SupportedReasoningEfforts []struct{ ReasoningEffort string }
 	}
+}
+
+func (c *desktopClient) models(ctx context.Context) ([]protocol.CodexModel, error) {
+	var response modelList
 	if err := c.request(ctx, "model/list", map[string]any{"limit": 64, "includeHidden": false}, &response); err != nil {
 		return nil, err
 	}
+	return response.available(), nil
+}
+func (response modelList) available() []protocol.CodexModel {
 	models := []protocol.CodexModel{}
 	for _, m := range response.Data {
 		if m.Hidden || !protocol.ValidCodexModel(m.Model) || len(models) == 64 ||
@@ -250,7 +256,7 @@ func (c *desktopClient) models(ctx context.Context) ([]protocol.CodexModel, erro
 				continue
 			}
 		}
-		model := protocol.CodexModel{ID: m.Model, Name: name, Images: m.InputModalities == nil || slices.Contains(m.InputModalities, "image")}
+		model := protocol.CodexModel{Default: m.IsDefault, ID: m.Model, Name: name, Images: m.InputModalities == nil || slices.Contains(m.InputModalities, "image")}
 		for _, option := range m.SupportedReasoningEfforts {
 			effort := option.ReasoningEffort
 			if protocol.ValidCodexReasoningEffort(effort) && !slices.Contains(model.ReasoningEfforts, effort) && len(model.ReasoningEfforts) < protocol.MaxCodexReasoningEfforts {
@@ -262,7 +268,7 @@ func (c *desktopClient) models(ctx context.Context) ([]protocol.CodexModel, erro
 		}
 		models = append(models, model)
 	}
-	return models, nil
+	return models
 }
 
 var ErrUnconfirmedReply = errors.New("送达待确认，请核对原会话")

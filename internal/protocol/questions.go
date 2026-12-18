@@ -5,6 +5,7 @@ import (
 	"time"
 )
 
+const CodexQuestionTool = "request_user_input_async"
 const ClaudeQuestionTool = "AskUserQuestion"
 const ObservedQuestionWindow = 30 * time.Minute
 
@@ -21,6 +22,15 @@ type QuestionOption struct {
 }
 
 func ValidQuestions(items []Question) bool {
+	return validQuestions(items, false)
+}
+
+// Codex also accepts prompts that only have a free-text answer.
+func ValidCodexQuestions(items []Question) bool {
+	return validQuestions(items, true)
+}
+
+func validQuestions(items []Question, freeText bool) bool {
 	if len(items) < 1 || len(items) > 4 {
 		return false
 	}
@@ -28,7 +38,7 @@ func ValidQuestions(items []Question) bool {
 	size := 0
 	for _, question := range items {
 		if strings.TrimSpace(question.Question) == "" || len(question.Question) > 1500 || len(question.Header) > 200 ||
-			len(question.Options) == 0 || len(question.Options) > 8 || seen[question.Question] {
+			(!freeText && len(question.Options) == 0) || len(question.Options) > 8 || seen[question.Question] {
 			return false
 		}
 		seen[question.Question] = true

@@ -2,13 +2,13 @@ package worker
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"agenttether/internal/codex"
 	"agenttether/internal/protocol"
 )
 
@@ -19,20 +19,14 @@ func questionText(message string) string {
 			message = request
 		}
 	}
-	if body, ok := strings.CutPrefix(message, "<send_user_message_question_reply>"); ok {
-		body, closed := strings.CutSuffix(body, "</send_user_message_question_reply>")
-		if closed {
-			var answers []struct{ Answer string }
-			if json.Unmarshal([]byte(body), &answers) == nil {
-				parts := make([]string, 0, len(answers))
-				for _, answer := range answers {
-					if strings.TrimSpace(answer.Answer) != "" {
-						parts = append(parts, answer.Answer)
-					}
-				}
-				message = strings.Join(parts, "\n")
+	if answers := codex.QuestionReplies(message); answers != nil {
+		parts := make([]string, 0, len(answers))
+		for _, answer := range answers {
+			if strings.TrimSpace(answer.Answer) != "" {
+				parts = append(parts, answer.Answer)
 			}
 		}
+		message = strings.Join(parts, "\n")
 	}
 	if strings.HasPrefix(message, "<environment_context>") && strings.HasSuffix(message, "</environment_context>") {
 		return ""

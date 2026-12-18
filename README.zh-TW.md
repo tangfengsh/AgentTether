@@ -26,6 +26,10 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 管理頁面僅限本機存取，網址為 `https://localhost:19443`。請使用終端機指出的 `hub.env` 內的管理員權杖登入。本機 CA 檔案為 `admin-tls/root.crt`。在 macOS 和 Ubuntu 上請保留終端機視窗，按 Ctrl+C 可停止兩個程序。重新啟動會沿用原有資料，預設不共用對話。
 
+## 回答 Codex 的問題
+
+在手機或桌面開啟 **待審批**，或在原對話點選 **檢視問題**。選擇選項或輸入自訂回答，再點選 **送出回答**。每個問題分開提交。Worker 會確認原對話允許遠端回覆，且問題仍待回答。回答只會傳給原回合，不會開啟新回合或核准命令。
+
 ## Codex Skills
 
 在手機或桌面開啟 **设置 → 技能与同步 → 同步目录**，可在 `~/AgentTetherSkills` 下建立新資料夾、暫停、繼續或立即同步。已有資料夾請使用[本機指令](README.zh-CN.md#同步-worker-的-codex-skills)。**技能库** 可預覽文字檔案。在主 Hub 的 **历史版本** 還原會為整個共用庫建立新版本，修改與刪除會跨空間同步至所有已啟用的電腦。 在各台電腦的卡片上選擇 **设置目录** 或 **更改目录**。切換後會保留舊檔案和暫停狀態。
@@ -36,7 +40,7 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 將 `AgentTether-Windows-BUILD.zip` 解壓縮到自選資料夾。Intel 或 AMD x64 電腦開啟 `AgentTether.exe`，ARM64 電腦開啟 `AgentTether-arm64.exe`。將 `hub-url.txt` 放在程式旁邊，並填入可連線的 Hub HTTPS 位址。登入後，點選右上角的空間名稱即可切換或管理空間。更新時保留原有的 `hub-url.txt`。[打包方式](README.md#windows-desktop-console)
 
-Windows 桌面版連到公網位址時，請在同一台 Hub 的管理介面選擇「設定 → 連接手機 → 公網手機瀏覽器」，產生 QR 碼並將下方的一次性連結貼到桌面版。密碼登入僅限管理位址。
+在「設定 → 配對桌面版」選擇與 Windows 顯示相同的連線位址，再產生並複製一次性連結。已設定公網位址時會預設選取該位址。只有管理位址可使用密碼登入。
 
 ## 選擇部署方式
 
@@ -117,6 +121,10 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 ./scripts/self-host.sh local
 - 瀏覽器和 HarmonyOS NEXT 可使用公開手機頁面。iOS、Android 原生用戶端透過私有 Hub 入口配對。請查看[手機連線指南](README.md#open-the-control-console)。
 - 在工作電腦上依[Worker 配對指南](README.md#pair-and-authorize-a-computer)安裝，以持有專案權限的使用者帳戶執行。
 - [Worker 更新](README.md#manage-signed-worker-updates)由 Hub 發布簽章套件。[完整英文文件](README.md)涵蓋專案授權、既有對話、通知與驗證。
+
+## 多 Bot 工作流程
+
+更新 Hub 和 Worker 後，在手機或桌面開啟「派活 → 編排任務」，對應各台電腦上具有相同基準提交的 Git 專案。選擇範本，每階段可選多個 Bot。不同電腦可並行，同一台電腦依序執行。可儲存團隊、角色指令及專案預設值。模型依本次指定、Bot、專案、Agent 預設值的順序決定。預覽後啟動。已確認的程式碼缺陷可觸發 0–3 次返工，最後手動驗收。請參閱[完整說明](README.md#multi-bot-workflows)。
 
 ## 雙 Hub 高可用性
 

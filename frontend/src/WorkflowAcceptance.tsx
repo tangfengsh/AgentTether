@@ -1,3 +1,4 @@
+import { roleLabels } from "./WorkflowTeam";
 import React, { useEffect, useState } from "react";
 import { Text, View, useWindowDimensions } from "react-native";
 
@@ -49,7 +50,7 @@ export function WorkflowAcceptanceDialog({ api, id, close, open, onExpired, onRe
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const acceptance = run?.acceptance;
-  const development = run?.steps.find((step) => step.role === "develop");
+  const development = run?.steps.find((step) => step.role === "integrate") ?? run?.steps.find((step) => step.role === "develop");
 
   useEffect(() => {
     const request = new AbortController();
@@ -128,7 +129,7 @@ export function WorkflowAcceptanceDialog({ api, id, close, open, onExpired, onRe
         </> : <>
           <Field label={label("修改意见")} value={feedback} onChangeText={setFeedback} editable={!busy}
             maxLength={feedbackLimit} multiline />
-          <Text style={common.muted}>{label("批注会写回原开发任务，并从此候选提交开始修订。")}</Text>
+          <Text style={common.muted}>{label(run.round ? "修改意见将随候选提交交给下一轮团队。" : "批注会写回原开发任务，并从此候选提交开始修订。")}</Text>
           <View style={common.row}>
             {development && <Action label={label("查看改动并批注")} kind="quiet" disabled={busy} onPress={() => setViewingDiff(true)} />}
             <Action label={label("取消")} kind="quiet" disabled={busy} onPress={() => setEditing(false)} />
@@ -137,14 +138,14 @@ export function WorkflowAcceptanceDialog({ api, id, close, open, onExpired, onRe
           </View>
         </>}
       </> : <>
-        {run.steps.filter((step) => step.role !== "develop").map((step) => <View key={step.role} style={common.card}>
+        {run.steps.filter((step) => step.role !== "develop" && step.role !== "prepare" && step.role !== "integrate").map((step) => <View key={step.taskId} style={common.card}>
           <View style={common.row}>
-            <Text style={common.label}>{label(step.role === "review" ? "评审结论" : "回归证据")}</Text>
+            <Text style={common.label}>{run.round ? step.bot + " · " + label(roleLabels[step.role]) : label(step.role === "review" ? "评审结论" : "回归证据")}</Text>
             <Chip tone="good">{label("已通过")}</Chip>
           </View>
           {!!step.preview && <Text selectable style={common.text}>{step.preview}</Text>}
           <View style={common.row}>
-            <Action label={label(step.role === "review" ? "打开评审会话" : "打开回归会话")} kind="quiet"
+            <Action label={label(run.round ? "打开步骤会话" : step.role === "review" ? "打开评审会话" : "打开回归会话")} kind="quiet"
               onPress={() => navigate(step.sessionId)} />
           </View>
         </View>)}

@@ -433,7 +433,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 	pending = false
 	ready := protocol.Message{Type: "ready", Version: protocol.Version, ReplyInbox: true, ReplyWriterWait: true, LocalReports: auth.LocalReports,
 		WorkerUpdates: true, SessionDeletes: true, WorkerEndpoints: &s.workerEndpoints, SessionDiffs: auth.SessionDiffs,
-		WorkflowTasks: auth.WorkflowTasks && (s.cluster == nil || auth.HubPairCapable)}
+		TeamWorkflows: auth.TeamWorkflows, WorkflowTasks: auth.WorkflowTasks && (s.cluster == nil || auth.HubPairCapable)}
 	if s.cluster != nil && auth.HubPairCapable {
 		ready.HubPair = &s.cluster.pair
 		ready.HubNode = s.cluster.options.Node
@@ -467,6 +467,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 		case "task_sync":
 			heartbeat.HubPairCapable = ready.HubPair != nil
 			heartbeat.WorkflowTasks = ready.WorkflowTasks
+			heartbeat.TeamWorkflows = ready.TeamWorkflows
 			response, err = s.syncTasks(r.Context(), auth.DeviceID, conn, heartbeat)
 			if err != nil {
 				log.Printf("worker task synchronization failed: %v", err)
@@ -563,6 +564,11 @@ func (s *Server) authenticate(ctx context.Context, msg protocol.Message, nonce s
 	}
 	if err := saveDispatchAgents(ctx, tx, msg.DeviceID, msg.DispatchAgents); err != nil {
 		return err
+	}
+	if !msg.TeamWorkflows {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM workflow_agents WHERE device_id=?", msg.DeviceID); err != nil {
+			return err
+		}
 	}
 	workflowCapability := "DELETE FROM device_workflow_tasks WHERE device_id=?"
 	if msg.WorkflowTasks && (s.cluster == nil || msg.HubPairCapable) {

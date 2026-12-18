@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, us
 import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 
-import { APIError, allAgentSessionsID, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem } from "./api";
+import { APIError, allAgentSessionsID, codexQuestionTool, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem } from "./api";
 import AttachmentPicker from "./AttachmentPicker";
 import { imageType, type DraftFile } from "./attachmentTypes";
 import { ClaudeQuestions } from "./ClaudeQuestions";
@@ -598,7 +598,14 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   const otherSpace = belongsElsewhere ? spaces.list?.items.find((item) => item.id === session?.spaceId) : undefined;
   const nextApproval = approvals[0];
   const approvalPlace = nextApproval ? position(devices, nextApproval.deviceId, nextApproval.projectId) : null;
-  const waiting = useMemo(() => new Set(approvals.map((approval) => approval.sessionId)), [approvals]);
+  const waiting = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const item of approvals) {
+      if (item.questions?.length) labels.set(item.sessionId, "待回答");
+      else if (!labels.has(item.sessionId)) labels.set(item.sessionId, "待审批");
+    }
+    return labels;
+  }, [approvals]);
   const registered = useMemo(() => supportedProvider(profile), [profile, panel]);
   const dispatchOrigin = profile.linkedDispatches && tab === "sessions" && session?.source === "manual" && !belongsElsewhere ? session.id : undefined;
   const listedSessions = browsingHistory ? historySessions : sessions;
@@ -628,7 +635,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
     <View style={!inProject && styles.sessionList}>
       {items.map((item, index) => (
         <SessionRow key={item.id} item={item} device={devices.find((device) => device.id === item.deviceId)} presenceKnown={presenceKnown}
-          divided={index > 0} waiting={waiting.has(item.id)} selected={routeId === item.id} inProject={inProject}
+          divided={index > 0} waiting={waiting.get(item.id)} selected={routeId === item.id} inProject={inProject}
           open={() => { setSummary(item); select(item.id); }} />
       ))}
     </View>
@@ -903,7 +910,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
           void refresh();
         }} />}
       {panel === "link" && <CodeDialog api={api} publicOrigin={profile.mobileWebOrigin} lanOrigin={profile.lanPhoneOrigin} close={() => setPanel(null)} />}
-      {panel === "desktop-link" && <CodeDialog api={api} desktop close={() => setPanel(null)} />}
+      {panel === "desktop-link" && <CodeDialog api={api} desktop publicOrigin={profile.mobileWebOrigin} close={() => setPanel(null)} />}
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
       {panel === "skills" && <Dialog title="技能与同步" maxWidth={760} close={() => setPanel("settings")}>
@@ -965,14 +972,14 @@ function HistoryFilters({ devices, agents, deviceId, agent, projectScoped, setDe
 }
 
 function SessionRow({ item, device, divided, waiting, selected, inProject, presenceKnown, open }: {
-  item: Session; device?: Device; divided: boolean; waiting: boolean; selected: boolean; inProject: boolean; presenceKnown: boolean; open: () => void;
+  item: Session; device?: Device; divided: boolean; waiting?: string; selected: boolean; inProject: boolean; presenceKnown: boolean; open: () => void;
 }) {
   const preview = sessionProgress(item.preview);
   const title = sessionTitle(item, preview);
   const showPreview = !inProject && item.source !== "managed" && !!item.title && preview && !preview.startsWith(title);
   const deviceName = device?.name ?? item.deviceId.slice(0, 9);
   const agent = item.source === "workflow" ? label("工作流") : agentName(item.agent ?? "codex");
-  const statusLabel = label(waiting ? "待审批" : states[item.status] ?? item.status);
+  const statusLabel = label(waiting ?? states[item.status] ?? item.status);
   const online = device?.online ?? item.online;
   const connectionLabel = online || !presenceKnown ? "" : label(device?.peerOnline ? "另一台 Hub 在线" : "离线");
   return <Pressable accessibilityRole="button" accessibilityLabel={label("打开会话 {p0}", { p0: title })}
@@ -1122,7 +1129,8 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
   const approvalPlace = otherApproval ? position(devices, otherApproval.deviceId, otherApproval.projectId) : null;
   const groups = useMemo(() => id.startsWith("t-") ? groupOutput(events) : events, [events, id]);
   const ordered = [...approvals].sort((a, b) => Number(b.id === approvalId) - Number(a.id === approvalId));
-  const pendingQuestion = ordered.find((item) => item.questions?.length);
+  const questions = ordered.filter((item) => item.questions?.length);
+  const pendingQuestion = questions[0];
   const openQuestion = approvals.find((item) => item.id === questionId && item.questions?.length);
   const permissionApprovals = ordered.filter((item) => !item.questions?.length);
   const questionLink = !!approvalId && approvalId === pendingQuestion?.id;
@@ -1448,7 +1456,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
     Keyboard.dismiss();
     setSessionMenu(true);
   }} />;
-  const sessionInfo = !!session && <Text style={common.muted}>{location} · {agentName(session.agent)} · {label(session.source === "manual" ? "本机开启" : "远程派活")} · {label(states[session.status] ?? session.status)}
+  const sessionInfo = !!session && <Text style={common.muted}>{location} · {agentName(session.agent)} · {label(session.source === "manual" ? "本机开启" : "远程派活")} · {label(pendingQuestion ? "待回答" : states[session.status] ?? session.status)}
     {canReply && session.online && !replyNeedsUpdate && !running && (textReplyOnly || codexService === "desktop") ? ` · ${label("可接收回复")}` : ""}
     {canReply && session.online && codexService === "worker" ? ` · ${label("本机 Codex 已连接")}` : ""}
     {waitingForCodex ? ` · ${label(codexService === "checking" ? "正在连接本机 Codex" : "本机 Codex 未连接")}` : ""}</Text>;
@@ -1528,7 +1536,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
               <View style={styles.mobileSubtitle}>
                 <Text style={[styles.mobileStatus, live === "live" && styles.liveStatus]}>{liveLabel}</Text>
                 {!!queueHint && <Text numberOfLines={1} style={[styles.mobileStatus, { flexShrink: 1 }]} testID="reply-queue-hint">· {queueHint}</Text>}
-                {!!session && <Text numberOfLines={1} style={styles.mobileLocation}>· {location} · {agentName(session.agent)} · {label(states[session.status] ?? session.status)}</Text>}
+                {!!session && <Text numberOfLines={1} style={styles.mobileLocation}>· {location} · {agentName(session.agent)} · {label(pendingQuestion ? "待回答" : states[session.status] ?? session.status)}</Text>}
               </View>
             </View>
             {reviewTabs}
@@ -1636,15 +1644,16 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
         {session?.agent === "codex" && <SessionSubagents api={api} sessionId={id} active={active && detailTab === "chat"}
           running={running} onExpired={onExpired} />}
       </ScrollView>
-      {pendingQuestion && <View style={[styles.detailApproval, mobile && styles.mobileApproval]} testID="pending-claude-question">
+      {pendingQuestion && <View style={[styles.detailApproval, mobile && styles.mobileApproval]} testID={pendingQuestion.tool === codexQuestionTool ? "pending-codex-question" : "pending-claude-question"}>
         <View style={styles.pendingBody}>
-          <Text style={styles.pendingTitle}>{label("Claude Code 等待你回答")}</Text>
+          <Text style={styles.pendingTitle}>{label(pendingQuestion.tool === codexQuestionTool ? "Codex 等待你回答" : "Claude Code 等待你回答")}{questions.length > 1 ? ` · ${questions.length}` : ""}</Text>
           <Text numberOfLines={1} style={common.muted}>{pendingQuestion.questions?.[0]?.question}</Text>
         </View>
         <Action label={label("查看问题")} onPress={() => setQuestionId(pendingQuestion.id)} />
       </View>}
-      {openQuestion && <Dialog title={label("Claude Code 的问题")} close={() => setQuestionId(undefined)}>
-        <ApprovalCard key={openQuestion.id} api={api} approval={openQuestion} devices={devices} control={control} />
+      {openQuestion && <Dialog title={label(openQuestion.tool === codexQuestionTool ? "Codex 的问题" : "Claude Code 的问题")} close={() => setQuestionId(undefined)}>
+        {questions.filter((item) => item.tool === openQuestion.tool).map((item) =>
+          <ApprovalCard key={item.id} api={api} approval={item} devices={devices} control={control} />)}
       </Dialog>}
       {((stoppable && !queueHint) || !!stopError || (!!stopReceipt && !stopReceipt.success)) && (
         <View style={[styles.runBar, mobile && styles.mobileRunBar]} testID="session-run-bar">
@@ -1806,23 +1815,38 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control }: {
   const place = position(devices, approval.deviceId, approval.projectId);
   if (approval.questions?.length) {
     const taskId = approval.taskId && approval.remoteDecision ? approval.taskId : undefined;
+    const codex = approval.tool === codexQuestionTool;
+    const canAnswer = codex ? approval.remoteDecision : !!taskId;
+    const failed = codex && priorDecision === "failed";
+    const sending = !failed && (queued || !!priorDecision);
     const answer = async (answers: string[]) => {
-      if (!taskId || busy || queued) return;
+      const first = answers[0];
+      if (!first || !canAnswer || busy || sending) return;
+      setFailure("");
       setBusy(true);
       try {
-        setQueued(await control(taskId, { kind: "answer", approvalId: approval.id, answers }));
+        if (codex) {
+          const result = await api.answerCodexQuestion(approval.sessionId, approval.id, first);
+          setQueued(result.queued);
+        } else if (taskId) {
+          setQueued(await control(taskId, { kind: "answer", approvalId: approval.id, answers }));
+        }
+      } catch (error) {
+        setFailure(errorMessage(error));
       } finally {
         setBusy(false);
       }
     };
-    return <View style={common.card} testID="claude-question-card">
+    return <View style={common.card} testID={codex ? "codex-question-card" : "claude-question-card"}>
       <View style={[common.row, { justifyContent: "space-between" }]}>
         <Text style={common.label}>{place.device} / {place.project}</Text>
-        <Chip tone="warn">{taskId ? label("待回答") : label("回终端选择")}</Chip>
+        <Chip tone="warn">{canAnswer ? label("待回答") : label(codex ? "请在 Codex 中回答" : "回终端选择")}</Chip>
       </View>
-      <ClaudeQuestions questions={approval.questions} submit={taskId ? (answers) => void answer(answers) : undefined}
-        disabled={busy || queued} />
-      {queued && <Text style={common.muted}>{label("已提交，等待原会话接收")}</Text>}
+      <ClaudeQuestions questions={approval.questions} submit={canAnswer ? (answers) => void answer(answers) : undefined}
+        disabled={busy || sending} />
+      {!!failure && <Notice message={failure} danger />}
+      {failed && !failure && !busy && <Notice message={label("Codex 未确认回答，请检查原回合或稍后重试")} danger />}
+      {sending && <Text style={common.muted}>{label("已提交，等待原会话接收")}</Text>}
       {open && <View style={common.row}><Action label={label("打开对应会话")} onPress={open} /></View>}
     </View>;
   }
@@ -2001,7 +2025,9 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
 function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { api: API; publicOrigin?: string; lanOrigin?: string; desktop?: boolean; close: () => void }) {
   const [code, setCode] = useState("");
   const [linkOrigin, setLinkOrigin] = useState("");
-  const [mode, setMode] = useState<LinkTarget>("mobile-app");
+  const [mode, setMode] = useState<LinkTarget | undefined>(
+    desktop ? (publicOrigin ? "mobile-web" : undefined) : "mobile-app",
+  );
   const [expires, setExpires] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2018,7 +2044,7 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
     update();
     return () => clearInterval(timer);
   }, [code, expires]);
-  const destination = desktop ? api.origin : mode === "lan-web" ? lanOrigin : publicOrigin || lanOrigin;
+  const destination = !mode ? api.origin : mode === "lan-web" ? lanOrigin : publicOrigin || lanOrigin;
   const remaining = Math.max(0, Math.ceil((expires - tick) / 1000));
   const valid = !!code && remaining > 0;
   const countdown = [
@@ -2028,7 +2054,7 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
   const url = valid && linkOrigin
     ? (!desktop && mode === "mobile-app" ? pairURL : webPairURL)({ origin: linkOrigin, code })
     : "";
-  function selectMode(next: LinkTarget) {
+  function selectMode(next?: LinkTarget) {
     if (next === mode) return;
     setCode("");
     setMode(next);
@@ -2039,7 +2065,7 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
     setError("");
     setCopied(false);
     try {
-      const result = await api.link(desktop ? undefined : mode);
+      const result = await api.link(mode);
       setLinkOrigin(result.origin);
       setCode(result.code);
       setExpires(result.expiresAt);
@@ -2052,9 +2078,13 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
     catch { setError(label("长按选择并复制原文。")); }
   }
   return <Dialog title={label(desktop ? "配对桌面版" : "连接手机")} close={close}>
-    <Text style={common.muted}>{desktop ? label("把这个一次性链接粘贴到 Windows 桌面版。")
+    <Text style={common.muted}>{desktop ? label("选择与 Windows 桌面版显示一致的连接地址，再生成一次性链接。")
       : mode === "mobile-app" ? label("在 iOS、Android 或鸿蒙 App 中打开扫码登录。二维码仅能使用一次。")
       : label("用手机相机扫码并在浏览器确认登录。二维码仅能使用一次。")}</Text>
+    {desktop && publicOrigin && <View style={common.row}>
+      <Action label={label("公网地址")} selected={mode === "mobile-web"} onPress={() => selectMode("mobile-web")} disabled={busy} />
+      <Action label={label("管理地址")} selected={!mode} onPress={() => selectMode()} disabled={busy} />
+    </View>}
     {!desktop && <View style={common.row}>
       <Action label={label("手机 App")} selected={mode === "mobile-app"} onPress={() => selectMode("mobile-app")} disabled={busy} />
       {lanOrigin && <Action label={label("内网手机浏览器")} selected={mode === "lan-web"} onPress={() => selectMode("lan-web")} disabled={busy} />}
@@ -2067,9 +2097,9 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
       <Action label={label(copied ? "已复制" : "复制链接")} onPress={() => void copyLink()} />
     </>}
     {valid && <Text style={common.muted}>
-      {!desktop && <><Text style={[common.label, { fontVariant: ["tabular-nums"] }]}>
+      <Text style={[common.label, { fontVariant: ["tabular-nums"] }]}>
         {label("剩余 {time}", { time: countdown })}
-      </Text>{" · "}</>}
+      </Text>{" · "}
       {label("有效至 {time}", { time: localTime(expires) })}
     </Text>}
     {!!code && !valid && <Notice message={label("连接码已过期，请重新生成。")} />}

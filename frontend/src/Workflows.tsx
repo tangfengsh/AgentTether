@@ -9,14 +9,14 @@ import { ProjectPicker, ProjectRow } from "./ProjectPicker";
 import { Action, Chip, colors, common, Dialog, Field, Notice } from "./ui";
 import { WorkflowAcceptanceResult } from "./WorkflowAcceptance";
 
-const roles = ["develop", "review", "regression"] as const;
-const roleLabels: Record<WorkflowRole, string> = { develop: "开发", review: "评审", regression: "回归" };
+import { TeamEditor, WorkflowModelPicker, modelText, prompts, roles, roleLabels, useTeam } from "./WorkflowTeam";
+import type { WorkflowCatalog } from "./api";
+
 const statusLabels: Record<string, string> = {
-  pending: "等待开发完成", queued: "等待领单", dispatching: "已派发", claimed: "已领单", running: "运行中",
+  pending: "等待上游完成", queued: "等待领单", dispatching: "已派发", claimed: "已领单", running: "运行中",
   completed: "已完成", failed: "失败", stopped: "已停止", unknown: "状态待核对", skipped: "已跳过",
 };
 
-type Choice = { bot?: WorkflowBot; device?: Device; project?: Project; repository: string };
 type LocationChoice = Pick<WorkflowLocation, "projectId" | "repository">;
 
 function permittedProjects(device?: Device) {
@@ -34,7 +34,6 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
   const [bots, setBots] = useState<WorkflowBot[]>([]);
   const [mode, setMode] = useState<"run" | "bots">("run");
   const [editing, setEditing] = useState<WorkflowBot>();
-  const [choice, choose] = useState<Partial<Record<WorkflowRole, string>>>({});
   const [stage, setStage] = useState<"projects" | "roles">("projects");
   const [sourceDeviceId, setSourceDeviceId] = useState(() =>
     devices.find((item) => item.id === initialDevice && item.workflowTasks && !item.revoked)?.id
@@ -73,7 +72,7 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
         const saved = await readClientPreference(pendingKey).catch(() => null);
         if (!saved || request.signal.aborted) return;
         const input = JSON.parse(saved) as WorkflowInput;
-        if (!input.id || input.spaceId !== space || input.steps?.length !== roles.length) return;
+        if (!input.id || input.spaceId !== space || !input.steps?.length) return;
         setPreview(input);
         setSubmitted(true);
         try {
@@ -126,29 +125,19 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
     }
   }
   const mapped = capable.filter((device) => projectFor(device));
-  function eligibleDevices(role: WorkflowRole) {
-    return role === "develop" ? mapped.filter((item) => item.id === sourceDeviceId) : mapped;
-  }
-  function botOptions(role: WorkflowRole) {
-    return bots.filter((bot) => bot.role === role && eligibleDevices(role).some((device) => device.id === bot.deviceId));
-  }
-  function resolveChoice(role: WorkflowRole): Choice {
-    const candidates = botOptions(role);
-    const bot = candidates.find((item) => item.id === choice[role]) ?? candidates[0];
-    const device = mapped.find((item) => item.id === bot?.deviceId);
-    return { bot, device, project: device && projectFor(device), repository: (device && locationFor(device)?.repository) ?? "" };
-  }
-  const choices = { develop: resolveChoice("develop"), review: resolveChoice("review"), regression: resolveChoice("regression") };
-
+  const planner = useTeam(api, space, sourceDevice && sourceProject ? {
+    deviceId: sourceDevice.id, projectId: sourceProject.id, repository: sourceRepository,
+  } : undefined, bots, Object.fromEntries(mapped.map((d) => [d.id, {
+    deviceId: d.id, projectId: projectFor(d)!.id, repository: locationFor(d)?.repository?.trim() || undefined,
+  }])));
   function makePreview() {
-    const steps = roles.map((role) => choices[role]);
-    if (steps.some((step) => !step.bot || !step.device || !step.project)) return;
+    const defaults = planner.profile;
+    if (!defaults || planner.warning || !planner.steps.length) return;
     setError("");
     setPreview({
       id: randomID(pair ? `workflow-${pair.node}` : "workflow"), spaceId: space, prompt: prompt.trim(), module: module.trim() || undefined, baseRef: baseRef.trim() || "HEAD",
-      steps: steps.map(({ bot, device, project, repository }) => ({
-        botId: bot!.id, deviceId: device!.id, projectId: project!.id, repository: repository.trim() || undefined,
-      })),
+      version: 2, template: planner.custom ? "custom" : planner.template, instructions: defaults.instructions, skills: defaults.skills,
+      retries: defaults.retries, steps: planner.steps,
     });
   }
 
@@ -180,7 +169,7 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
     const fromRun = mode === "run";
     setAddingForRun(fromRun);
     setMode("bots");
-    setEditing({ id: randomID("bot"), role, name: "", deviceId: fromRun ? eligibleDevices(role)[0]?.id ?? "" : "", agent: "" });
+    setEditing({ id: randomID("bot"), role, name: "", deviceId: fromRun ? sourceDeviceId ?? "" : "", agent: "" });
   }
 
   const pickingDevice = capable.find((device) => device.id === picker?.deviceId);
@@ -222,14 +211,18 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
     {loading ? <Notice message={label("正在加载…")} /> : preview ? <>
       <Text style={common.text}>{preview.prompt}</Text>
       <Text style={common.muted}>{label("模块")} {preview.module ?? label("整个仓库")} · {label("基线")} {preview.baseRef}</Text>
-      {roles.map((role, index) => {
-        const step = preview.steps[index];
-        if (!step) return null;
+      {!!preview.instructions && <Text style={common.text}>{preview.instructions}</Text>}
+      {!!preview.skills && <Text style={common.muted}>{label("项目 Skill 名称")} · {preview.skills}</Text>}
+      {preview.version === 2 && <Text style={common.muted}>{label("确认缺陷后最多返工次数")} · {preview.retries}</Text>}
+      {preview.steps.map((step, index) => {
+        const role = step.role ?? (["develop", "review", "regression"] as const)[index]!;
         const bot = bots.find((item) => item.id === step.botId);
         const device = capable.find((item) => item.id === step.deviceId);
         const project = device?.projects.find((item) => item.id === step.projectId);
-        return <View key={role} style={common.card}>
-          <Text style={common.label}>{label(roleLabels[role])} · {bot?.name ?? step.botId}</Text>
+        return <View key={step.botId} style={common.card}>
+          <Text style={common.label}>{step.stage ?? index + 1} · {label(roleLabels[role])} · {bot?.name ?? step.botId}</Text>
+          {step.model && <Text style={common.text}>{agentLabel(step.agent ?? "")} · {modelText(step)}</Text>}
+          {!!step.assignment && <Text style={common.muted}>{step.assignment}</Text>}
           <Text style={common.muted}>{device?.name ?? step.deviceId} · {project?.name ?? step.projectId}{step.repository ? ` / ${step.repository}` : ""}</Text>
         </View>;
       })}
@@ -245,15 +238,15 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
         <Action label={label("管理 Bot")} selected={mode === "bots"} onPress={() => { setMode("bots"); setAddingForRun(false); setEditing(undefined); setError(""); }} />
       </View>
       {!capable.length && <Notice message={label("需要支持工作流的 Worker")} />}
-      {mode === "bots" ? <WorkflowBots api={api} bots={bots} devices={addingForRun && editing ? eligibleDevices(editing.role) : capable} editing={editing} setEditing={setEditing} add={addBot}
+      {mode === "bots" ? <WorkflowBots api={api} bots={bots} catalog={planner.catalog} refresh={planner.refresh} devices={addingForRun ? mapped : capable} editing={editing} setEditing={setEditing} add={addBot}
         saved={(bot, removed) => {
           setBots((items) => removed ? items.filter((item) => item.id !== bot.id) :
             items.some((item) => item.id === bot.id) ? items.map((item) => item.id === bot.id ? bot : item) : [...items, bot]);
-          if (!removed) choose((previous) => ({ ...previous, [bot.role]: bot.id }));
+          if (addingForRun && !removed) planner.choose(bot.role, [...new Set([...planner.selected(bot.role), bot.id])]);
           setEditing(undefined);
           if (addingForRun) { setMode("run"); setAddingForRun(false); }
         }} /> : stage === "projects" ? <>
-        <Text style={common.label}>{label("开发电脑")}</Text>
+        <Text style={common.label}>{label("项目所在电脑")}</Text>
         <View style={common.row}>{capable.map((device) => <Action key={device.id} label={device.name} selected={sourceDeviceId === device.id}
           onPress={() => {
             if (device.id === sourceDeviceId) return;
@@ -264,7 +257,7 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
         {sourceDevice && projectField(sourceDevice)}
         {sourceProject && capable.some((item) => item.id !== sourceDeviceId) && <>
           <Text style={common.label}>{label("其他电脑上的同一仓库")}</Text>
-          <Text style={common.muted}>{label("为参与评审或回归的电脑选择对应项目，其余可留空。")}</Text>
+          <Text style={common.muted}>{label("为参与工作流的电脑选择对应项目，其余可留空。")}</Text>
           {capable.filter((item) => item.id !== sourceDeviceId).map(projectField)}
         </>}
         <Action label={label("选择 Bot")} kind="primary" disabled={!sourceProject} onPress={() => setStage("roles")} />
@@ -274,32 +267,19 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
           <Action label={label("更改项目")} kind="quiet" onPress={() => setStage("projects")} />
         </View>
         <Field label={label("任务指令")} multiline maxLength={1300} value={prompt} onChangeText={setPrompt} />
-        {roles.map((role) => {
-          const { bot, device, project, repository } = choices[role];
-          const options = botOptions(role);
-          return <View key={role} style={common.card}>
-            <Text style={common.label}>{label(roleLabels[role])}</Text>
-            <View style={common.row}>
-              {options.map((item) => <Action key={item.id} selected={bot?.id === item.id}
-                label={`${item.name} · ${mapped.find((place) => place.id === item.deviceId)?.name}`}
-                onPress={() => choose((previous) => ({ ...previous, [role]: item.id }))} />)}
-              {!options.length && <Action label={label("添加 Bot")} disabled={!eligibleDevices(role).length} onPress={() => addBot(role)} />}
-            </View>
-            {device && project && <Text style={common.muted}>{project.name}{repository ? " / " + repository : ""}</Text>}
-          </View>;
-        })}
+        <TeamEditor key={sourceKey} api={api} planner={planner} names={Object.fromEntries(mapped.map((d) => [d.id, d.name]))} add={addBot} />
         <Field label={label("模块（可选）")} placeholder={label("整个仓库")} maxLength={512} autoCorrect={false} autoCapitalize="none"
           value={module} onChangeText={setModule} />
         <Field label={label("基线分支或提交")} maxLength={128} autoCorrect={false} autoCapitalize="none" value={baseRef} onChangeText={setBaseRef} />
-        <Action label={label("预览计划")} kind="primary" disabled={!prompt.trim() || roles.some((role) => !choices[role].project)} onPress={makePreview} />
+        <Action label={label("预览计划")} kind="primary" disabled={!prompt.trim() || !planner.profile || !!planner.warning || !planner.steps.length} onPress={makePreview} />
       </>}
     </>}
     {!!error && <Notice message={error} danger />}
   </Dialog>;
 }
 
-function WorkflowBots({ api, bots, devices, editing, setEditing, add, saved }: {
-  api: API; bots: WorkflowBot[]; devices: Device[]; editing?: WorkflowBot; setEditing: (bot?: WorkflowBot) => void;
+function WorkflowBots({ api, bots, catalog, refresh, devices, editing, setEditing, add, saved }: {
+  api: API; bots: WorkflowBot[]; catalog: WorkflowCatalog; refresh: () => void; devices: Device[]; editing?: WorkflowBot; setEditing: (bot?: WorkflowBot) => void;
   add: (role: WorkflowRole) => void; saved: (bot: WorkflowBot, removed?: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -318,7 +298,7 @@ function WorkflowBots({ api, bots, devices, editing, setEditing, add, saved }: {
         await api.removeWorkflowBot(editing.id);
         saved(editing, true);
       } else {
-        const bot = await api.saveWorkflowBot({ ...editing, name: editing.name.trim(), agent: agent!, model: editing.model?.trim(),
+        const bot = await api.saveWorkflowBot({ ...editing, rolePrompt: editing.rolePrompt?.trim() || label(prompts[editing.role]), name: editing.name.trim(), agent: agent!, model: editing.model?.trim(),
           reasoningEffort: agent === "codex" ? editing.reasoningEffort?.trim() : undefined });
         saved(bot);
       }
@@ -334,6 +314,7 @@ function WorkflowBots({ api, bots, devices, editing, setEditing, add, saved }: {
     {bots.map((bot) => <View key={bot.id} style={common.card}>
       <Text style={common.label}>{bot.name} · {label(roleLabels[bot.role])}</Text>
       <Text style={common.muted}>{devices.find((item) => item.id === bot.deviceId)?.name ?? label("需要支持工作流的 Worker")} · {agentLabel(bot.agent)}</Text>
+      <Text style={common.muted}>{modelText(bot) || label("沿用项目默认")}{bot.specialty ? " · " + bot.specialty : ""}</Text>
       <View style={common.row}><Action label={label("编辑")} onPress={() => setEditing(bot)} /></View>
     </View>)}
     <Action label={label("添加 Bot")} disabled={!devices.length} onPress={() => add("develop")} />
@@ -341,18 +322,24 @@ function WorkflowBots({ api, bots, devices, editing, setEditing, add, saved }: {
   const edit = (value: Partial<WorkflowBot>) => setEditing({ ...editing, ...value });
   return <>
     <Field label={label("Bot 名称")} value={editing.name} maxLength={48} onChangeText={(name) => edit({ name })} />
-    <View style={common.row}>{roles.map((role) => <Action key={role} label={label(roleLabels[role])} selected={editing.role === role}
-      onPress={() => edit({ role })} />)}</View>
+    <View style={common.row}>{roles.map((role) => <Action compact key={role} label={label(roleLabels[role])} selected={editing.role === role}
+      onPress={() => edit({ role, rolePrompt: editing.role === role ? editing.rolePrompt : undefined })} />)}</View>
     <Text style={common.label}>{label("电脑")}</Text>
     <View style={common.row}>{devices.map((device) => <Action key={device.id} label={device.name} selected={editing.deviceId === device.id}
       onPress={() => edit({ deviceId: device.id, agent: "", model: "", reasoningEffort: "" })} />)}</View>
     {!!agents.length && <View style={common.row}>{agents.map((id) => <Action key={id} label={agentLabel(id)} selected={agent === id}
       onPress={() => edit({ agent: id, model: "", reasoningEffort: "" })} />)}</View>}
-    {agent && <Field label={label("模型（可选）")} autoCapitalize="none" autoCorrect={false} maxLength={96}
-      value={editing.model ?? ""} onChangeText={(model) => edit({ model, ...(model ? {} : { reasoningEffort: "" }) })} />}
-    {agent === "codex" && !!editing.model && <Field label={label("思考级别（可选）")} autoCapitalize="none" autoCorrect={false} maxLength={32}
-      value={editing.reasoningEffort ?? ""} onChangeText={(reasoningEffort) => edit({ reasoningEffort })} />}
-    <Field label={label("角色指令（可选）")} multiline maxLength={650} value={editing.instructions ?? ""} onChangeText={(instructions) => edit({ instructions })} />
+    {agent && <>
+      <Text style={common.label}>{label("模型与思考级别")}</Text>
+      <WorkflowModelPicker key={editing.deviceId + agent} models={catalog[editing.deviceId]?.[agent]} value={editing}
+        inherit={label("沿用项目默认")} change={(value) => edit({ model: value?.model, reasoningEffort: value?.reasoningEffort })} />
+      <Action compact kind="quiet" label={label("刷新模型")} onPress={refresh} />
+    </>}
+    <Field label={label("专长")} maxLength={100} value={editing.specialty ?? ""} onChangeText={(specialty) => edit({ specialty })} />
+    <Field label={label("Skill 名称")} maxLength={160} value={editing.skills ?? ""} onChangeText={(skills) => edit({ skills })} />
+    <Field label={label("角色指令")} multiline maxLength={500} value={editing.rolePrompt ?? label(prompts[editing.role])} onChangeText={(rolePrompt) => edit({ rolePrompt })} />
+    <Action compact label={label("恢复默认指令")} kind="quiet" onPress={() => edit({ rolePrompt: label(prompts[editing.role]) })} />
+    <Field label={label("补充指令")} multiline maxLength={650} value={editing.instructions ?? ""} onChangeText={(instructions) => edit({ instructions })} />
     {removing && <Notice message={label("删除这个 Bot？")} danger />}
     <View style={common.row}>
       <Action label={label("取消")} kind="quiet" onPress={() => { setEditing(undefined); setRemoving(false); setError(""); }} disabled={busy} />
@@ -403,6 +390,8 @@ export function WorkflowDetail({ api, id, active, onExpired, close, open, openAc
       {run.peerSyncPending && <Notice message={label("workflow_peer_offline")} />}
       <Text accessibilityRole="header" style={common.section}>{run.prompt}</Text>
       <Text style={common.muted}>{label("模块")} {run.module ?? label("整个仓库")} · {label("基线")} {run.baseRef}</Text>
+      {!!run.round && <Text style={common.muted}>{label("第 {p0} 轮", { p0: run.round })}</Text>}
+      {!!run.next && <Action label={label("查看修订工作流")} onPress={() => open("w-" + run.next)} />}
       {!!run.revisionOf && <View style={common.row}>
         <Action label={label("查看原工作流")} kind="quiet" onPress={() => open(`w-${run.revisionOf}`)} />
       </View>}
@@ -416,12 +405,12 @@ export function WorkflowDetail({ api, id, active, onExpired, close, open, openAc
           <Action label={label("查看验收")} onPress={openAcceptance} />
         </View>}
       </View>}
-      {run.steps.map((step) => <WorkflowStepCard key={step.role} step={step} showProgress={!settled} open={() => open(step.sessionId)} />)}
+      {run.steps.map((step) => <WorkflowStepCard key={step.taskId} step={step} showProgress={!settled} open={() => open(step.sessionId)} />)}
       {settled && <View style={common.card}>
         <Text accessibilityRole="header" style={common.label}>{label("汇总")}</Text>
-        {run.steps.map((step) => <View key={step.role} style={common.block}>
+        {run.steps.map((step) => <View key={step.taskId} style={common.block}>
           <View style={common.row}>
-            <Text style={common.text}>{label(roleLabels[step.role])}</Text>
+            <Text style={common.text}>{label(roleLabels[step.role])} · {step.bot}</Text>
             <Status state={step.status} />
           </View>
           {!!step.preview && <Text style={common.muted}>{step.preview}</Text>}
@@ -438,6 +427,8 @@ function Status({ state }: { state: string }) {
 }
 
 function WorkflowStepCard({ step, open, showProgress }: { step: WorkflowStep; open: () => void; showProgress: boolean }) {
+  const [expanded, expand] = useState(false);
+  const system = step.role === "prepare" || step.role === "integrate";
   return <View style={common.card}>
     <View style={common.row}>
       <Text accessibilityRole="header" style={common.label}>{label(roleLabels[step.role])} · {step.bot}</Text>
@@ -445,11 +436,17 @@ function WorkflowStepCard({ step, open, showProgress }: { step: WorkflowStep; op
       {!step.online && ["queued", "dispatching", "claimed", "running"].includes(step.status) &&
         <Chip tone="warn">{label("等待电脑连线")}</Chip>}
     </View>
-    <Text style={common.muted}>{step.device} · {agentLabel(step.agent)} · {step.project}{step.repository ? ` / ${step.repository}` : ""}</Text>
+    <Text style={common.muted}>{step.device} · {system ? "Git" : agentLabel(step.agent)} · {step.project}{step.repository ? ` / ${step.repository}` : ""}</Text>
+    {!!step.model && <Text style={common.muted}>{modelText(step)}</Text>}
+    {!!step.started && !!step.updated && <Text style={common.muted}>{Math.max(0, ((step.status === "running" ? Date.now() : step.updated) - step.started) / 1000).toFixed(1)} s</Text>}
+    {!system && !!step.prompt && <>
+      <Action compact kind="quiet" label={label("任务指令")} onPress={() => expand(!expanded)} />
+      {expanded && <Text selectable style={common.text}>{step.prompt}</Text>}
+    </>}
     {step.checkedCommit && <Text selectable style={common.code}>{label("已核对提交")} {step.checkedCommit}</Text>}
     {!!step.detail && <Notice message={label(step.detail)} danger={step.status === "failed"} />}
     {showProgress && !!step.preview && <Text style={common.text} numberOfLines={4}>{step.preview}</Text>}
-    {step.status !== "pending" && step.status !== "skipped" && <View style={common.row}>
+    {!system && step.status !== "pending" && step.status !== "skipped" && <View style={common.row}>
       <Action label={label("打开步骤会话")} onPress={open} />
     </View>}
   </View>;

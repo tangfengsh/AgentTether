@@ -53,10 +53,10 @@ func (s *Server) ownsWorkflow(id string) bool {
 // Each verified step must be present, even when the run header has already
 // arrived on a different replica page.
 const workflowAcceptable = `
- FROM workflow_runs g JOIN workflow_steps dev ON dev.run_id=g.id AND dev.role='develop'
+ FROM workflow_runs g JOIN workflow_steps dev ON dev.run_id=g.id AND dev.role IN ('develop','s000')
  WHERE g.status='completed' AND g.candidate<>''
  AND (SELECT count(*) FROM workflow_steps step JOIN tasks t ON t.id=step.task_id
- WHERE step.run_id=g.id AND t.status='completed' AND step.checked_commit=g.candidate)=3`
+ WHERE step.run_id=g.id AND t.status='completed' AND (step.checked_commit=g.candidate OR (json_extract(step.checkout,'$.pre')=1 AND step.checked_commit=g.base) OR (json_extract(step.checkout,'$.partial')=1 AND step.checked_commit<>'')))=json_array_length(g.request,'$.steps')`
 
 const workflowDecisionMatch = `json_extract(e.body,'$.id')='` + workflowDecisionEventID + `'
  AND json_extract(e.body,'$.toolTarget')=g.candidate`
@@ -216,6 +216,9 @@ func createWorkflowRevision(ctx context.Context, tx *sql.Tx, source, raw, space,
 	}
 	hash := sha256.Sum256([]byte(source + "\x00" + decision.Candidate))
 	plan.ID = "workflow-" + workflowOwner(source) + "-rev-" + protocol.Encode(hash[:])
+	if plan.Version == 2 {
+		plan.Round++
+	}
 	plan.SpaceID, plan.BaseRef = space, decision.Candidate
 	plan.Revision = &workflowRevisionSource{Previous: source, Original: original}
 	body, err := json.Marshal(plan)
@@ -251,7 +254,7 @@ func createWorkflowRevision(ctx context.Context, tx *sql.Tx, source, raw, space,
 		return "", "", err
 	}
 	rows.Close()
-	if len(steps) != len(workflowRoles) {
+	if len(steps) != len(plan.Steps) {
 		return "", "", errWorkflowProject
 	}
 	if err := activeSpace(ctx, tx, space); err != nil {
@@ -264,6 +267,15 @@ func createWorkflowRevision(ctx context.Context, tx *sql.Tx, source, raw, space,
  VALUES(?,?,?,?,'queued',?,?)`, plan.ID, space, body, title, now, now); err != nil {
 		return "", "", err
 	}
+	var originalBase string
+	if plan.Version == 2 {
+		if err := tx.QueryRowContext(ctx, "SELECT base FROM workflow_runs WHERE id=?", original).Scan(&originalBase); err != nil {
+			return "", "", err
+		}
+		if originalBase == plan.BaseRef {
+			originalBase = ""
+		}
+	}
 	var developer string
 	for _, step := range steps {
 		if err := workflowDevice(ctx, tx, step.task.DeviceID, space, step.task.Agent); err != nil {
@@ -274,8 +286,11 @@ func createWorkflowRevision(ctx context.Context, tx *sql.Tx, source, raw, space,
 			return "", "", err
 		}
 		step.checkout.RunID = plan.ID
+		step.checkout.OriginalBase = originalBase
+		step.checkout.BaseTask = ""
 		step.checkout.BaseRef, step.checkout.Base, step.checkout.Commit = "", "", ""
-		if step.checkout.Role == protocol.WorkflowDevelop {
+		step.checkout.Handoff, step.checkout.Merge = "", ""
+		if step.checkout.Seed || step.checkout.Slot == "" && step.checkout.Role == protocol.WorkflowDevelop {
 			step.checkout.BaseRef = plan.BaseRef
 			developer = step.task.DeviceID
 		}

@@ -561,7 +561,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 		}
 		for _, e := range msg.Events {
 			switch e.Kind {
-			case "approval", "approval_closed", "completed", "failed", "stopped", "interrupted", "turn_completed":
+			case "approval", "approval_closed", "completed", "failed", "stopped", "interrupted", "turn_completed", "local_approval_resolved", "desktop_approval_result":
 				s.overview.approvals.Add(1)
 			}
 			if e.Workflow != nil || isWorkflowTaskID(e.TaskID) {
@@ -627,6 +627,11 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 			return response, err
 		}
 	}
+	if msg.TeamWorkflows && s.teamEnabled() {
+		if err := saveWorkflowAgent(ctx, tx, device, msg.ClaudeModels); err != nil {
+			return response, err
+		}
+	}
 	if msg.CodexModels != nil {
 		if err := saveCodexModels(ctx, tx, device, *msg.CodexModels); err != nil {
 			return response, err
@@ -647,12 +652,12 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 		}
 		for _, r := range msg.TaskReceipts {
 			job := r.Dispatch
-			if !r.BundleAvailable || r.State != "completed" || job.Workflow == nil || job.Workflow.Role != protocol.WorkflowDevelop {
+			if !r.BundleAvailable || r.State != "completed" || job.Workflow == nil || job.Workflow.Role != protocol.WorkflowDevelop && !job.Workflow.Seed {
 				continue
 			}
 			var missing bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND device_id=? AND status IN ('queued','dispatching','claimed','running')
-     AND NOT EXISTS(SELECT 1 FROM workflow_bundles WHERE run_id=?))`, job.TaskID, device, job.Workflow.RunID).Scan(&missing); err != nil {
+     AND NOT EXISTS(SELECT 1 FROM workflow_bundles WHERE run_id=?) AND NOT EXISTS(SELECT count(*) FROM workflow_parts WHERE task_id=? HAVING count(*)=max(parts)))`, job.TaskID, device, job.Workflow.RunID, job.TaskID).Scan(&missing); err != nil {
 				return response, err
 			}
 			if missing {
@@ -672,6 +677,11 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 	}
 	if msg.WorkflowTasks {
 		if err := reconcileWorkflowReceipts(ctx, tx, device, msg.TaskReceipts); err != nil {
+			return response, err
+		}
+	}
+	if msg.TeamWorkflows && (len(msg.Events) > 0 || len(msg.TaskReceipts) > 0) {
+		if err := s.scheduleDeviceTeams(ctx, tx, device); err != nil {
 			return response, err
 		}
 	}
@@ -756,7 +766,7 @@ func applyWorkerEventMode(ctx context.Context, tx *sql.Tx, device string, e prot
 	}
 	if paired && isWorkflowTaskID(e.TaskID) {
 		var complete bool
-		if err := tx.QueryRowContext(ctx, `SELECT count(*)=3 FROM workflow_steps WHERE run_id=(SELECT run_id FROM workflow_steps WHERE task_id=?)`, e.TaskID).Scan(&complete); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*)=json_array_length(g.request,'$.steps') FROM workflow_steps w JOIN workflow_runs g ON g.id=w.run_id WHERE w.run_id=(SELECT run_id FROM workflow_steps WHERE task_id=?)`, e.TaskID).Scan(&complete); err != nil {
 			return err
 		}
 		if !complete {
@@ -922,6 +932,15 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 	if msg.Workflow != nil {
 		allowed, err = workflowAssignment(ctx, tx, msg.TaskID)
 		detail = "workflow_assignment_unavailable"
+		if err == nil && allowed && msg.Workflow.Slot != "" && msg.Workflow.Model != "" {
+			err = checkWorkflowModel(ctx, tx, device, msg.Agent, workflowModel{msg.Workflow.Model, msg.Workflow.ReasoningEffort})
+			if errors.Is(err, errWorkflowWorker) {
+				return nil, nil
+			}
+			if errors.Is(err, errWorkflowModel) {
+				allowed, err, detail = false, nil, errWorkflowModel.Error()
+			}
+		}
 	} else {
 		allowed, err = deviceCanDispatch(ctx, tx, device, msg.Agent)
 	}
@@ -932,7 +951,16 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 		if err := setTaskStatus(ctx, tx, msg.TaskID, "failed"); err != nil {
 			return nil, err
 		}
-		return nil, appendEvent(ctx, tx, protocol.Event{TaskID: msg.TaskID, Kind: "failed", Text: detail})
+		if err = appendEvent(ctx, tx, protocol.Event{TaskID: msg.TaskID, Kind: "failed", Text: detail}); err != nil {
+			return nil, err
+		}
+		if msg.Workflow != nil && msg.Workflow.Slot != "" {
+			if _, err = tx.ExecContext(ctx, `UPDATE tasks SET status='skipped',updated_at=? WHERE status='pending' AND id IN (SELECT task_id FROM workflow_steps WHERE run_id=?)`, time.Now().UnixMilli(), msg.Workflow.RunID); err != nil {
+				return nil, err
+			}
+			return nil, refreshWorkflowStatus(ctx, tx, msg.Workflow.RunID, time.Now().UnixMilli())
+		}
+		return nil, nil
 	}
 	if err := setTaskStatus(ctx, tx, msg.TaskID, "dispatching"); err != nil {
 		return nil, err

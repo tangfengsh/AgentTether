@@ -13,6 +13,8 @@ const DesktopApprovalTool = "desktopApproval"
 const DesktopCommandApprovalTool = "desktopCommandApproval"
 
 type DesktopDecision struct {
+	TurnID     string `json:"turnId,omitempty"`
+	Answer     string `json:"answer,omitempty"`
 	ApprovalID string `json:"approvalId"`
 	ThreadID   string `json:"threadId"`
 	ProjectID  string `json:"projectId"`
@@ -179,6 +181,7 @@ func ReplyDeliveryEvent(kind string) bool {
 }
 
 type CodexModel struct {
+	Default                bool     `json:"default,omitempty"`
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`
 	Images                 bool     `json:"images"`
@@ -212,6 +215,7 @@ func SplitReplyModel(stored string) (model, effort string) {
 const CodexReplyMessagePrefix = "agenttether:"
 
 type Approval struct {
+	Tool           string     `json:"tool,omitempty"`
 	SessionID      string     `json:"sessionId"`
 	DeviceID       string     `json:"deviceId"`
 	ProjectID      string     `json:"projectId"`

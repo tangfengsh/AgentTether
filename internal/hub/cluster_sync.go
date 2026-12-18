@@ -55,6 +55,7 @@ type hubCluster struct {
 	join              hubJoinWindowState
 	peerSpaces        atomic.Bool
 	peerWorkflows     atomic.Bool
+	peerTeams         atomic.Bool
 	peerSkills        atomic.Bool
 	exchange          sync.Mutex
 	workersMu         sync.Mutex
@@ -71,6 +72,7 @@ type replicaExchange struct {
 	Changes         []replicaChange        `json:"changes,omitempty"`
 	Workers         []string               `json:"workers,omitempty"`
 	Spaces          bool                   `json:"spaces,omitempty"`
+	Teams           bool                   `json:"teams,omitempty"`
 	Workflows       bool                   `json:"workflows,omitempty"`
 	Skills          bool                   `json:"skills,omitempty"`
 	Backlog         int64                  `json:"backlog,omitempty"`
@@ -174,7 +176,7 @@ func (s *Server) clusterProfile() *protocol.HubProfile {
 
 func (s *Server) readReplicaExchange(ctx context.Context) (replicaExchange, error) {
 	c := s.cluster
-	x := replicaExchange{Pair: c.pair.ID, Node: c.options.Node, Spaces: true, Workflows: true, Skills: true}
+	x := replicaExchange{Pair: c.pair.ID, Node: c.options.Node, Spaces: true, Teams: true, Workflows: true, Skills: true}
 	if c.options.Node == protocol.HomeHub {
 		x.SlowSQLiteWrite = s.lastSlowSQLiteWrite.Load()
 		x.SlowRead = s.lastSlowRead.Load()
@@ -249,6 +251,7 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 	if err = tx.QueryRowContext(ctx, "SELECT received,acknowledged,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='hub_cluster_log'),0) FROM hub_cluster_state WHERE id=1").Scan(&receiving, &acknowledged, &issued); err != nil {
 		return err
 	}
+	c.peerTeams.Store(x.Teams)
 	if x.Through > issued || x.Through < acknowledged {
 		return errors.New("peer checkpoint is incompatible with the local database")
 	}
@@ -351,6 +354,11 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE hub_cluster_state SET applying=0,received=?,acknowledged=?,clock=MAX(clock,?) WHERE id=1", receiving, x.Through, clock); err != nil {
 		return err
+	}
+	for run := range changedRuns {
+		if err = s.scheduleTeam(ctx, tx, run); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err

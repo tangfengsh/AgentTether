@@ -72,7 +72,27 @@ test("Windows desktop paired at standby uses the primary and keeps its public lo
   await console.getByRole("button", { name: "设置", exact: true }).click();
   await console.getByRole("button", { name: "配对桌面版", exact: true }).click();
   await console.getByRole("button", { name: "生成配对链接", exact: true }).click();
-  const grant = await console.getByLabel("桌面配对链接").inputValue();
+  const field = console.getByLabel("桌面配对链接");
+  const publicGrant = await field.inputValue();
+  expect(new URL(publicGrant).origin).toBe(office);
+  await console.getByRole("button", { name: "管理地址", exact: true }).click();
+  await expect(field).toHaveCount(0);
+  await console.getByRole("button", { name: "生成配对链接", exact: true }).click();
+  const grant = await field.inputValue();
+  expect(new URL(grant).origin).toBe(management);
+  const publicPage = await browser.newPage({ locale: "zh-CN", ignoreHTTPSErrors: true });
+  await publicPage.goto(office + "/?desktop=windows&hub=stay");
+  const input = publicPage.getByTestId("desktop-pair-link");
+  await input.fill(grant);
+  await publicPage.getByRole("button", { name: "使用链接" }).click();
+  await expect(publicPage.getByText(/地址不匹配/)).toContainText(office);
+  await input.fill(publicGrant);
+  await publicPage.getByRole("button", { name: "使用链接" }).click();
+  await publicPage.getByRole("button", { name: "确认登录" }).click();
+  await expect(publicPage.getByRole("heading", { name: "最近会话" })).toBeVisible();
+  await publicPage.reload();
+  await expect(publicPage.getByRole("heading", { name: "最近会话" })).toBeVisible();
+  await publicPage.close();
   await issuer.close();
   await page.goto(management + "/?desktop=windows");
   await expect(page.getByTestId("desktop-pair-link")).toBeVisible();
@@ -261,14 +281,13 @@ test("paired mobile launcher keeps its login and selected space through public H
 
   await test.step("Hide revoked Workers from the computers page", async () => {
     const overviewURL = (url: URL) => url.pathname === "/v1/app/devices" && url.searchParams.get("view") === "overview";
-    const addRevoked = async (route: Route) => {
-      const response = await route.fetch();
-      if (!response.ok()) return route.fulfill({ response });
-      const data = await response.json();
-      return route.fulfill({ response, json: { ...data, devices: [...data.devices, {
-        id: "revoked-test-worker", name: "Revoked test Worker", platform: "darwin", online: false, revoked: true, projects: [],
-      }] } });
-    };
+    // Fetch the fixture before interception so navigation cannot cancel an in-flight route.fetch().
+    const overview = await page.request.get(home + "/v1/app/devices?view=overview");
+    expect(overview.ok()).toBeTruthy();
+    const data = await overview.json();
+    const addRevoked = (route: Route) => route.fulfill({ json: { ...data, devices: [...data.devices, {
+      id: "revoked-test-worker", name: "Revoked test Worker", platform: "darwin", online: false, revoked: true, projects: [],
+    }] } });
     await page.route(overviewURL, addRevoked);
     try {
       await page.reload();
