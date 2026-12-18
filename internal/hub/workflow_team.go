@@ -115,6 +115,9 @@ func teamPrompt(p workflowRequest, step workflowSelection, b workflowBot) string
 			text += "\n[" + part.name + "] " + part.value
 		}
 	}
+	if b.Role == protocol.WorkflowReview || b.Role == protocol.WorkflowRegression {
+		text += "\n[Verification] First run git rev-parse HEAD and compare with the Worker’s Initial commit. Start the report with its short hash. Recheck in this checkout only. Never switch revisions, extract older files or reuse previous conclusions."
+	}
 	return text
 }
 
@@ -123,10 +126,20 @@ type teamStep struct {
 	cfg                                       protocol.WorkflowTask
 }
 
+// Use the same final response for handoffs and previews. Keep the footer intact
+// until after fragments are assembled, even for streaming models.
+const workflowOutputSQL = `COALESCE((SELECT substr(trim(group_concat(fragment,'' ORDER BY seq)),-6000) FROM (
+			SELECT e.seq,json_extract(e.body,'$.text') AS fragment FROM task_events e
+			WHERE e.task_id=t.id AND json_extract(e.body,'$.kind')='output'
+				AND e.seq>COALESCE((SELECT MAX(n.seq) FROM task_events n WHERE n.task_id=t.id
+					AND json_extract(n.body,'$.kind') IN ('running','tool','user_message')),0)
+			ORDER BY e.seq DESC LIMIT 160
+		)),'')`
+
 func readTeamSteps(ctx context.Context, tx *sql.Tx, run string) ([]teamStep, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT t.id,s.bot_name,t.status,s.checked_commit,s.checkout,
  COALESCE((SELECT json_extract(body,'$.text') FROM task_events WHERE task_id=t.id AND json_extract(body,'$.kind')='failed' ORDER BY seq DESC LIMIT 1),''),
- COALESCE((SELECT group_concat(txt,'' ORDER BY seq) FROM (SELECT seq,substr(json_extract(body,'$.text'),-1000) txt FROM task_events WHERE task_id=t.id AND json_extract(body,'$.kind')='output' ORDER BY seq DESC LIMIT 16)),'')
+ `+workflowOutputSQL+`
  FROM workflow_steps s JOIN tasks t ON t.id=s.task_id WHERE s.run_id=? ORDER BY s.role`, run)
 	if err != nil {
 		return nil, err
@@ -153,13 +166,28 @@ func tailBytes(text string, n int) string {
 	}
 	return strings.ToValidUTF8(text[len(text)-n:], "")
 }
+
+// Strip the machine-readable footer before sharing evidence with another Bot.
+func workflowEvidence(summary string) string {
+	// Replica batches can expose a terminal task before the last streamed
+	// fragments arrive. Never forward even part of a previous commit footer.
+	lines := strings.Split(strings.TrimSpace(summary), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "AT_WORKFLOW_") {
+			lines = lines[:i]
+			break
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
 func teamReport(steps []teamStep, budget int, failures bool) string {
 	parts := []string{}
 	for _, step := range steps {
 		if (failures && step.state != "failed") || (!failures && step.state != "completed") || step.cfg.Seed || step.cfg.Merge != "" {
 			continue
 		}
-		parts = append(parts, step.name+" ("+step.cfg.Role+") "+strings.TrimSpace(step.summary))
+		parts = append(parts, step.name+" ("+step.cfg.Role+") "+workflowEvidence(step.summary))
 	}
 	if len(parts) == 0 {
 		return ""

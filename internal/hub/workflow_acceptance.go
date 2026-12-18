@@ -294,7 +294,11 @@ func createWorkflowRevision(ctx context.Context, tx *sql.Tx, source, raw, space,
 			step.checkout.BaseRef = plan.BaseRef
 			developer = step.task.DeviceID
 		}
-		step.task.Prompt = "Requested changes to candidate " + decision.Candidate + ":\n" + decision.Note +
+		heading := "Requested changes to candidate " + decision.Candidate + ":"
+		if step.checkout.Role == protocol.WorkflowReview || step.checkout.Role == protocol.WorkflowRegression {
+			heading = "[Historical feedback only. Recheck the new candidate identified by the Worker’s Initial commit.]"
+		}
+		step.task.Prompt = heading + "\n" + decision.Note +
 			"\n\n[Original task]\n" + step.task.Prompt
 		if err := insertWorkflowTask(ctx, tx, step.checkout, step.task, step.bot, workspace, now); err != nil {
 			return "", "", err

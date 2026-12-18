@@ -123,6 +123,9 @@ func main() {
 					if role == "review" && strings.Contains(p.Input[0].Text, "defective") {
 						verdict = "Missing value.\nAT_WORKFLOW_DEFECT"
 					}
+					if role == "review" || role == "regression" {
+						verdict = strings.Replace(verdict, "\nAT_WORKFLOW_", "\nAT_WORKFLOW_COMMIT "+strings.TrimSpace(string(checkout))+"\nAT_WORKFLOW_", 1)
+					}
 					event("item/agentMessage/delta", map[string]any{"turnId": "test-turn", "delta": verdict})
 					event("turn/completed", map[string]any{"turn": turn("completed")})
 					continue

@@ -249,11 +249,17 @@ func workflowInstructions(spec protocol.WorkflowTask, ws workflowWorkspace) stri
 	if spec.Slot != "" && (spec.Role == protocol.WorkflowReview || spec.Role == protocol.WorkflowRegression) {
 		verdict += " Only for a confirmed code defect, give reproducible evidence and end with AT_WORKFLOW_DEFECT instead of AT_WORKFLOW_FAIL. Missing tools, permissions, or environment problems are never confirmed defects."
 	}
+	if spec.Role == protocol.WorkflowReview || spec.Role == protocol.WorkflowRegression {
+		prefix += "First run git rev-parse HEAD here. It must equal the Initial commit above. Start your report with the short HEAD hash. " +
+			"Recheck this HEAD from scratch, including after rework. Previous feedback and upstream reports are context only. " +
+			"Do not switch revisions, extract other versions or reuse prior results. If HEAD differs or cannot be verified, stop and report AT_WORKFLOW_FAIL. "
+		verdict += " Immediately before the final verdict line, write AT_WORKFLOW_COMMIT followed by a space and the full hash printed by git rev-parse HEAD on its own line. Use plain text without backticks."
+	}
 	switch spec.Role {
 	case protocol.WorkflowDevelop:
 		return prefix + "Implement the requested change. Leave the changes in this checkout for the Worker to create and transfer the local candidate commit. Summarize what changed."
 	case protocol.WorkflowReview:
-		return prefix + "Review the exact candidate against base " + ws.base + ". Keep source files unchanged. Report any blocking findings with file references. " + verdict
+		return prefix + "Review HEAD using " + ws.base + " only as the left side of the diff. Keep source files unchanged. Report any blocking findings with file references. " + verdict
 	case protocol.WorkflowRegression:
 		return prefix + "Run the relevant regression tests for this exact candidate. Keep source files unchanged. Report the commands run, results and any report file paths. " + verdict
 	default:
@@ -281,15 +287,24 @@ func (w *taskWorker) completeWorkflowTask(ctx context.Context, job protocol.Disp
 	if err != nil || len(modified) != 0 {
 		return protocol.WorkflowResult{}, errors.New("workflow_check_modified_files")
 	}
-	lastLine := strings.TrimSpace(report)
-	if offset := strings.LastIndexByte(lastLine, '\n'); offset >= 0 {
-		lastLine = strings.TrimSpace(lastLine[offset+1:])
+	return workflowVerdict(*job.Workflow, ws, report)
+}
+
+func workflowVerdict(spec protocol.WorkflowTask, ws workflowWorkspace, report string) (protocol.WorkflowResult, error) {
+	lines := strings.Split(strings.TrimSpace(report), "\n")
+	lastLine := strings.TrimSpace(lines[len(lines)-1])
+	check := spec.Role == protocol.WorkflowReview || spec.Role == protocol.WorkflowRegression
+	// Both accepting and requesting rework depend on this exact candidate.
+	if check && (lastLine == "AT_WORKFLOW_PASS" || lastLine == "AT_WORKFLOW_DEFECT") {
+		if len(lines) < 2 || strings.TrimSpace(lines[len(lines)-2]) != "AT_WORKFLOW_COMMIT "+ws.commit {
+			return protocol.WorkflowResult{}, errors.New("workflow_unverified_commit")
+		}
 	}
 	switch lastLine {
 	case "AT_WORKFLOW_PASS":
 		return protocol.WorkflowResult{Base: ws.base, Commit: ws.commit}, nil
 	case "AT_WORKFLOW_DEFECT":
-		if job.Workflow.Slot != "" && (job.Workflow.Role == protocol.WorkflowReview || job.Workflow.Role == protocol.WorkflowRegression) {
+		if spec.Slot != "" && check {
 			return protocol.WorkflowResult{}, errors.New("workflow_defect")
 		}
 		return protocol.WorkflowResult{}, errors.New("workflow_check_failed")

@@ -126,7 +126,7 @@ El conector sale desde el Hub privado hacia la pasarela por WSS en el puerto 443
 
 ## Flujos con varios bots
 
-Actualiza los Hubs y Workers. En el móvil o escritorio, abre la orquestación de tareas y vincula los proyectos Git con el mismo commit de base. Elige una plantilla y uno o varios bots por etapa. Los equipos pueden trabajar en paralelo y cada Worker ejecuta una tarea a la vez. Guarda el equipo, las instrucciones de rol y los valores del proyecto. La selección de modelo sigue el orden de tarea, bot, proyecto y agente. Revisa el plan antes de iniciar. Los defectos de código confirmados permiten de 0 a 3 revisiones automáticas antes de la aceptación manual. Consulta la [guía completa](README.md#multi-bot-workflows).
+Actualiza los Hubs y Workers. En el móvil o escritorio, abre la orquestación de tareas y vincula los proyectos Git con el mismo commit de base. Elige una plantilla y uno o varios bots por etapa. Los equipos pueden trabajar en paralelo y cada Worker ejecuta una tarea a la vez. Guarda el equipo, las instrucciones de rol y los valores del proyecto. La selección de modelo sigue el orden de tarea, bot, proyecto y agente. Revisa el plan antes de iniciar. Los defectos de código confirmados permiten de 0 a 3 revisiones automáticas antes de la aceptación manual. Tras cada corrección se repiten la revisión y las pruebas en el nuevo commit. El Worker detiene el flujo si un informe de aprobación o defecto omite el hash completo de HEAD o indica otro commit. Consulta la [guía completa](README.md#multi-bot-workflows).
 
 ## Alta disponibilidad con dos Hubs
 

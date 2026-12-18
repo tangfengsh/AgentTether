@@ -84,6 +84,14 @@ for (const width of [390, 1240]) {
     await page.getByLabel("Bot 名称").fill("Developer");
     const prompt = page.getByLabel("角色指令", { exact: true });
     await expect(prompt).toHaveValue(/验收标准/);
+    for (const role of ["Reviewer · 代码评审", "QA · 测试工程师"]) {
+      await button(role).click();
+      await expect(prompt).toHaveValue(/git rev-parse HEAD.*返工后/);
+      await prompt.fill("custom check");
+      await button("恢复默认指令").click();
+      await expect(prompt).toHaveValue(/git rev-parse HEAD.*返工后/);
+    }
+    await button("DEV · 开发工程师").click();
     await prompt.fill("custom instruction");
     await button("恢复默认指令").click();
     await expect(prompt).toHaveValue(/验收标准/);

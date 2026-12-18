@@ -53,3 +53,27 @@ func TestTeamPromptAndReports(t *testing.T) {
 		t.Fatal("incorrect handoff")
 	}
 }
+
+func TestWorkflowCheckHandoff(t *testing.T) {
+	for _, role := range []string{protocol.WorkflowReview, protocol.WorkflowRegression} {
+		prompt := teamPrompt(workflowRequest{}, workflowSelection{}, workflowBot{Role: role, RolePrompt: "Custom instructions"})
+		if !strings.Contains(prompt, "Custom instructions") || !strings.Contains(prompt, "git rev-parse HEAD") {
+			t.Fatal(prompt)
+		}
+	}
+	feedback := "Expected 0, got 5.\r\nAT_WORKFLOW_COMMIT " + strings.Repeat("a", 40) + "\r\nAT_WORKFLOW_DEFECT\r\n"
+	report := teamReport([]teamStep{{state: "failed", name: "QA", summary: feedback}}, 1800, true)
+	if !strings.Contains(report, "Expected 0, got 5.") || strings.Contains(report, "AT_WORKFLOW_") {
+		t.Fatal(report)
+	}
+}
+
+func TestWorkflowPartialFooter(t *testing.T) {
+	const finding = "Expected 0, got 5."
+	footer := "AT_WORKFLOW_COMMIT " + strings.Repeat("a", 40) + "\nAT_WORKFLOW_DEFECT"
+	for end := len("AT_WORKFLOW_"); end <= len(footer); end++ {
+		if got := workflowEvidence(finding + "\n" + footer[:end]); got != finding {
+			t.Fatalf("footer prefix %d leaked: %q", end, got)
+		}
+	}
+}

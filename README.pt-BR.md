@@ -126,7 +126,7 @@ O conector do Hub privado abre uma conexão de saída WSS na porta 443 do gatewa
 
 ## Fluxos com vários bots
 
-Atualize os Hubs e Workers. No celular ou desktop, abra a orquestração de tarefas e mapeie os projetos Git com o mesmo commit base. Escolha um modelo de fluxo e um ou mais bots por etapa. Os computadores podem trabalhar em paralelo e cada Worker executa uma tarefa por vez. Salve a equipe, as instruções por função e os padrões do projeto. A escolha do modelo segue a ordem de tarefa, bot, projeto e agente. Confira o plano antes de iniciar. Defeitos de código confirmados permitem de 0 a 3 revisões automáticas antes da aprovação manual. Veja o [guia completo](README.md#multi-bot-workflows).
+Atualize os Hubs e Workers. No celular ou desktop, abra a orquestração de tarefas e mapeie os projetos Git com o mesmo commit base. Escolha um modelo de fluxo e um ou mais bots por etapa. Os computadores podem trabalhar em paralelo e cada Worker executa uma tarefa por vez. Salve a equipe, as instruções por função e os padrões do projeto. A escolha do modelo segue a ordem de tarefa, bot, projeto e agente. Confira o plano antes de iniciar. Defeitos de código confirmados permitem de 0 a 3 revisões automáticas antes da aprovação manual. A cada correção, a revisão e os testes são refeitos no novo commit. O Worker interrompe o fluxo se um relatório de aprovação ou defeito omitir o hash completo de HEAD ou indicar outro commit. Veja o [guia completo](README.md#multi-bot-workflows).
 
 ## Alta disponibilidade com dois Hubs
 

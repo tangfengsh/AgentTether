@@ -202,7 +202,7 @@ func runWorkflowTest(t *testing.T, team bool) {
 	}
 	var revision struct {
 		Status, Base, Candidate, RevisionOf string
-		Steps                               []struct{ CheckedCommit string }
+		Steps                               []struct{ CheckedCommit, Role, Prompt string }
 	}
 	for {
 		request(http.MethodGet, "/workflows/"+decision.RevisionID, nil, cookie, http.StatusOK, &revision)
@@ -222,6 +222,11 @@ func runWorkflowTest(t *testing.T, team bool) {
 		t.Fatalf("revision did not start from the reviewed commit: %+v", revision)
 	}
 	for _, step := range revision.Steps {
+		if step.Role == protocol.WorkflowReview || step.Role == protocol.WorkflowRegression {
+			if !strings.Contains(step.Prompt, feedback) || !strings.Contains(step.Prompt, "Historical feedback") || strings.Contains(step.Prompt, run.Candidate) {
+				t.Fatalf("revision check must distinguish feedback from the new target: %s", step.Prompt)
+			}
+		}
 		if step.CheckedCommit != revision.Candidate {
 			t.Fatalf("revision check used a different commit: %+v", revision)
 		}
@@ -440,4 +445,39 @@ func testTeam(t *testing.T, ctx context.Context, server *httptest.Server, cookie
 		t.Fatalf("QA only: %+v", qa)
 	}
 	request("POST", "/workflows/workflow-qa/acceptance", map[string]string{"candidate": qa.Candidate, "decision": "accepted"}, cookie, 200, nil)
+}
+
+func TestWorkflowCheckEvidence(t *testing.T) {
+	ws := workflowWorkspace{base: strings.Repeat("a", 40), commit: strings.Repeat("b", 40)}
+	for _, role := range []string{protocol.WorkflowReview, protocol.WorkflowRegression} {
+		spec := protocol.WorkflowTask{Role: role, Slot: "02"}
+		instructions := workflowInstructions(spec, ws)
+		for _, want := range []string{"git rev-parse HEAD", "Initial commit: " + ws.commit, "AT_WORKFLOW_COMMIT", "Do not switch revisions"} {
+			if !strings.Contains(instructions, want) {
+				t.Errorf("%s missing %s", role, want)
+			}
+		}
+		for _, test := range []struct{ hash, verdict, failure string }{
+			{ws.commit, "PASS", ""},
+			{ws.commit, "DEFECT", "workflow_defect"},
+			{ws.base, "PASS", "workflow_unverified_commit"},
+			{ws.base, "DEFECT", "workflow_unverified_commit"},
+			{ws.commit[:8], "PASS", "workflow_unverified_commit"},
+			{"", "PASS", "workflow_unverified_commit"},
+			{"", "FAIL", "workflow_check_failed"},
+		} {
+			report := "Old context " + ws.base + "\r\n"
+			if test.hash != "" {
+				report += "AT_WORKFLOW_COMMIT " + test.hash + "\r\n"
+			}
+			result, err := workflowVerdict(spec, ws, report+"AT_WORKFLOW_"+test.verdict+"\r\n")
+			if test.failure == "" {
+				if err != nil || result.Commit != ws.commit {
+					t.Errorf("%s valid check: %+v %v", role, result, err)
+				}
+			} else if err == nil || err.Error() != test.failure || result.Commit != "" {
+				t.Errorf("%s %+v: %+v %v", role, test, result, err)
+			}
+		}
+	}
 }

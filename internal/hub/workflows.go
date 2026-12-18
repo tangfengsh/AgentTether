@@ -607,13 +607,7 @@ func (s *Server) readWorkflow(ctx context.Context, id string) (workflowRun, erro
 		COALESCE(json_extract(s.checkout,'$.repository'),''),t.status,s.checked_commit,
 		COALESCE((SELECT json_extract(e.body,'$.text') FROM task_events e
 			WHERE e.task_id=t.id AND json_extract(e.body,'$.kind') IN ('failed','stopped','unknown') ORDER BY seq DESC LIMIT 1),''),
-		COALESCE((SELECT substr(trim(group_concat(fragment,'' ORDER BY seq)),1,640) FROM (
-			SELECT e.seq,json_extract(e.body,'$.text') AS fragment FROM task_events e
-			WHERE e.task_id=t.id AND json_extract(e.body,'$.kind')='output'
-				AND e.seq>COALESCE((SELECT MAX(n.seq) FROM task_events n WHERE n.task_id=t.id
-					AND json_extract(n.body,'$.kind') IN ('running','tool','user_message')),0)
-			ORDER BY e.seq DESC LIMIT 160
-		)),'')
+		`+workflowOutputSQL+`
 		FROM workflow_steps s JOIN tasks t ON t.id=s.task_id JOIN task_execution x ON x.task_id=t.id JOIN devices d ON d.id=t.device_id
 		WHERE s.run_id=? ORDER BY CASE s.role WHEN 'develop' THEN 1 WHEN 'review' THEN 2 ELSE 3 END,s.role`, id)
 	if err != nil {
@@ -637,7 +631,10 @@ func (s *Server) readWorkflow(ctx context.Context, id string) (workflowRun, erro
 		}
 		step.Prompt += cfg.Handoff
 		step.SessionID = protocol.ManagedSessionID(step.TaskID)
-		step.Preview = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(step.Preview), "AT_WORKFLOW_PASS"), "AT_WORKFLOW_FAIL"), "AT_WORKFLOW_DEFECT"))
+		step.Preview = workflowEvidence(step.Preview)
+		if preview := []rune(step.Preview); len(preview) > 640 {
+			step.Preview = string(preview[:640])
+		}
 		run.Steps = append(run.Steps, step)
 	}
 	err = rows.Err()
