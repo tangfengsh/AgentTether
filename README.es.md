@@ -30,6 +30,12 @@ Solo puedes acceder a `https://localhost:19443` desde este equipo. Inicia sesió
 
 En el teléfono o el ordenador, abre **Approvals** o elige **View question** en la conversación original. Selecciona una opción o escribe tu respuesta y pulsa **Submit answer** para cada pregunta. El Worker comprueba que la conversación admita respuestas remotas y que la pregunta siga pendiente. La respuesta se envía solo al turno original, sin iniciar otro turno ni aprobar comandos.
 
+## Responder a las preguntas de Claude Code
+
+Actualiza el Hub y el Worker y pulsa **View question** en el móvil. Las tareas iniciadas desde AgentTether permiten responder directamente. Para recibir respuestas en el turno original de una terminal que abras manualmente, configura `claude-hooks` según la [guía técnica](README.md#answer-claude-code-questions).
+
+Si aparece **Takeover required**, elige la respuesta y pulsa **Review answer**. Solo al pulsar **Confirm takeover and send** se cierra el proceso local de Claude Code y se envía la respuesta como un mensaje nuevo en la misma sesión. Esta opción está disponible para terminales interactivas de macOS y sesiones de Claude en segundo plano que el Worker pueda verificar. Si aparece **View only**, responde en la terminal original.
+
 ## Codex Skills
 
 En el móvil o el escritorio, abre **设置 → 技能与同步 → 同步目录** para crear una carpeta en `~/AgentTetherSkills`, pausar, reanudar o sincronizar ahora. Para usar una carpeta existente, usa el [comando local](README.md#sync-codex-skills-across-workers). **技能库** permite previsualizar texto. Restaurar desde **历史版本** en el Hub principal crea una versión de toda la biblioteca compartida. Los cambios y las eliminaciones se propagan a todos los equipos con sincronización activa, incluso entre espacios. Selecciona **设置目录** o **更改目录** en la tarjeta de cada equipo. Al cambiar de carpeta se conservan los archivos anteriores y el estado de pausa.

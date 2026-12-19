@@ -856,6 +856,14 @@ controls based on the capabilities advertised by the Worker.
 
 On your phone or desktop, open **Approvals** or choose **View question** in the original conversation. Select an option or type a custom answer, then choose **Submit answer**. Each question is sent separately to the active Codex turn. The Worker checks that remote replies are enabled and the question is still open. An answer never starts a new turn or grants command approval.
 
+### Answer Claude Code questions
+
+Update the Hub and Worker, then choose **View question** on your phone or desktop. For a task started from **New task**, select the options or enter custom answers and choose **Submit answer**.
+
+For a terminal you start yourself, enable `observe-agents` and run the installed Worker with `claude-hooks` under the same account. Add the generated `hooks.PermissionRequest` entry to your Claude Code `settings.json` (normally `~/.claude/settings.json`), preserving existing hooks. Start a new Claude Code session. The [Claude Code hook](https://code.claude.com/docs/en/hooks#permissionrequest) listens only for `AskUserQuestion`. You can answer locally or use **Submit answer** to send the response to that same prompt. This does not grant command approval.
+
+For a question already waiting without the hook, **Takeover required** is available when the Worker can verify a single pending question in an interactive macOS terminal or a Claude background session. Choose **Review answer** to check your choices. **Confirm takeover and send** stops the local Claude Code process and sends the answer as a new message in the original conversation. If the question is **View only**, answer it in the original terminal.
+
 ## Sync Codex Skills across Workers
 
 On mobile and desktop, open **设置 → 技能与同步 → 同步目录** to create a new folder under `~/AgentTetherSkills`, pause or resume a Worker, or sync now. For an existing folder, run the local command below. **技能库** previews text files. Restoring a version from **历史版本** on the primary Hub creates a new revision of the entire shared catalog. Changes and deletions propagate across spaces to all enabled Workers. Choose **设置目录** or **更改目录** on each computer’s card. Switching folders preserves the old files and pause state.

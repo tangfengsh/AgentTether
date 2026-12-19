@@ -633,10 +633,12 @@ test("the public mobile Web entrance pairs, dispatches, and receives WSS frames"
     await expect(pendingQuestion).toBeInViewport();
     await pendingQuestion.getByRole("button", { name: "查看问题", exact: true }).click();
     const questionCard = phone.getByTestId("claude-question-card");
-    await expect(questionCard.getByText("回终端选择", { exact: true })).toBeVisible();
+    await expect(questionCard.getByText("仅供查看", { exact: true })).toBeVisible();
+    await expect(questionCard).toContainText("这个问题暂时只能在原终端回答");
+    await expect(questionCard.getByRole("radio")).toHaveCount(0);
     await expect(questionCard.getByText("同步网页上的选择提示", { exact: true })).toBeVisible();
     await expect(questionCard.getByRole("button", { name: "提交回答", exact: true })).toHaveCount(0);
-    await phone.screenshot({ path: info.outputPath("mobile-claude-question.png") });
+    await phone.screenshot({ animations: "disabled", path: info.outputPath("mobile-claude-question.png") });
     await phone.getByRole("button", { name: "关闭", exact: true }).click();
     await expect(phone.getByRole("button", { name: "添加附件", exact: true })).toHaveCount(0);
     const crossApproval = phone.getByTestId("cross-session-approval");

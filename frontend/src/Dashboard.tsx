@@ -631,6 +631,12 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       switchLabel={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")} />;
   }
 
+  // Keep both the inbox and the session dialog in sync until the next Hub poll.
+  function answerQueued(approval: Approval) {
+    setPendingApprovals((items) => items?.map((item) => item.sessionId === approval.sessionId && item.id === approval.id
+      ? { ...item, decisionState: "queued" } : item));
+  }
+
   const sessionRows = (items: Session[], inProject = false) => (
     <View style={!inProject && styles.sessionList}>
       {items.map((item, index) => (
@@ -785,7 +791,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
             close={closeDetail} open={select} openAcceptance={() => setAcceptanceID(session.reference)} />
         ) : (
           <SessionDetail key={detail.sessionId} api={api} session={session} id={detail.sessionId} approvalId={detail.approvalId} devices={devices}
-            approvals={approvals.filter((a) => a.sessionId === detail.sessionId)} active={active} onExpired={onExpired}
+            approvals={approvals.filter((a) => a.sessionId === detail.sessionId)} onAnswerQueued={answerQueued} active={active} onExpired={onExpired}
             hubLive={hubLive} presenceKnown={presenceKnown}
             replyOutbox={replyOutbox} onDeleted={sessionDeleted} managedFollowups={!!profile.managedFollowups}
             dispatchEnabled={!!profile.linkedDispatches}
@@ -808,7 +814,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
               : profile.workflowAcceptance && !acceptanceItems ? t("overviewLoading", { section: label("工作流验收") })
               : label("没有待处理的问题或审批。")} />}
             {approvals.map((approval) => (
-              <ApprovalCard key={approval.id} api={api} approval={approval} devices={devices}
+              <ApprovalCard key={approval.sessionId + ":" + approval.id} api={api} approval={approval} devices={devices} onAnswerQueued={answerQueued}
                 open={() => select(approval.sessionId, approval.id)} control={control} />
             ))}
             {workflowAcceptances.map((item) => <WorkflowAcceptanceCard key={item.id} item={item} open={() => setAcceptanceID(item.id)} />)}
@@ -1023,8 +1029,9 @@ function captureWebTimelinePosition(view: ComponentRef<typeof ScrollView>) {
   };
 }
 
-function SessionDetail({ api, session, id, approvalId, devices, approvals, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch }: {
+function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch }: {
   api: API; session: Session | undefined; id: string; approvalId?: string; devices: Device[]; approvals: Approval[];
+  onAnswerQueued: (approval: Approval) => void;
   otherApproval?: Approval; openApproval: (approval: Approval) => void;
   active: boolean; onExpired: () => void; close: () => void; control: ControlFn;
   managedFollowups: boolean; watchTask: (task: string) => void; openTask: (task: string) => void;
@@ -1624,7 +1631,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
         {hasTimelineControls && <View testID="timeline-controls" style={styles.timelineControls}>
           {!!approvalId && !ordered.some((a) => a.id === approvalId) && <Notice message={label("已打开通知对应的会话，请在时间线查看处理记录。")} />}
           {permissionApprovals.map((approval) => <ApprovalCard key={approval.id} api={api} approval={approval} devices={devices}
-            highlighted={approval.id === approvalId} control={control} />)}
+            highlighted={approval.id === approvalId} control={control} onAnswerQueued={onAnswerQueued} />)}
           {timeline.hasOlder && <View style={styles.timelineOlder}>
             <Action label={timeline.loadingOlder ? label("正在加载更早消息…") : timeline.olderError ? label("重试加载更早消息") : label("加载更早消息")}
               kind="quiet" disabled={timeline.loadingOlder} onPress={loadEarlier} />
@@ -1646,20 +1653,21 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
       </ScrollView>
       {pendingQuestion && <View style={[styles.detailApproval, mobile && styles.mobileApproval]} testID={pendingQuestion.tool === codexQuestionTool ? "pending-codex-question" : "pending-claude-question"}>
         <View style={styles.pendingBody}>
-          <Text style={styles.pendingTitle}>{label(pendingQuestion.tool === codexQuestionTool ? "Codex 等待你回答" : "Claude Code 等待你回答")}{questions.length > 1 ? ` · ${questions.length}` : ""}</Text>
+          <Text style={styles.pendingTitle}>{label(pendingQuestion.tool === codexQuestionTool ? "Codex 等待你回答"
+            : pendingQuestion.remoteDecision ? "Claude Code 等待你回答" : "Claude Code 的问题")}{questions.length > 1 ? ` · ${questions.length}` : ""}</Text>
           <Text numberOfLines={1} style={common.muted}>{pendingQuestion.questions?.[0]?.question}</Text>
         </View>
         <Action label={label("查看问题")} onPress={() => setQuestionId(pendingQuestion.id)} />
       </View>}
       {openQuestion && <Dialog title={label(openQuestion.tool === codexQuestionTool ? "Codex 的问题" : "Claude Code 的问题")} close={() => setQuestionId(undefined)}>
         {questions.filter((item) => item.tool === openQuestion.tool).map((item) =>
-          <ApprovalCard key={item.id} api={api} approval={item} devices={devices} control={control} />)}
+          <ApprovalCard key={item.id} api={api} approval={item} devices={devices} control={control} onAnswerQueued={onAnswerQueued} />)}
       </Dialog>}
       {((stoppable && !queueHint) || !!stopError || (!!stopReceipt && !stopReceipt.success)) && (
         <View style={[styles.runBar, mobile && styles.mobileRunBar]} testID="session-run-bar">
           <View style={styles.runLabel}>
             {stoppable && !queueHint && <Chip tone={presenceKnown && session.online ? "good" : "neutral"}>{label(!presenceKnown ? "正在确认电脑状态" : session.online ? states[session.status] ?? session.status : peerOnline ? "另一台 Hub 在线" : "电脑离线")}</Chip>}
-            {running && session.online && !stopTarget && session.source === "manual" && session.agent === "claude-code" &&
+            {running && session.online && !stopTarget && !pendingQuestion?.remoteDecision && session.source === "manual" && session.agent === "claude-code" &&
               <Text style={common.muted}>{label("在 Claude Code 原终端按 Ctrl+C 停止当前回合")}</Text>}
             {!!stopTarget && stopConfirm === stopTarget && session?.source === "manual" && session.agent === "claude-code" &&
               <Text style={common.muted}>{label("会结束本机 Claude Code 进程并保留对话。下一条回复将继续原会话。")}</Text>}
@@ -1804,8 +1812,9 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, other
   );
 }
 
-function ApprovalCard({ api, approval, devices, open, highlighted, control }: {
+function ApprovalCard({ api, approval, devices, open, highlighted, control, onAnswerQueued }: {
   api: API; approval: Approval; devices: Device[]; open?: () => void; highlighted?: boolean; control: ControlFn;
+  onAnswerQueued: (approval: Approval) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1814,10 +1823,12 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control }: {
   const [failure, setFailure] = useState("");
   const place = position(devices, approval.deviceId, approval.projectId);
   if (approval.questions?.length) {
-    const taskId = approval.taskId && approval.remoteDecision ? approval.taskId : undefined;
+    const taskId = approval.source === "managed" && approval.remoteDecision ? approval.taskId : undefined;
     const codex = approval.tool === codexQuestionTool;
-    const canAnswer = codex ? approval.remoteDecision : !!taskId;
-    const failed = codex && priorDecision === "failed";
+    const manualClaude = approval.source === "manual" && approval.tool === "AskUserQuestion";
+    const canAnswer = approval.remoteDecision && (codex || manualClaude || !!taskId);
+    const handoffTurn = manualClaude && canAnswer ? approval.claudeHandoffTurnId : undefined;
+    const failed = (codex || manualClaude) && priorDecision === "failed";
     const sending = !failed && (queued || !!priorDecision);
     const answer = async (answers: string[]) => {
       const first = answers[0];
@@ -1825,27 +1836,34 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control }: {
       setFailure("");
       setBusy(true);
       try {
-        if (codex) {
-          const result = await api.answerCodexQuestion(approval.sessionId, approval.id, first);
-          setQueued(result.queued);
+        if (codex || manualClaude) {
+          const result = codex
+            ? await api.answerCodexQuestion(approval.sessionId, approval.id, first)
+            : await api.answerClaudeQuestion(approval.sessionId, approval.id, answers, handoffTurn);
+          if (result.queued) onAnswerQueued(approval);
         } else if (taskId) {
           setQueued(await control(taskId, { kind: "answer", approvalId: approval.id, answers }));
         }
       } catch (error) {
-        setFailure(errorMessage(error));
+        setFailure(manualClaude && error instanceof APIError && error.status === 409
+          ? label("问题已处理、已过期或回答方式有变，请重新核对原会话。") : errorMessage(error));
       } finally {
         setBusy(false);
       }
     };
     return <View style={common.card} testID={codex ? "codex-question-card" : "claude-question-card"}>
       <View style={[common.row, { justifyContent: "space-between" }]}>
-        <Text style={common.label}>{place.device} / {place.project}</Text>
-        <Chip tone="warn">{canAnswer ? label("待回答") : label(codex ? "请在 Codex 中回答" : "回终端选择")}</Chip>
+        <Text style={[common.label, { flexShrink: 1 }]}>{place.device} / {place.project}</Text>
+        <Chip tone={sending ? "info" : "warn"}>{label(sending ? "待确认" : canAnswer ? (handoffTurn ? "需接管" : "待回答")
+          : codex ? "请在 Codex 中回答" : "仅供查看")}</Chip>
       </View>
-      <ClaudeQuestions questions={approval.questions} submit={canAnswer ? (answers) => void answer(answers) : undefined}
+      {manualClaude && !canAnswer && !sending && <Notice message={label("这个问题暂时只能在原终端回答。下次可通过「派活」启动 Claude Code，在这里回答。")} />}
+      <ClaudeQuestions key={JSON.stringify([canAnswer, handoffTurn, approval.questions])} questions={approval.questions}
+        handoff={!!handoffTurn} submit={canAnswer ? (answers) => void answer(answers) : undefined}
         disabled={busy || sending} />
       {!!failure && <Notice message={failure} danger />}
-      {failed && !failure && !busy && <Notice message={label("Codex 未确认回答，请检查原回合或稍后重试")} danger />}
+      {failed && !failure && !busy && <Notice message={label(codex ? "Codex 未确认回答，请检查原回合或稍后重试"
+        : "Claude Code 未确认回答，请检查原会话后再试。")} danger />}
       {sending && <Text style={common.muted}>{label("已提交，等待原会话接收")}</Text>}
       {open && <View style={common.row}><Action label={label("打开对应会话")} onPress={open} /></View>}
     </View>;

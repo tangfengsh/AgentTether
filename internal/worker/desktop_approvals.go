@@ -117,9 +117,16 @@ func (w *taskWorker) applyDesktopDecision(decision protocol.DesktopDecision) {
 	event := protocol.Event{Kind: "desktop_approval_result", NativeSessionID: decision.ThreadID, ProjectID: decision.ProjectID, ApprovalID: decision.ApprovalID}
 	if decision.Decision == "answer" {
 		event.Tool = protocol.CodexQuestionTool
+	} else if decision.Decision == "claude_answer" {
+		event.Tool, event.Agent, event.TurnID = protocol.ClaudeQuestionTool, protocol.AgentClaudeCode, decision.TurnID
 	}
 	if err := w.sendDesktopDecision(decision); err != nil {
 		event.Text = err.Error()
+	} else if decision.Decision == "claude_answer" {
+		event.Success, event.Text = true, "已将回答发给 Claude Code"
+		if decision.ClaudeHandoff {
+			event.Text = "已在 Claude Code 原会话发送回答"
+		}
 	} else if decision.Decision == "answer" {
 		event.Success = true
 		event.Text = "Codex 已接收回答"
@@ -136,11 +143,24 @@ func (w *taskWorker) sendDesktopDecision(decision protocol.DesktopDecision) erro
 	cfg, err := Load(w.path)
 	if err != nil || cfg.DeviceID != w.identity.DeviceID || cfg.Hub != w.identity.Hub || cfg.ObserveSince == 0 ||
 		!protocol.ValidID(decision.ThreadID) || !protocol.ValidID(decision.ApprovalID) ||
-		(decision.Decision != "accept" && decision.Decision != "decline" && decision.Decision != "answer") {
+		(decision.Decision != "accept" && decision.Decision != "decline" && decision.Decision != "answer" && decision.Decision != "claude_answer") {
 		return errors.New("本机未授权处理这条审批")
 	}
 	ctx, cancel := context.WithDeadline(w.ctx, time.UnixMilli(decision.ExpiresAt))
 	defer cancel()
+	if decision.Decision == "claude_answer" {
+		if ctx.Err() != nil || decision.Answer != "" || !protocol.ValidID(decision.TurnID) ||
+			!protocol.ValidQuestionAnswers(decision.Answers) || !claudeReplyAllowed(cfg, decision.ProjectID, decision.ThreadID) {
+			return errors.New("Claude Code 回答已过期或未获授权")
+		}
+		if decision.ClaudeHandoff {
+			return w.handoffClaudeAnswer(ctx, cfg, decision)
+		}
+		return w.outbox.sendClaudeAnswer(ctx, cfg, decision)
+	}
+	if decision.ClaudeHandoff || len(decision.Answers) != 0 {
+		return errors.New("无效的审批决定")
+	}
 	home, err := codexHome(cfg.CodexHome)
 	if err != nil {
 		return errors.New("本机 Codex 配置不可用")

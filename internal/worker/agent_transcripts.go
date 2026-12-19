@@ -77,10 +77,17 @@ func (w *taskWorker) observeAgentTranscripts() {
 				activity = readClaudeActivity(w.ctx, source)
 			}
 			err := w.scanAgentTranscripts(cfg, source, activity)
+			if w.newClaudeQuestion {
+				// Refresh remote answer capabilities on the next scan. A phone
+				// may already have opened the modal from the notification.
+				w.newClaudeQuestion = false
+				nextClaudeCheck = time.Time{}
+			}
 			if checkClaude {
 				report := &claudeStopReport{checkedAt: time.Now(), targets: []protocol.ClaudeStopTarget{}}
 				if err == nil && activity != nil && len(activity.stops) != 0 {
 					report.checkedAt, report.targets = activity.checkedAt, activity.stops
+					report.questions = activity.questions
 				}
 				w.claudeStops.Store(report)
 				w.notify()
@@ -253,6 +260,9 @@ func (w *taskWorker) readAgentTranscript(cfg Config, agent string, root *os.Root
 			}
 			if event.Tool == protocol.ClaudeQuestionTool && event.Kind == "approval" {
 				event.ExpiresAt = event.CreatedAt + protocol.ObservedQuestionWindow.Milliseconds()
+				if event.ExpiresAt > time.Now().UnixMilli() {
+					w.newClaudeQuestion = true
+				}
 			}
 			key := fmt.Appendf(nil, "%s\x00%d\x00%d\x00%s", nativeID, offset, i, event.Kind)
 			if agent == protocol.AgentClaudeCode && event.Kind == "turn_completed" && record.Message.ID != "" {

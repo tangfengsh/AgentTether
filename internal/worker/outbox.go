@@ -74,6 +74,17 @@ CREATE TABLE IF NOT EXISTS hub_project_sources (
 	PRIMARY KEY(device_id,project_id)
 );
 CREATE TABLE IF NOT EXISTS agent_reply_echoes (uuid TEXT PRIMARY KEY, reply_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS claude_question_prompts (
+	owner TEXT NOT NULL,
+	thread_id TEXT NOT NULL,
+	project_id TEXT NOT NULL,
+	approval_id TEXT NOT NULL,
+	turn_id TEXT PRIMARY KEY,
+	expires_at INTEGER NOT NULL,
+	answers TEXT NOT NULL DEFAULT '',
+	delivered INTEGER NOT NULL DEFAULT 0,
+	UNIQUE(owner,thread_id,approval_id)
+);
 CREATE TABLE IF NOT EXISTS reply_inbox (
 	owner TEXT NOT NULL,
 	id TEXT NOT NULL,

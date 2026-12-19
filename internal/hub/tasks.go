@@ -576,12 +576,16 @@ func setTaskStatus(ctx context.Context, tx *sql.Tx, id, status string) error {
 }
 
 func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.Conn, msg protocol.Message) (result protocol.Message, syncErr error) {
+	var questionTargets bool
 	defer func() {
 		if syncErr != nil {
 			return
 		}
 		if len(msg.Events) > 0 || result.Dispatch != nil || result.SessionDeletion != nil {
 			s.overview.sessions.Add(1)
+		}
+		if questionTargets {
+			s.overview.approvals.Add(1)
 		}
 		for _, e := range msg.Events {
 			switch e.Kind {
@@ -711,6 +715,12 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 	}
 	if msg.ClaudeStops != nil {
 		if err := storeClaudeStopTargets(ctx, tx, device, *msg.ClaudeStops); err != nil {
+			return response, err
+		}
+	}
+	if msg.ClaudeQuestions != nil {
+		questionTargets, err = storeClaudeQuestionTargets(ctx, tx, device, *msg.ClaudeQuestions)
+		if err != nil {
 			return response, err
 		}
 	}

@@ -2,7 +2,7 @@
   "app": {
     "bundleName": "com.agenttether.harmony",
     "vendor": "AgentTether",
-    "versionCode": 120,
+    "versionCode": 130,
     "versionName": "0.1.9",
     "icon": "$media:app_icon",
     "label": "$string:app_name"

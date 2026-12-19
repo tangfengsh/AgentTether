@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS hub_pair_reply_ready (
 );
 `
 
+const unblockedReplyThread = `NOT EXISTS(
+	SELECT 1 FROM json_each(d.projects) scope,json_each(scope.value,'$.blockedCodexThreads') t
+	WHERE json_extract(scope.value,'$.id') IN (s.project_id,'` + protocol.AllAgentSessionsID + `') AND t.value=s.native_id
+)`
+
 const codexReplyGranted = `EXISTS(
 	SELECT 1 FROM devices d,json_each(d.projects) p
 	WHERE d.id=s.device_id AND d.revoked=0
@@ -59,10 +64,7 @@ const codexReplyGranted = `EXISTS(
 	AND (json_extract(p.value,'$.codexReplies')=1 OR EXISTS(
 		SELECT 1 FROM json_each(p.value,'$.codexThreads') t WHERE t.value=s.native_id
 	))
-	AND NOT EXISTS(
-		SELECT 1 FROM json_each(d.projects) scope,json_each(scope.value,'$.blockedCodexThreads') t
-		WHERE json_extract(scope.value,'$.id') IN (s.project_id,'` + protocol.AllAgentSessionsID + `') AND t.value=s.native_id
-	)
+	AND ` + unblockedReplyThread + `
  )
  AND NOT EXISTS (SELECT 1 FROM observed_session_sources source WHERE source.session_id=s.id AND source.agent<>'codex')`
 
@@ -236,7 +238,9 @@ func (s *Server) createSessionReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var pending bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM session_replies WHERE session_id=? AND state IN ('queued','sending','received'))", sessionID).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_replies WHERE session_id=?1 AND state IN ('queued','sending','received'))
+		OR EXISTS(SELECT 1 FROM desktop_decisions WHERE session_id=?1 AND state IN ('queued','sending') AND expires_at>?2
+			AND CASE WHEN json_valid(decision) THEN json_extract(decision,'$.handoff') END=1)`, sessionID, now.UnixMilli()).Scan(&pending); err != nil {
 		internalError(w, err)
 		return
 	}

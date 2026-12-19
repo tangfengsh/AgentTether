@@ -28,7 +28,7 @@ func main() {
 	}
 }
 
-const usage = "usage: agenttether-worker <setup|install|install-service|pair|run|run-service|update-check|project-add|project-remove|report-share|skills-sync|codex-path|observe-agents|observe-codex|codex-hooks|codex-reply>"
+const usage = "usage: agenttether-worker <setup|install|install-service|pair|run|run-service|update-check|project-add|project-remove|report-share|skills-sync|codex-path|observe-agents|observe-codex|claude-hooks|codex-hooks|codex-reply>"
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
@@ -220,6 +220,21 @@ func run(ctx context.Context, args []string) error {
 		if *update {
 			return worker.UpdateWindowsService(ctx)
 		}
+		return nil
+	case "claude-hooks", "claude-question":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("usage: agenttether-worker claude-hooks [-config PATH]")
+		}
+		if args[0] == "claude-hooks" {
+			return worker.WriteClaudeHookConfiguration(os.Stdout, *config)
+		}
+		// No output leaves the native permission prompt untouched.
+		hookCtx, cancel := context.WithTimeout(ctx, protocol.ObservedQuestionWindow)
+		defer cancel()
+		_ = worker.HandleClaudeQuestionHook(hookCtx, *config, os.Stdin, os.Stdout)
 		return nil
 	case "codex-hooks":
 		if len(args) != 1 {

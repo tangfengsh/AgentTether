@@ -162,4 +162,7 @@ type Message struct {
 	ReplyEfforts          bool                `json:"replyEfforts,omitempty"`
 	CodexService          CodexService        `json:"codexService,omitempty"`
 	CodexRuntime          *CodexRuntime       `json:"codexRuntime,omitempty"`
+
+	// A non-nil empty list withdraws the previous question targets.
+	ClaudeQuestions *[]ClaudeQuestionTarget `json:"claudeQuestions,omitempty"`
 }

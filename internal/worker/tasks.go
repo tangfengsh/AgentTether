@@ -40,6 +40,7 @@ type taskWorker struct {
 	localReportJobs       sync.Map
 	readingSessionDiff    atomic.Bool
 	claudeStops           atomic.Pointer[claudeStopReport]
+	newClaudeQuestion     bool // owned by observeAgentTranscripts
 	activeTextReplies     sync.Map
 	media                 attachmentTransport
 	claudeModels          atomic.Pointer[[]protocol.CodexModel]
@@ -176,6 +177,11 @@ func (w *taskWorker) synchronize(ctx context.Context, conn *websocket.Conn, read
 	stopReport := w.claudeStops.Load()
 	if stopReport != nil && time.Since(stopReport.checkedAt) < 12*time.Second {
 		msg.ClaudeStops = &stopReport.targets
+		questions, err := w.outbox.claudeQuestionTargets(request, w.identity, stopReport.questions)
+		if err != nil {
+			return err
+		}
+		msg.ClaudeQuestions = &questions
 	}
 	for _, e := range events {
 		if e.NativeSessionID == "" && e.Kind != protocol.ProjectCreatedEvent {

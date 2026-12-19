@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -11,7 +12,7 @@ import (
 	"agenttether/internal/protocol"
 )
 
-const desktopApprovalSchema = `
+const desktopApprovalSchema = claudeQuestionSchema + `
 CREATE TABLE IF NOT EXISTS desktop_approval_options (
 	session_id TEXT NOT NULL,
 	approval_id TEXT NOT NULL,
@@ -32,15 +33,28 @@ CREATE TABLE IF NOT EXISTS desktop_decisions (
 
 func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 	sessionID, approvalID := r.PathValue("id"), r.PathValue("approval")
-	var input struct{ Decision, Answer string }
+	var input struct {
+		Decision, Answer    string
+		Answers             []string
+		ClaudeHandoffTurnID string `json:"claudeHandoffTurnId"`
+	}
 	if !readRequest(w, r, &input) {
 		return
 	}
-	answering := input.Decision == "answer"
-	valid := (input.Decision == "accept" || input.Decision == "decline") && input.Answer == ""
-	if answering {
-		valid = protocol.ValidQuestionAnswers([]string{input.Answer})
+	claude := input.Decision == "claude_answer"
+	answering := input.Decision == "answer" || claude
+	valid := input.Answers == nil && input.ClaudeHandoffTurnID == ""
+	switch input.Decision {
+	case "accept", "decline":
+		valid = valid && input.Answer == ""
+	case "answer":
+		valid = valid && protocol.ValidQuestionAnswers([]string{input.Answer})
 		input.Decision = "answer:" + strings.TrimSpace(input.Answer)
+	case "claude_answer":
+		valid = input.Answer == "" && protocol.ValidQuestionAnswers(input.Answers) &&
+			(input.ClaudeHandoffTurnID == "" || protocol.ValidID(input.ClaudeHandoffTurnID))
+	default:
+		valid = false
 	}
 	if !validSessionID(sessionID) || !protocol.ValidID(approvalID) || !valid {
 		fail(w, http.StatusBadRequest, "无效的审批决定")
@@ -59,13 +73,33 @@ func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 	if answering {
 		// A question can never authorize a command. Only an explicit retry of a
 		// failed delivery can replace a previously submitted answer.
+		tool := protocol.CodexQuestionTool
+		if claude {
+			target, err := currentClaudeAnswer(ctx, tx, sessionID, approvalID, input.Answers)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				internalError(w, err)
+				return
+			}
+			if err != nil || target.handoffTurnID() != input.ClaudeHandoffTurnID {
+				fail(w, http.StatusConflict, "审批已处理、已过期或无法提交该决定")
+				return
+			}
+			raw, err := json.Marshal(target)
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			input.Decision = string(raw)
+			tool = protocol.ClaudeQuestionTool
+		}
 		res, err = tx.ExecContext(ctx, `INSERT INTO desktop_decisions(session_id,approval_id,issuer_id,decision,state,expires_at)
             SELECT a.session_id,a.id,?,?,'queued',MIN(a.expires_at,?) FROM observed_approvals a
             JOIN observed_sessions s ON s.id=a.session_id JOIN devices d ON d.id=s.device_id
-            WHERE a.session_id=? AND a.id=? AND a.expires_at>? AND d.revoked=0 AND a.tool=? AND a.turn_id<>'' AND `+codexReplyGranted+`
+            WHERE a.session_id=? AND a.id=? AND a.expires_at>? AND d.revoked=0 AND a.tool=?
+            AND (? OR (a.turn_id<>'' AND `+codexReplyGranted+`))
             ON CONFLICT(session_id,approval_id) DO UPDATE SET issuer_id=excluded.issuer_id,decision=excluded.decision,state='queued',expires_at=excluded.expires_at
             WHERE desktop_decisions.state='failed' OR (desktop_decisions.state IN ('queued','sending') AND desktop_decisions.expires_at<=?)`,
-			issuer, input.Decision, now+(90*time.Second).Milliseconds(), sessionID, approvalID, now, protocol.CodexQuestionTool, now)
+			issuer, input.Decision, now+(90*time.Second).Milliseconds(), sessionID, approvalID, now, tool, claude, now)
 	} else {
 		res, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO desktop_decisions(session_id,approval_id,issuer_id,decision,state,expires_at)
 		SELECT a.session_id,a.id,?,?,'queued',a.expires_at FROM observed_approvals a
@@ -100,6 +134,7 @@ func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
+	s.overview.approvals.Add(1)
 	write(w, http.StatusAccepted, map[string]bool{"queued": true})
 }
 
@@ -120,7 +155,17 @@ func takeDesktopDecision(ctx context.Context, tx *sql.Tx, device string) (*proto
 	if err != nil {
 		return nil, err
 	}
-	if tool == protocol.CodexQuestionTool {
+	switch tool {
+	case protocol.ClaudeQuestionTool:
+		if err := prepareClaudeDecision(ctx, tx, sessionID, &decision); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			// Never carry a stale answer into a new turn or a different delivery mode.
+			_, err = tx.ExecContext(ctx, "UPDATE desktop_decisions SET state='failed' WHERE session_id=? AND approval_id=?", sessionID, decision.ApprovalID)
+			return nil, err
+		}
+	case protocol.CodexQuestionTool:
 		answer, ok := strings.CutPrefix(decision.Decision, "answer:")
 		if !ok || !protocol.ValidQuestionAnswers([]string{answer}) || !protocol.ValidID(decision.TurnID) {
 			return nil, errors.New("invalid question decision")
@@ -137,7 +182,13 @@ func acceptDesktopDecision(ctx context.Context, tx *sql.Tx, device string, e pro
 	if e.Success {
 		state = "resolved"
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE desktop_decisions SET state=? WHERE session_id=? AND approval_id=? AND state='sending'`, state, sessionID, e.ApprovalID)
+	claude := e.Tool == protocol.ClaudeQuestionTool
+	if claude && (e.Agent != protocol.AgentClaudeCode || !protocol.ValidID(e.TurnID)) {
+		return nil
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE desktop_decisions SET state=? WHERE session_id=? AND approval_id=? AND state='sending'
+		AND CASE WHEN json_valid(decision) THEN ? AND json_extract(decision,'$.turnId')=? AND json_extract(decision,'$.projectId')=? ELSE NOT ? END`,
+		state, sessionID, e.ApprovalID, claude, e.TurnID, e.ProjectID, claude)
 	if err != nil {
 		return err
 	}
@@ -153,5 +204,7 @@ func acceptDesktopDecision(ctx context.Context, tx *sql.Tx, device string, e pro
 	if e.Tool == protocol.CodexQuestionTool && e.Success {
 		e.Kind = "local_approval_resolved"
 	}
+	// A Claude handoff can produce a native cancelled tool_result before
+	// the resumed session confirms the reply. Preserve the independent receipt.
 	return appendSessionReplyEvent(ctx, tx, sessionID, e)
 }

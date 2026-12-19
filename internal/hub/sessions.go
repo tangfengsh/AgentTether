@@ -474,12 +474,12 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err = s.reader().QueryContext(ctx, `SELECT a.session_id,s.device_id,s.project_id,a.id,a.text,a.expires_at,a.tool,a.tool IN (?,?),COALESCE(o.can_approve,0),o.approval_id IS NOT NULL, COALESCE(CASE WHEN q.state IN ('queued','sending') AND q.expires_at<=? THEN 'failed' ELSE q.state END,''),
-		CASE WHEN a.tool IN (?,?) THEN COALESCE((SELECT json_extract(e.body,'$.questions') FROM observed_events e
-			WHERE e.session_id=a.session_id AND json_extract(e.body,'$.kind')='approval' AND json_extract(e.body,'$.approvalId')=a.id
-			ORDER BY e.seq DESC LIMIT 1),'[]') ELSE '[]' END, CASE WHEN a.tool=?5 AND a.turn_id<>'' THEN `+codexReplyGranted+` ELSE 0 END
+		CASE WHEN a.tool IN (?,?) THEN `+observedQuestions+` ELSE '[]' END,
+		CASE WHEN a.tool=?5 AND a.turn_id<>'' THEN `+codexReplyGranted+` ELSE c.approval_id IS NOT NULL END,
+		CASE WHEN c.handoff=1 THEN c.turn_id ELSE '' END
 		FROM observed_approvals a LEFT JOIN desktop_approval_options o ON o.session_id=a.session_id AND o.approval_id=a.id
 		LEFT JOIN desktop_decisions q ON q.session_id=a.session_id AND q.approval_id=a.id
-		JOIN observed_sessions s ON s.id=a.session_id JOIN devices d ON d.id=s.device_id
+		JOIN observed_sessions s ON s.id=a.session_id JOIN devices d ON d.id=s.device_id`+claudeQuestionJoin+`
 		WHERE a.expires_at>? AND d.revoked=0 AND (a.tool<>? OR NOT EXISTS (
 			SELECT 1 FROM observed_approvals other WHERE other.session_id=a.session_id AND other.tool<>a.tool AND other.tool<>?5 AND other.expires_at>?
 		)) AND (?9='' OR `+deviceSpaceSQL("d.id")+`=?9)`, protocol.DesktopApprovalTool, protocol.DesktopCommandApprovalTool, now, protocol.ClaudeQuestionTool, protocol.CodexQuestionTool, now, protocol.DesktopApprovalTool, now, space)
@@ -492,7 +492,7 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 		item := protocol.Approval{Source: "manual"}
 		var answerable bool
 		var questions string
-		if err := rows.Scan(&item.SessionID, &item.DeviceID, &item.ProjectID, &item.ID, &item.Text, &item.ExpiresAt, &item.Tool, &item.LiveStatus, &item.CanApprove, &item.RemoteDecision, &item.DecisionState, &questions, &answerable); err != nil {
+		if err := rows.Scan(&item.SessionID, &item.DeviceID, &item.ProjectID, &item.ID, &item.Text, &item.ExpiresAt, &item.Tool, &item.LiveStatus, &item.CanApprove, &item.RemoteDecision, &item.DecisionState, &questions, &answerable, &item.ClaudeHandoffTurnID); err != nil {
 			internalError(w, err)
 			return
 		}
@@ -500,8 +500,14 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 			internalError(w, err)
 			return
 		}
-		if answerable && len(item.Questions) == 1 {
-			item.RemoteDecision = true
+		switch item.Tool {
+		case protocol.ClaudeQuestionTool:
+			item.RemoteDecision = answerable && protocol.ValidQuestions(item.Questions)
+			if !item.RemoteDecision {
+				item.ClaudeHandoffTurnID = ""
+			}
+		case protocol.CodexQuestionTool:
+			item.RemoteDecision = answerable && len(item.Questions) == 1
 		}
 		items = append(items, item)
 	}

@@ -7,15 +7,28 @@ import { Action, Field, colors, common } from "./ui";
 
 type Answer = { choices: string[]; text: string };
 
-export function ClaudeQuestions({ questions, submit, disabled = false }: {
-  questions: Question[]; submit?: (answers: string[]) => void; disabled?: boolean;
+export function ClaudeQuestions({ questions, submit, disabled = false, handoff = false }: {
+  questions: Question[]; submit?: (answers: string[]) => void; disabled?: boolean; handoff?: boolean;
 }) {
   const [drafts, setDrafts] = useState<Answer[]>(() => questions.map(() => ({ choices: [], text: "" })));
+  const [review, setReview] = useState(false);
   const answers = drafts.map((draft) => draft.text.trim() || draft.choices.join(", "));
 
   function edit(index: number, update: (draft: Answer) => Answer) {
     setDrafts((current) => current.map((draft, i) => i === index ? update(draft) : draft));
   }
+
+  if (handoff && submit && review && !disabled) return <View style={styles.questions}>
+    {questions.map((item, index) => <View key={item.question} style={styles.question}>
+      <Text style={common.muted}>{item.question}</Text>
+      <Text style={common.label}>{answers[index]}</Text>
+    </View>)}
+    <Text accessibilityRole="alert" style={styles.warning}>{label("接管会结束本机 Claude Code 进程，保留对话，并将回答作为新消息发到原会话。")}</Text>
+    <View style={[common.row, { justifyContent: "flex-end" }]}>
+      <Action kind="quiet" label={label("取消")} onPress={() => setReview(false)} />
+      <Action kind="danger" label={label("确认接管并发送")} onPress={() => { setReview(false); submit(answers); }} />
+    </View>
+  </View>;
 
   return <View style={styles.questions}>
     {questions.map((item, index) => <View key={item.question} style={styles.question}>
@@ -28,7 +41,10 @@ export function ClaudeQuestions({ questions, submit, disabled = false }: {
           <Text selectable={!submit} style={common.label}>{option.label}</Text>
           {!!option.description && <Text selectable={!submit} style={common.muted}>{option.description}</Text>}
         </>;
-        if (!submit) return <View key={option.label} style={styles.choice}>{info}</View>;
+        if (!submit) return <View key={option.label} style={styles.option}>
+          <Text style={common.muted}>•</Text>
+          <View style={styles.optionBody}>{info}</View>
+        </View>;
         return <Pressable key={option.label} accessibilityRole={item.multiSelect ? "checkbox" : "radio"}
           accessibilityLabel={[option.label, option.description].filter(Boolean).join("，")}
           accessibilityState={{ checked: selected, disabled }} disabled={disabled}
@@ -38,14 +54,18 @@ export function ClaudeQuestions({ questions, submit, disabled = false }: {
               ? selected ? draft.choices.filter((choice) => choice !== option.label) : [...draft.choices, option.label]
               : [option.label],
           }))}
-          style={[styles.choice, selected && styles.selected, disabled && styles.disabled]}>{info}</Pressable>;
+          style={[styles.option, styles.choice, selected && styles.selected, disabled && styles.disabled]}>
+          <View style={[styles.mark, !item.multiSelect && styles.radio, selected && styles.checked]} />
+          <View style={styles.optionBody}>{info}</View>
+        </Pressable>;
       })}
       {!!submit && <Field label={questions.length === 1 ? label("自定义回答") : label("{p0} · 自定义回答", { p0: item.header || item.question })}
         value={drafts[index]?.text} editable={!disabled} maxLength={450}
         onChangeText={(text) => edit(index, (draft) => ({ text, choices: text ? [] : draft.choices }))} />}
     </View>)}
     {!!submit && <View style={styles.actions}>
-      <Action kind="primary" label={label("提交回答")} disabled={disabled || !answers.every(Boolean)} onPress={() => submit(answers)} />
+      <Action kind="primary" label={label(handoff ? "核对回答" : "提交回答")} disabled={disabled || !answers.every(Boolean)}
+        onPress={() => handoff ? setReview(true) : submit(answers)} />
     </View>}
   </View>;
 }
@@ -53,9 +73,15 @@ export function ClaudeQuestions({ questions, submit, disabled = false }: {
 const styles = StyleSheet.create({
   questions: { gap: 14 },
   question: { gap: 6 },
+  warning: { color: colors.amber, fontSize: 14, lineHeight: 21, backgroundColor: colors.amberWash, padding: 10, borderRadius: 8 },
   header: { color: colors.accent, fontWeight: "700", fontSize: 12 },
+  option: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
+  optionBody: { flex: 1, gap: 2 },
   choice: { minHeight: 44, backgroundColor: colors.bg, borderColor: colors.line, borderWidth: 1,
-    borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, gap: 2, justifyContent: "center" },
+    borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, alignItems: "center" },
+  mark: { width: 15, height: 15, borderRadius: 3, borderColor: colors.subtle, borderWidth: 1 },
+  radio: { borderRadius: 8 },
+  checked: { borderColor: colors.accent, borderWidth: 5 },
   selected: { backgroundColor: colors.greenWash, borderColor: colors.accent },
   disabled: { opacity: 0.62 },
   actions: { alignItems: "flex-end" },

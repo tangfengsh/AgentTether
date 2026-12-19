@@ -14,11 +14,13 @@ type claudeActivity struct {
 	sessions  map[string]claudeLocalSession
 	ambiguous map[string]bool
 	stops     []protocol.ClaudeStopTarget
+	questions []protocol.ClaudeQuestionTarget
 }
 
 type claudeStopReport struct {
 	checkedAt time.Time
 	targets   []protocol.ClaudeStopTarget
+	questions []protocol.ClaudeQuestionTarget
 }
 
 func readClaudeActivity(ctx context.Context, source transcriptSource) *claudeActivity {
@@ -72,6 +74,8 @@ func (state *claudeTranscriptState) observe(entrypoint string, offset int64, eve
 	}
 	switch event.Kind {
 	case "running":
+		// A new prompt supersedes any unanswered question from an interrupted turn.
+		clear(state.Questions)
 		state.Running = true
 		state.Turn = fmt.Sprintf("%d:%d", offset, event.CreatedAt)
 		state.Entrypoint = entrypoint

@@ -295,9 +295,12 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
   const questionResults = useMemo(() => {
     const results = new Map<string, boolean>();
     for (const event of events) {
-      if (event.approvalId && (event.tool === "AskUserQuestion" || event.tool === codexQuestionTool) &&
-          (event.kind === "approval_closed" || event.kind === "local_approval_resolved")) {
-        results.set(event.approvalId, !!event.success);
+      if (!event.approvalId || (event.tool !== "AskUserQuestion" && event.tool !== codexQuestionTool)) continue;
+      // A handoff can close the terminal prompt as cancelled even when the resumed
+      // session accepted the answer. The two receipts can arrive in either order.
+      if (event.kind === "approval_closed" || event.kind === "local_approval_resolved" ||
+          (event.tool === "AskUserQuestion" && event.kind === "desktop_approval_result" && event.success)) {
+        results.set(event.approvalId, !!event.success || results.get(event.approvalId) === true);
       }
     }
     return results;
@@ -342,6 +345,11 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
     if ((entry.tool === "AskUserQuestion" || entry.tool === codexQuestionTool) && (entry.kind === "approval_closed" || entry.kind === "local_approval_resolved")) return null;
     if (entry.tool === codexQuestionTool && entry.kind === "desktop_approval_result") {
       return <Text key={entry.seq} style={common.muted}>{label("Codex 未确认回答，请检查原回合或稍后重试")}</Text>;
+    }
+    if (entry.tool === "AskUserQuestion" && entry.kind === "desktop_approval_result") {
+      return entry.success ? null : <Text key={entry.seq} style={[common.muted, styles.failureTitle]} selectable>
+        {label(entry.text || "Claude Code 未确认回答，请检查原会话后再试。")}
+      </Text>;
     }
     const fromUser = entry.kind === "user_reply" || entry.kind === "user_message";
     const receipt = entry.controlId ? receipts.get(entry.controlId) : undefined;

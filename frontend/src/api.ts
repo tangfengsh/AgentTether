@@ -83,7 +83,7 @@ export type SessionSubagent = { id: string; name?: string; preview?: string; sta
 export type HistoryFilter = { deviceId?: string; agent?: Agent; search?: string; project?: string; space?: string; source?: "conversation" | "managed" };
 export type Question = { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean };
 export const codexQuestionTool = "request_user_input_async";
-export type Approval = { tool?: string; sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; expiresAt: number; liveStatus?: boolean; decisionState?: string };
+export type Approval = { tool?: string; sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; claudeHandoffTurnId?: string; expiresAt: number; liveStatus?: boolean; decisionState?: string };
 export type Attachment = { id: string; name: string; mediaType: string; size: number };
 export type CodexModel = { default?: boolean; id: string; name: string; images: boolean; reasoningEfforts?: string[]; defaultReasoningEffort?: string };
 export type ReplyStage = "queued" | "waiting_terminal" | "sending" | "received" | "accepted" | "completed" | "interrupted" | "failed" | "expired" | "unknown" | "cancelled";
@@ -211,6 +211,9 @@ export function apiFor(connection: Connection) {
       post<{ queued: boolean }>(`${sessionPath(sessionId)}/approvals/${encodeURIComponent(approval)}/decision`, { decision }),
     answerCodexQuestion: (sessionId: string, approval: string, answer: string) =>
       post<{ queued: boolean }>(`${sessionPath(sessionId)}/approvals/${encodeURIComponent(approval)}/decision`, { decision: "answer", answer }),
+    answerClaudeQuestion: (sessionId: string, approval: string, answers: string[], claudeHandoffTurnId?: string) =>
+      post<{ queued: boolean }>(`${sessionPath(sessionId)}/approvals/${encodeURIComponent(approval)}/decision`,
+        { decision: "claude_answer", answers, claudeHandoffTurnId }),
     workerCode: () => post<WorkerCode>("/worker-codes"),
     skills: (revision:number,signal?:AbortSignal)=>request<SkillPage>("/skills?revision="+revision,{signal}),
     skillFile: (revision:number,file:string)=>request<string>("/skills?revision="+revision+"&file="+encodeURIComponent(file)),

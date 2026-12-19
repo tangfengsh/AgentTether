@@ -13,13 +13,15 @@ const DesktopApprovalTool = "desktopApproval"
 const DesktopCommandApprovalTool = "desktopCommandApproval"
 
 type DesktopDecision struct {
-	TurnID     string `json:"turnId,omitempty"`
-	Answer     string `json:"answer,omitempty"`
-	ApprovalID string `json:"approvalId"`
-	ThreadID   string `json:"threadId"`
-	ProjectID  string `json:"projectId"`
-	Decision   string `json:"decision"`
-	ExpiresAt  int64  `json:"expiresAt"`
+	Answers       []string `json:"answers,omitempty"`
+	ClaudeHandoff bool     `json:"claudeHandoff,omitempty"`
+	TurnID        string   `json:"turnId,omitempty"`
+	Answer        string   `json:"answer,omitempty"`
+	ApprovalID    string   `json:"approvalId"`
+	ThreadID      string   `json:"threadId"`
+	ProjectID     string   `json:"projectId"`
+	Decision      string   `json:"decision"`
+	ExpiresAt     int64    `json:"expiresAt"`
 }
 
 const (
@@ -132,6 +134,16 @@ type ClaudeStopTarget struct {
 	TurnID    string `json:"turnId"`
 }
 
+// ClaudeQuestionTarget is valid only while this specific prompt is waiting.
+// Handoff requires explicit consent to stop the identified turn and resume it.
+type ClaudeQuestionTarget struct {
+	ThreadID   string `json:"threadId"`
+	ProjectID  string `json:"projectId"`
+	ApprovalID string `json:"approvalId"`
+	TurnID     string `json:"turnId"`
+	Handoff    bool   `json:"handoff,omitempty"`
+}
+
 type SessionAction struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -229,6 +241,8 @@ type Approval struct {
 	LiveStatus     bool       `json:"liveStatus,omitempty"`
 	DecisionState  string     `json:"decisionState,omitempty"`
 	Questions      []Question `json:"questions,omitempty"`
+
+	ClaudeHandoffTurnID string `json:"claudeHandoffTurnId,omitempty"`
 }
 
 func ManagedSessionID(taskID string) string { return "t-" + taskID }
