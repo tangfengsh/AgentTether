@@ -72,6 +72,8 @@ type PrimaryUpdateProgress struct {
 	Step       string `json:"step"`
 	StartedAt  int64  `json:"startedAt"`
 	FailedStep string `json:"failedStep,omitempty"`
+	ScriptLine int    `json:"scriptLine,omitempty"`
+	Failure    string `json:"failure,omitempty"`
 }
 
 func (j PrimaryUpdateJob) Pending() bool {
@@ -84,4 +86,6 @@ type PrimaryUpdateCheck struct {
 	State      string `json:"state,omitempty"`
 	Step       string `json:"step,omitempty"`
 	FailedStep string `json:"failedStep,omitempty"`
+	ScriptLine int    `json:"scriptLine,omitempty"`
+	Failure    string `json:"failure,omitempty"`
 }

@@ -5,22 +5,22 @@ import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from "react-nati
 
 import { APIError, apiFor, errorMessage, type API, type Connection, type Profile } from "./api";
 import Dashboard from "./Dashboard";
+import { HubSwitchAction, ManualHubSwitch, type ManualHubTarget } from "./HubSwitch";
 import { browserHubReady, loadPairedNativeHub, peerOrigin, trustedHubPair, waitForBrowserHub } from "./hubPair";
-import { restoreLanguage, useLanguage } from "./i18n";
+import { restoreLanguage, t, useLanguage } from "./i18n";
 import { useKeyboardPadding } from "./keyboard";
 import { desktopPairCode, parsePairURL, type PairLink, type SessionRoute } from "./links";
 import LogIn from "./LogIn";
-import { useHubLive } from "./live";
+import { temporaryReadFailure, useHubLive, type ReadHealth, type ReadSource } from "./live";
+import { RequestTimeoutError, timedRequest } from "./requestTimeout";
 import {
-  activeState, cacheHubPairLauncher, canSwitchBrowserHub, client, harmonyShell, initialRoute, listenActivity, listenBrowserHandoff, listenNotifications, listenPairLinks, listenRoutes, listenWebPair,
+  activeState, cacheHubPairLauncher, canSwitchBrowserHub, client, harmonySettings, harmonyShell, initialRoute, listenActivity, listenBrowserHandoff, listenNotifications, listenPairLinks, listenRoutes, listenWebPair,
   navigateHubPair, openRoute, preferCurrentBrowserHub, prepareRoute, readConnection, rememberDesktopHubPair, replaceRoute, saveConnection, saveNotificationPreference, suppressHomeSwipe, switchBrowserHub, updateBrowserSpace, windowsDesktop,
 } from "./platform";
 import { Action, colors, common, Notice } from "./ui";
 
 async function loadProfile(api: API, request: AbortController) {
-  const timer = setTimeout(() => request.abort(), 6000);
-  try { return await api.me(request.signal); }
-  finally { clearTimeout(timer); }
+  return timedRequest(request.signal, 6000, (signal) => api.me(signal));
 }
 
 export default function App() {
@@ -52,6 +52,7 @@ function Entry() {
   const [pending, setPending] = useState<PairLink | null>(null);
   const [webCode, setWebCode] = useState<string | null>(null);
   const [browserHandoff, setBrowserHandoff] = useState<string | null>(null);
+  const [manualTarget, setManualTarget] = useState<ManualHubTarget | null>(null);
   const [mobileWeb, setMobileWeb] = useState<boolean | null>(null);
   const retryNow = useRef<(() => void) | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -89,14 +90,20 @@ function Entry() {
       if (!initial || Platform.OS !== "web") expire();
       return;
     }
-    profileFailures.current = 1;
+    profileFailures.current = temporaryReadFailure(failure) ? 1 : 0;
     setRestoring(true);
   }, [expire]);
   const hubLive = useHubLive(profile?.persistentLive ? api : null, active, expire);
   const liveStatus = useRef(hubLive?.status);
   liveStatus.current = hubLive?.status;
-  const unhealthy = useRef<API | null>(null);
-  const onReadHealth = useCallback((healthy: boolean) => { unhealthy.current = healthy ? null : api; }, [api]);
+  // A successful overview poll must not reset a failing message request.
+  const failedReads = useMemo(() => new Map<ReadSource, number>(), [api]);
+  const degradedReads = useCallback(() => Array.from(failedReads.values()).some((count) => count >= 2), [failedReads]);
+  const [composing, setComposing] = useState(false);
+  const onReadHealth = useCallback<ReadHealth>((source, healthy) => {
+    if (healthy) failedReads.delete(source);
+    else failedReads.set(source, (failedReads.get(source) ?? 0) + 1);
+  }, [failedReads]);
 
   const acceptRoute = useCallback((next: SessionRoute) => {
     openRoute(next);
@@ -175,7 +182,7 @@ function Entry() {
 
   useEffect(() => {
     const pair = trustedHubPair(profile?.hubPair ?? connection?.hubPair);
-    if (Platform.OS !== "web" || harmonyShell() || !active || !pair?.browserReady || !connection || webCode || browserHandoff || pending || profile?.client === "web") return;
+    if (Platform.OS !== "web" || harmonyShell() || !active || !pair?.browserReady || !connection || webCode || browserHandoff || pending || manualTarget || composing || profile?.client === "web") return;
     const other = peerOrigin(pair, connection.origin);
     if (!other) return;
     const request = new AbortController();
@@ -184,18 +191,24 @@ function Entry() {
     let primarySuccesses = 0;
     const reachable = (origin: string) => browserHubReady(origin, pair, request.signal, 5000);
     const probe = async () => {
-      // A working status endpoint does not guarantee profile or dashboard reads.
-      const degraded = () => !initialRoute() && connection.origin === pair.home &&
-        (profile ? liveStatus.current === "live" && api && unhealthy.current === api : profileFailures.current >= 2);
-      if (degraded() && await browserHubReady(other, pair, request.signal, 5000, true) &&
+      // A working status endpoint does not guarantee authenticated reads.
+      // For a partial outage, keep the selection on the synced peer until
+      // the user switches back. A status probe alone cannot prove recovery.
+      const degraded = () => connection.origin === pair.home && (windowsDesktop || !initialRoute()) &&
+        (profile ? (windowsDesktop || liveStatus.current === "live") && degradedReads() : profileFailures.current >= 2);
+      // If the current Hub itself is unreachable, use normal failover and
+      // keep probing for recovery, even when its last sync was very recent.
+      const workingStream = () => liveStatus.current === "live" && !degraded();
+      const ready = workingStream() || await reachable(connection.origin);
+      if (request.signal.aborted) return;
+      if (ready && degraded() && await browserHubReady(other, pair, request.signal, 5000, true) &&
         !request.signal.aborted && degraded()) {
-        navigateHubPair(other, null, undefined, true);
+        navigateHubPair(other, initialRoute(), undefined, true);
         return;
       }
-      const ready = liveStatus.current === "live" || await reachable(connection.origin);
       if (request.signal.aborted) return;
-      failures = ready || liveStatus.current === "live" ? 0 : failures + 1;
-      if (failures >= 2 && await reachable(other) && !request.signal.aborted && liveStatus.current !== "live") {
+      failures = ready || workingStream() ? 0 : failures + 1;
+      if (failures >= 2 && await reachable(other) && !request.signal.aborted && !workingStream()) {
         navigateHubPair(other, initialRoute());
         return;
       }
@@ -211,7 +224,7 @@ function Entry() {
             return;
           }
           try {
-            const grant = await api?.browserHandoff();
+            const grant = api && await timedRequest(request.signal, 8000, (signal) => api.browserHandoff(signal));
             if (grant?.origin === pair.home && !request.signal.aborted) {
               navigateHubPair(pair.home, initialRoute(), grant.code);
               return;
@@ -225,7 +238,7 @@ function Entry() {
     };
     void probe();
     return () => { request.abort(); clearTimeout(timer); };
-  }, [api, connection, profile, webCode, browserHandoff, pending, active]);
+  }, [api, connection, profile, webCode, browserHandoff, pending, manualTarget, composing, active, degradedReads]);
 
   useEffect(() => {
     const pair = trustedHubPair(connection?.hubPair);
@@ -234,8 +247,8 @@ function Entry() {
     let timer: ReturnType<typeof setTimeout>;
     const loop = async () => {
       try {
-        const degraded = connection.origin === pair.home && unhealthy.current === api && !route &&
-          await browserHubReady(pair.office, pair, request.signal, 5000, true) && unhealthy.current === api;
+        const degraded = connection.origin === pair.home && degradedReads() && !route &&
+          await browserHubReady(pair.office, pair, request.signal, 5000, true) && degradedReads();
         const selected = degraded ? await loadPairedNativeHub({ ...connection, origin: pair.office }, request.signal, true)
           : connection.origin === pair.home && liveStatus.current === "live" ? null : await loadPairedNativeHub(connection, request.signal, true);
         if (!request.signal.aborted && selected && selected.connection.origin !== connection.origin) {
@@ -251,7 +264,7 @@ function Entry() {
     };
     timer = setTimeout(() => void loop(), 3500);
     return () => { request.abort(); clearTimeout(timer); };
-  }, [api, connection, active, loading, pending, profile, expire, route]);
+  }, [api, connection, active, loading, pending, profile, expire, route, degradedReads]);
 
   useEffect(() => {
     if (!api || !browserHandoff) return;
@@ -307,7 +320,7 @@ function Entry() {
           expire();
           return;
         }
-        profileFailures.current++;
+        profileFailures.current = temporaryReadFailure(error) ? profileFailures.current + 1 : 0;
         delay = Math.min(delay * 2, 10_000);
         timer = setTimeout(() => void reconnect(), delay);
       } finally {
@@ -399,45 +412,72 @@ function Entry() {
     } finally { setLoading(false); }
   }
 
-  const switchPairedHub = useCallback(async (selectedRoute: SessionRoute | null) => {
-    const pair = trustedHubPair(profile?.hubPair);
-    if (!pair || !api || !connection || profile?.client === "web") return;
-    const other = connection.token ? (connection.origin === pair.home ? pair.office : pair.home) : peerOrigin(pair, connection.origin);
-    if (!other) return;
+  // Only use a cached pair while restoring. An authenticated profile supersedes
+  // the cache, including when the user has unpaired this Hub.
+  const switchPair = profile ? profile.hubPair : restoring ? connection?.hubPair : undefined;
+  const paired = trustedHubPair(switchPair);
+  const other = paired && connection && profile?.client !== "web" ? peerOrigin(paired, connection.origin) : undefined;
+  const switchTitle = label(other === paired?.office ? "切换到备用 Hub" : "切换到主 Hub");
+  const switchPairedHub = async (selectedRoute: SessionRoute | null) => {
+    if (!paired || !other || !api || !connection) return;
     if (!connection.token) {
-      if (!canSwitchBrowserHub()) throw new Error(label("请更新鸿蒙 App 后再切换 Hub。"));
-      if (!await waitForBrowserHub(other, pair)) {
+      if (!await waitForBrowserHub(other, paired)) {
         throw new Error(label("{target} 暂时无法连接，仍使用{current}", {
-          target: label(pair.node === "home" ? "备用 Hub" : "主 Hub"), current: label(pair.node === "home" ? "主 Hub" : "备用 Hub"),
+          target: label(paired.node === "home" ? "备用 Hub" : "主 Hub"), current: label(paired.node === "home" ? "主 Hub" : "备用 Hub"),
         }));
       }
-      const grant = await api.browserHandoff();
+      const withoutHandoff = () => {
+        if (paired.browserReady && !harmonyShell()) navigateHubPair(other, selectedRoute, undefined, true);
+        else setManualTarget({ origin: other, route: selectedRoute, title: switchTitle });
+      };
+      if (!profile || liveStatus.current === "offline" || !canSwitchBrowserHub()) return withoutHandoff();
+      let grant;
+      try {
+        grant = await timedRequest(new AbortController().signal, 8000, (signal) => api.browserHandoff(signal));
+      } catch (failure) {
+        if (failure instanceof TypeError || failure instanceof RequestTimeoutError ||
+          failure instanceof APIError && failure.status >= 500) return withoutHandoff();
+        throw failure;
+      }
       if (grant.origin !== other) throw new Error(label("备用地址与已配置的 Hub 不符"));
-      if (!await switchBrowserHub(other, selectedRoute, grant.code, pair.id)) {
+      if (!await switchBrowserHub(other, selectedRoute, grant.code, paired.id)) {
+        if (harmonyShell()) return withoutHandoff();
         throw new Error(label("暂时无法切换 Hub，仍使用当前 Hub。"));
       }
       return;
     }
-    const selected = await loadPairedNativeHub({ ...connection, origin: other, hubPair: pair }, undefined, true);
+    const selected = await loadPairedNativeHub({ ...connection, origin: other, hubPair: paired }, undefined, true);
     if (selected.connection.origin === connection.origin) return;
     setConnection(selected.connection);
-    setProfile(selected.profile);
+    acceptProfile(selected.profile);
     if (selectedRoute) setRoute(selectedRoute);
     await saveConnection(selected.connection);
-  }, [api, connection, profile]);
+  };
 
   if (startup || browserHandoff) return <View style={styles.center}><ActivityIndicator color={colors.accent} /></View>;
+  const manualSwitch = manualTarget && manualTarget.origin === other &&
+    <ManualHubSwitch target={manualTarget} close={() => setManualTarget(null)} />;
   if (api && profile && !webCode && !pending) {
-    return <Dashboard api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
-      onRoute={setRoute} onExpired={expire} onLogout={logout} onSwitchHub={profile.hubPair && profile.client !== "web" ? switchPairedHub : undefined} />;
+    return <>
+      <Dashboard api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
+        onComposing={setComposing} onRoute={setRoute} onExpired={expire} onLogout={logout} onSwitchHub={other ? switchPairedHub : undefined} />
+      {manualSwitch}
+    </>;
   }
+  const settings = harmonySettings();
+  const retrySwitch = other ? <HubSwitchAction title={switchTitle} onSwitch={() => switchPairedHub(route)} />
+    : settings && <Action label={t("appSettings")} onPress={settings} />;
   // A failed profile request says nothing about whether the cookie is valid.
   // Keep explicit pairing links usable, but never mount a login form while retrying.
   if (Platform.OS === "web" && restoring && !pending && !webCode) {
     return <View style={[styles.center, styles.retry]}>
       <ActivityIndicator color={colors.accent} />
       <Notice message={label("正在重新连接 Hub，已保存的发送记录会自动恢复。")} />
-      <Action label={label("重试连接")} disabled={retrying} onPress={() => retryNow.current?.()} />
+      <View style={common.row}>
+        <Action label={label("重试连接")} disabled={retrying} onPress={() => retryNow.current?.()} />
+        {retrySwitch}
+      </View>
+      {manualSwitch}
     </View>;
   }
   const qrOnly = Platform.OS === "web" && (mobileWeb !== false || harmonyShell() || (!windowsDesktop && !!connection?.hubPair));
@@ -447,7 +487,10 @@ function Entry() {
     </View>}
     {connection?.token && !pending && !profile && <View style={styles.retry}>
       <Notice message={label("已保存 Hub 连接，可重试或扫码连接另一台 Hub。")} />
-      <View style={common.row}><Action label={label("重试连接")} disabled={loading} onPress={() => void retry()} /></View>
+      <View style={common.row}>
+        <Action label={label("重试连接")} disabled={loading} onPress={() => void retry()} />
+        {retrySwitch}
+      </View>
     </View>}
     <LogIn pending={pending} pendingWeb={!!webCode} mobileWeb={qrOnly} busy={loading} error={error}
       onURL={receiveURL} onPair={() => void pair()} onLogin={(credential) => void signIn(credential)}

@@ -86,7 +86,10 @@ const legacyClaudeExit = `EXISTS(SELECT 1 FROM observed_events e INDEXED BY obse
 const workflowSessions = `SELECT 'w-'||g.id,g.id,t.device_id,t.project_id,g.status,g.updated_at,'workflow',x.agent,x.workspace
 		FROM workflow_runs g JOIN workflow_steps step ON step.run_id=g.id AND step.role IN ('develop','s000')
 		JOIN tasks t ON t.id=step.task_id JOIN task_execution x ON x.task_id=t.id`
-const latestWorkflow = ` NOT EXISTS(SELECT 1 FROM workflow_runs child WHERE json_extract(child.request,'$.revision.previous')=g.id AND json_extract(child.request,'$.version')=2)`
+
+// + removes the column's TEXT affinity without converting the ID. Otherwise
+// SQLite scans and decodes every child request for each candidate workflow.
+const latestWorkflow = ` NOT EXISTS(SELECT 1 FROM workflow_runs child WHERE json_extract(child.request,'$.revision.previous')=+g.id AND json_extract(child.request,'$.version')=2)`
 const manualSessions = `SELECT s.id,s.native_id,s.device_id,s.project_id,
 			CASE WHEN source.agent='claude-code' AND s.status='running' AND ` + legacyClaudeExit + ` THEN 'ended' ELSE s.status END,
 			s.updated_at,'manual',
@@ -300,6 +303,25 @@ func (s *Server) readSessions(ctx context.Context, q sessionQuery) ([]protocol.S
 }
 
 func (s *Server) querySessions(ctx context.Context, db *sql.DB, name, query string, args ...any) ([]protocol.Session, error) {
+	sessions, err := s.scanSessions(ctx, db, name, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	// Release the reader before waiting for live Worker state. Keep that
+	// wait out of the SQLite query timing as well.
+	s.mu.Lock()
+	for i := range sessions {
+		session := &sessions[i]
+		session.Online = s.online[session.DeviceID] != nil
+		if session.Online && session.Source == "manual" && session.Agent == protocol.AgentCodex {
+			session.CodexService = s.codexServices[session.DeviceID]
+		}
+	}
+	s.mu.Unlock()
+	return sessions, nil
+}
+
+func (s *Server) scanSessions(ctx context.Context, db *sql.DB, name, query string, args ...any) ([]protocol.Session, error) {
 	conn, finish, err := s.readConn(ctx, db, name)
 	if err != nil {
 		return nil, err
@@ -331,16 +353,6 @@ func (s *Server) querySessions(ctx context.Context, db *sql.DB, name, query stri
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
-	s.mu.Lock()
-	for i := range sessions {
-		session := &sessions[i]
-		session.Online = s.online[session.DeviceID] != nil
-		if session.Online && session.Source == "manual" && session.Agent == protocol.AgentCodex {
-			session.CodexService = s.codexServices[session.DeviceID]
-		}
-	}
-	s.mu.Unlock()
 	return sessions, nil
 }
 
@@ -357,6 +369,10 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 	items, err := read(r.Context(), q)
 	if err != nil {
 		internalError(w, err)
+		return
+	}
+	if q.firstPage() && len(items) > 0 {
+		writeSessionPage(w, r, items)
 		return
 	}
 	write(w, http.StatusOK, items)
@@ -397,17 +413,28 @@ func (s *Server) sessionSummary(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "session not found")
 		return
 	}
-	query, key := summaryQuery(id)
-	items, err := s.querySessions(r.Context(), s.timelineReader(), "summary", query, key)
+	item, err := s.readSessionSummary(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, http.StatusNotFound, "session not found")
+		return
+	}
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	if len(items) == 0 {
-		fail(w, http.StatusNotFound, "session not found")
-		return
+	write(w, http.StatusOK, item)
+}
+
+func (s *Server) readSessionSummary(ctx context.Context, id string) (protocol.Session, error) {
+	query, key := summaryQuery(id)
+	items, err := s.querySessions(ctx, s.timelineReader(), "summary", query, key)
+	if err != nil {
+		return protocol.Session{}, err
 	}
-	write(w, http.StatusOK, items[0])
+	if len(items) == 0 {
+		return protocol.Session{}, sql.ErrNoRows
+	}
+	return items[0], nil
 }
 
 func (s *Server) sessionEvents(w http.ResponseWriter, r *http.Request) {
@@ -523,6 +550,18 @@ func acceptWorkerEvent(ctx context.Context, tx *sql.Tx, device string, e protoco
 	return acceptWorkerEventMode(ctx, tx, device, e, false)
 }
 
+const replayToolSQL = `UPDATE observed_events SET body=json_set(body,
+	'$.text', CASE WHEN COALESCE(json_extract(body,'$.text'),'')='' THEN ?1 ELSE json_extract(body,'$.text') END,
+	'$.tool', CASE WHEN ?2<>'' THEN ?3 ELSE COALESCE(json_extract(body,'$.tool'),'') END,
+	'$.toolTarget', ?2)
+	WHERE session_id=?4 AND json_extract(body,'$.id')=?5 AND json_extract(body,'$.kind')='tool'
+	AND (COALESCE(json_extract(body,'$.text'),'')='' OR
+		(?2<>'' AND COALESCE(json_extract(body,'$.toolTarget'),'')=''))`
+
+// A paired Hub already has the unique key assigned by eventReplicaKey.
+// Without it each replay decodes the whole session on the only writer.
+const replayPairedToolSQL = replayToolSQL + " AND hub_cluster_key='event:'||?4||':'||?5"
+
 func acceptWorkerEventMode(ctx context.Context, tx *sql.Tx, device string, e protocol.Event, paired bool) error {
 	if !protocol.ValidID(e.ID) || len(e.Text) > protocol.MaxOutput || len(e.ToolTarget) > 640 {
 		return errors.New("invalid worker event")
@@ -564,13 +603,11 @@ func acceptWorkerEventMode(ctx context.Context, tx *sql.Tx, device string, e pro
 	if n == 0 && !pairReply {
 		if e.Kind == "tool" && e.Text != "" && protocol.ValidID(e.NativeSessionID) {
 			id := protocol.SessionID(device, "manual", e.NativeSessionID)
-			_, err = tx.ExecContext(ctx, `UPDATE observed_events SET body=json_set(body,
-				'$.text', CASE WHEN COALESCE(json_extract(body,'$.text'),'')='' THEN ?1 ELSE json_extract(body,'$.text') END,
-				'$.tool', CASE WHEN ?2<>'' THEN ?3 ELSE COALESCE(json_extract(body,'$.tool'),'') END,
-				'$.toolTarget', ?2)
-				WHERE session_id=?4 AND json_extract(body,'$.id')=?5 AND json_extract(body,'$.kind')='tool'
-				AND (COALESCE(json_extract(body,'$.text'),'')='' OR
-					(?2<>'' AND COALESCE(json_extract(body,'$.toolTarget'),'')=''))`, e.Text, e.ToolTarget, e.Tool, id, e.ID)
+			query := replayToolSQL
+			if paired {
+				query = replayPairedToolSQL
+			}
+			_, err = tx.ExecContext(ctx, query, e.Text, e.ToolTarget, e.Tool, id, e.ID)
 		}
 		return err
 	}

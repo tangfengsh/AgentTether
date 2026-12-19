@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"strings"
@@ -24,9 +25,71 @@ type SkillFile struct {
 }
 
 type SkillManifest struct {
+	Agents   []string             `json:"agents,omitempty"`
 	Space    string               `json:"space"`
 	Revision int64                `json:"revision"`
 	Files    map[string]SkillFile `json:"files"`
+	Managed  bool                 `json:"managed,omitempty"`
+	Bindings []SkillBinding       `json:"bindings,omitempty"`
+	// A read-only Agent must never share a writable checkout. Most Agents
+	// use Files. Extra is needed only for divergent modes on one machine.
+	Extra map[string]map[string]SkillFile `json:"extra,omitempty"`
+}
+
+const (
+	SkillSync    = "sync"
+	SkillReceive = "receive"
+	SkillPinned  = "pinned"
+)
+
+type SkillTarget struct {
+	Device string `json:"device"`
+	Agent  string `json:"agent"`
+	Mode   string `json:"mode"`
+	Pin    int64  `json:"pin,omitempty"`
+	UseHub bool   `json:"useHub,omitempty"`
+}
+
+type SkillBinding struct {
+	SkillTarget
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	Slot    string `json:"slot,omitempty"`
+}
+
+// Old Workers checkpointed the whole catalog. A fresh folder never has
+// this evidence and starts with an empty assignment list.
+type SkillEnrollment struct {
+	Agents   []string `json:"agents"`
+	Revision int64    `json:"revision"`
+	Checksum string   `json:"checksum"`
+}
+
+func SkillChecksum(files map[string]SkillFile) string {
+	data, _ := json.Marshal(files)
+	return SkillDigest(data)
+}
+
+func ValidSkillName(name string) bool {
+	return name != "" && !strings.HasPrefix(name, ".") && !strings.Contains(name, "/") && ValidSkillPath(name+"/SKILL.md") && !strings.EqualFold(name, "agenttether")
+}
+
+func SkillName(path string) string {
+	name, _, ok := strings.Cut(path, "/")
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+func SkillFiles(files map[string]SkillFile, name string) map[string]SkillFile {
+	out := map[string]SkillFile{}
+	for p, f := range files {
+		if strings.HasPrefix(p, name+"/") {
+			out[p] = f
+		}
+	}
+	return out
 }
 
 type SkillChange struct {
@@ -36,9 +99,12 @@ type SkillChange struct {
 }
 
 type SkillUpload struct {
-	Space    string        `json:"space"`
-	Revision int64         `json:"revision"`
-	Changes  []SkillChange `json:"changes"`
+	ConfirmID    string        `json:"confirmId,omitempty"`
+	CheckReceipt bool          `json:"checkReceipt,omitempty"`
+	Space        string        `json:"space"`
+	Revision     int64         `json:"revision"`
+	Changes      []SkillChange `json:"changes"`
+	ImportID     string        `json:"importId,omitempty"`
 }
 
 func SkillDigest(data []byte) string {
@@ -117,4 +183,15 @@ func ValidateSkillFiles(files map[string]SkillFile) error {
 		}
 	}
 	return nil
+}
+
+// PrivateSkillPath excludes local credential and runtime material from
+// publication, including explicit archive and local-folder imports.
+func PrivateSkillPath(path string) bool {
+	for _, part := range strings.Split(strings.ToLower(path), "/") {
+		if IgnoreSkillEntry(part) || part == ".ssh" || part == ".aws" || part == ".gnupg" || part == ".npmrc" || part == "credentials" || part == "secrets" || part == "id_rsa" || part == "id_ed25519" || part == "auth.json" || part == "credentials.json" || part == "secrets.json" || strings.HasSuffix(part, ".key") || strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".p12") || strings.HasSuffix(part, ".pfx") {
+			return true
+		}
+	}
+	return false
 }

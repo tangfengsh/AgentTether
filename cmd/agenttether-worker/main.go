@@ -254,7 +254,7 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("{}")
 		return nil
 	case "skills-sync":
-		dir := flags.String("path", "", "absolute local directory to synchronize and link into Codex")
+		dir := flags.String("path", "", "propose a local directory for review in Skill Center")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}

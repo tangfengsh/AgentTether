@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS skill_sync_revisions (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (space,revision)
 );
+CREATE TABLE IF NOT EXISTS skill_center_revisions (
+	revision INTEGER PRIMARY KEY,
+	policy TEXT NOT NULL
+);
 `
 
 func (s *Server) skillWorker(w http.ResponseWriter, r *http.Request) (device, digest string, ok bool) {
@@ -63,34 +67,69 @@ func readSkillManifest(ctx context.Context, tx *sql.Tx) (protocol.SkillManifest,
 }
 
 func (s *Server) workerSkillManifest(w http.ResponseWriter, r *http.Request) {
-	_, _, ok := s.skillWorker(w, r)
+	device, _, ok := s.skillWorker(w, r)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	if !s.prepareSharedSkillCatalog(w, ctx) {
+	query := r.URL.Query()
+	if query.Get("center") != "1" {
+		fail(w, http.StatusUpgradeRequired, "请升级 Worker 后使用技能中心")
 		return
 	}
+	// A matching cursor covers content, enrollment and assignment changes.
+	// Avoid decoding and projecting every file on every idle Worker poll.
+	if rev, err := strconv.ParseInt(query.Get("revision"), 10, 64); err == nil && rev > 0 && query.Get("space") == protocol.SharedSkillCatalog {
+		var current bool
+		err = s.reader().QueryRowContext(r.Context(), `SELECT EXISTS(
+			SELECT 1 FROM skill_center_revisions AS c, json_each(c.policy, '$.enrolled') AS e
+			WHERE c.revision=? AND e.key=? AND c.revision=(
+				SELECT MAX(revision) FROM skill_sync_revisions WHERE space=?))`,
+			rev, device, protocol.SharedSkillCatalog).Scan(&current)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if current {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	manifest, err := s.assignedSkills(r.Context(), device)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if !manifest.Managed {
+		fail(w, 409, "等待技能中心登记设备")
+		return
+	}
+	write(w, 200, manifest)
+}
+
+func (s *Server) assignedSkills(ctx context.Context, device string) (protocol.SkillManifest, error) {
 	tx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		internalError(w, err)
-		return
+		return protocol.SkillManifest{}, err
 	}
 	defer tx.Rollback()
-	manifest, err := readSkillManifest(ctx, tx)
-	if err == nil {
-		err = tx.Commit()
-	}
+	m, err := readSkillManifest(ctx, tx)
 	if err != nil {
-		internalError(w, err)
-		return
+		return protocol.SkillManifest{}, err
 	}
-	query := r.URL.Query()
-	if query.Get("space") == manifest.Space && query.Get("revision") == strconv.FormatInt(manifest.Revision, 10) {
-		w.WriteHeader(http.StatusNotModified)
-		return
+	p, err := skillPolicyAt(ctx, tx, m.Revision)
+	if err != nil || p == nil || p.Enrolled[device] == nil {
+		return protocol.SkillManifest{}, err
 	}
-	write(w, http.StatusOK, manifest)
+	return projectSkills(ctx, tx, m, p, device)
+}
+
+func containsSkillDigest(files map[string]protocol.SkillFile, digest string) bool {
+	for _, f := range files {
+		if f.Digest == digest {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) workerSkillContent(w http.ResponseWriter, r *http.Request) {
@@ -103,8 +142,21 @@ func (s *Server) workerSkillContent(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	m, err := s.assignedSkills(r.Context(), device)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	allowed := containsSkillDigest(m.Files, digest)
+	for _, files := range m.Extra {
+		allowed = allowed || containsSkillDigest(files, digest)
+	}
+	if !allowed {
+		http.NotFound(w, r)
+		return
+	}
 	var data []byte
-	err := s.reader().QueryRowContext(r.Context(), `SELECT content FROM skill_sync_contents WHERE space=? AND digest=?
+	err = s.reader().QueryRowContext(r.Context(), `SELECT content FROM skill_sync_contents WHERE space=? AND digest=?
 		AND EXISTS(SELECT 1 FROM devices WHERE id=? AND revoked=0)`, protocol.SharedSkillCatalog, digest, device).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
@@ -120,7 +172,7 @@ func (s *Server) workerSkillContent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pushWorkerSkills(w http.ResponseWriter, r *http.Request) {
 	device, digest, ok := s.skillWorker(w, r)
-	if !ok || !s.takeAttachmentSlot(w) {
+	if !ok || !s.centerReady(w) || !s.takeAttachmentSlot(w) {
 		return
 	}
 	defer func() { <-s.attachmentSlots }()
@@ -163,8 +215,46 @@ func (s *Server) pushWorkerSkills(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	if manifest.Revision != upload.Revision {
+	if upload.ConfirmID == "" && manifest.Revision != upload.Revision {
 		fail(w, http.StatusConflict, "Skill revision advanced")
+		return
+	}
+	p, err := currentSkillPolicy(ctx, tx, manifest)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	before := skillGroups(manifest.Files)
+	if upload.ConfirmID != "" {
+		if p.Confirmed[device] == upload.ConfirmID {
+			// The previous request committed but the Worker lost the reply.
+			out, err := projectSkills(ctx, tx, manifest, p, device)
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			write(w, 200, out)
+			return
+		}
+		if upload.CheckReceipt || upload.Revision != manifest.Revision {
+			fail(w, 409, "技能库已变化或确认未完成，请重新对比")
+			return
+		}
+		if err := s.applySkillReview(device, upload, &manifest, p, before); err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
+	} else if upload.ImportID != "" {
+		if p == nil || p.Enrolled[device] == nil || !s.allowLocalSkillImport(device, upload) {
+			fail(w, 403, "本机导入未授权或内容已变化")
+			return
+		}
+		name := protocol.SkillName(upload.Changes[0].Path)
+		for path := range before[name] {
+			delete(manifest.Files, path)
+		}
+	} else if !permitsSkillUpload(p, device, upload.Changes) {
+		fail(w, 403, "只能发布已分配且允许双向同步的 Skill，不能删除整个 Skill")
 		return
 	}
 	for _, change := range upload.Changes {
@@ -187,16 +277,17 @@ func (s *Server) pushWorkerSkills(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	manifest.Revision++
-	err = saveSkillManifest(ctx, tx, manifest, device)
+	p.record(manifest.Revision+1, before, skillGroups(manifest.Files))
+	out, err := projectSkills(ctx, tx, manifest, p, device)
 	if err == nil {
-		err = tx.Commit()
+		err = commitSkillRevision(ctx, tx, &manifest, p, device)
 	}
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	write(w, http.StatusOK, manifest)
+	out.Revision = manifest.Revision
+	write(w, 200, out)
 }
 
 func saveSkillManifest(ctx context.Context, tx *sql.Tx, manifest protocol.SkillManifest, device string) error {
@@ -232,7 +323,14 @@ func (c *hubCluster) forwardSkillUpload(w http.ResponseWriter, original *http.Re
 }
 
 func validSkillUpload(upload protocol.SkillUpload) bool {
-	if upload.Revision < 0 || len(upload.Changes) == 0 || len(upload.Changes) > 2*protocol.MaxSkillFiles {
+	if upload.ConfirmID != "" {
+		if !protocol.ValidDeviceID(upload.ConfirmID) || upload.ImportID != "" || upload.CheckReceipt && len(upload.Changes) != 0 {
+			return false
+		}
+	} else if len(upload.Changes) == 0 || upload.CheckReceipt {
+		return false
+	}
+	if upload.Revision < 0 || len(upload.Changes) > 2*protocol.MaxSkillFiles {
 		return false
 	}
 	names := make(map[string]bool, len(upload.Changes))

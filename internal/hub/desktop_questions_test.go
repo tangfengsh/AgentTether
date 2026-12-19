@@ -33,7 +33,8 @@ func TestAnswerObservedCodexQuestion(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		e.ID = protocol.Token()
+		// Match observed Worker events. A bare token can start with '-' or '_'.
+		e.ID = "e-" + protocol.Token()
 		e.Agent, e.NativeSessionID, e.ProjectID, e.TurnID = protocol.AgentCodex, "native", "demo", "turn"
 		e.CreatedAt = time.Now().UnixMilli()
 		if err = acceptWorkerEvent(ctx, tx, device, e); err != nil {

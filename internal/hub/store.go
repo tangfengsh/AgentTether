@@ -41,12 +41,30 @@ CREATE TABLE IF NOT EXISTS device_worker_versions (
 `
 
 func openStore(path string) (*sql.DB, error) {
+	// database/sql may replace a canceled transaction's connection. Put
+	// connection-local settings on every writer instead of losing them on
+	// reconnect. WAL mode itself persists in the database.
+	pragmas := []string{"busy_timeout(5000)", "foreign_keys(ON)", "cache_size(-32768)"}
+	file := isStoreFile(path)
+	if file {
+		var err error
+		path, err = storeURI(path, url.Values{"_pragma": append(pragmas, "wal_autocheckpoint(8192)")})
+		if err != nil {
+			return nil, err
+		}
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	for _, statement := range []string{"PRAGMA journal_mode = WAL", "PRAGMA busy_timeout = 5000", "PRAGMA foreign_keys = ON", schema, taskSchema, dispatchAgentSchema, sessionSchema, desktopApprovalSchema, sessionReplySchema, sessionActionSchema, sessionDeletionSchema, appSchema, spaceSchema, projectCreationSchema, pushSchema, attachmentSchema, modelSchema, workerUpdateSchema, workflowSchema, skillSchema} {
+	init := []string{"PRAGMA journal_mode = WAL"}
+	if !file {
+		for _, pragma := range pragmas {
+			init = append(init, "PRAGMA "+pragma)
+		}
+	}
+	for _, statement := range append(init, schema, taskSchema, dispatchAgentSchema, sessionSchema, desktopApprovalSchema, sessionReplySchema, sessionActionSchema, sessionDeletionSchema, appSchema, spaceSchema, projectCreationSchema, pushSchema, attachmentSchema, modelSchema, workerUpdateSchema, workflowSchema, skillSchema) {
 		if _, err := db.Exec(statement); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("initialize database: %w", err)
@@ -56,22 +74,37 @@ func openStore(path string) (*sql.DB, error) {
 }
 
 func openReadStore(path string, connections int) (*sql.DB, error) {
+	return openFilePool(path, connections, "ro")
+}
+
+func isStoreFile(path string) bool {
 	// Private in-memory databases and custom SQLite URIs keep their existing
 	// connection semantics.
-	if path == "" || path == ":memory:" || strings.HasPrefix(path, "file:") {
-		return nil, nil
-	}
+	return path != "" && path != ":memory:" && !strings.HasPrefix(path, "file:")
+}
+
+func storeURI(path string, params url.Values) (string, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	path = filepath.ToSlash(path)
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	uri := url.URL{Scheme: "file", OmitHost: true, Path: path}
-	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(1000)", "cache_size(-8192)", "temp_store(MEMORY)"}}.Encode()
-	db, err := sql.Open("sqlite", uri.String())
+	uri := url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: params.Encode()}
+	return uri.String(), nil
+}
+
+func openFilePool(path string, connections int, mode string) (*sql.DB, error) {
+	if !isStoreFile(path) {
+		return nil, nil
+	}
+	uri, err := storeURI(path, url.Values{"mode": {mode}, "_pragma": {"busy_timeout(1000)", "cache_size(-8192)", "temp_store(MEMORY)"}})
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return nil, err
 	}

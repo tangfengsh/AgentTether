@@ -187,6 +187,7 @@ func TestHubPairSharesPublicAddress(t *testing.T) {
 		{http.MethodGet, "/v1/workers/identity", http.StatusOK, false},
 		{http.MethodGet, "/v1/workers/connect", http.StatusForbidden, false},
 		{http.MethodPost, replicaRoute, http.StatusUnauthorized, false},
+		{http.MethodPost, skillAdminRelay, http.StatusNotFound, false},
 	} {
 		req := httptest.NewRequest(probe.method, origin+probe.path, nil)
 		req.Header.Set("Origin", origin)
@@ -213,6 +214,24 @@ func TestHubPairSharesPublicAddress(t *testing.T) {
 	}
 	if _, err := office.exchangeCluster(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// The standby publishes through the primary's shared Web + Worker URL.
+	// Test the full public mux, including the pair-only forwarding route.
+	skillAdminRequest(t, office, skillRequest{Action: "create", Name: "public-test", Text: "shared"}, http.StatusOK)
+	skillAdminRequest(t, office, skillRequest{Action: "create", Name: "stale", Text: "ignored"}, http.StatusConflict)
+	if _, err := office.exchangeCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []*Server{home, office} {
+		tx, err := node.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := readSkillManifest(ctx, tx)
+		tx.Rollback()
+		if err != nil || m.Revision != 1 || len(m.Files) != 1 || m.Files["public-test/SKILL.md"].Digest != protocol.SkillDigest([]byte("shared")) {
+			t.Fatalf("public Skill relay did not replicate the published revision: %+v, %v", m, err)
+		}
 	}
 	conn, _, err := websocket.Dial(ctx, "wss://"+homeTLS.Listener.Addr().String()+"/v1/workers/connect", &websocket.DialOptions{HTTPClient: homeTLS.Client()})
 	if err != nil {
@@ -274,7 +293,8 @@ func TestPairTaskReconcilesReceiptBeforeHistoryArrives(t *testing.T) {
 	}
 }
 
-func TestHubPairMergesConcurrentQueues(t *testing.T) {
+func newReplicaPair(t *testing.T) (*Server, *Server) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	options := ClusterOptions{Key: protocol.Token(), WorkerIdentity: "https://office.example.test",
@@ -293,7 +313,123 @@ func TestHubPairMergesConcurrentQueues(t *testing.T) {
 		}
 		return h
 	}
-	office, home := node(protocol.OfficeHub, options.WorkerIdentity), node(protocol.HomeHub, "https://home.example.test")
+	return node(protocol.OfficeHub, options.WorkerIdentity), node(protocol.HomeHub, "https://home.example.test")
+}
+
+func TestReplicaHeartbeatWhileWriterBusy(t *testing.T) {
+	office, home := newReplicaPair(t)
+	x := replicaExchange{Pair: office.cluster.pair.ID, Node: protocol.OfficeHub, Workers: []string{protocol.Token()}}
+	tx, err := home.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE hub_cluster_state SET clock=clock+1"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := home.applyReplicaExchange(ctx, x); err != nil || !home.workerOnlineOnPeer(x.Workers[0]) {
+		t.Fatalf("heartbeat blocked by writer: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	x.Through = 1 << 50
+	if err := home.applyReplicaExchange(t.Context(), x); err == nil {
+		t.Fatal("heartbeat accepted a checkpoint beyond issued changes")
+	}
+}
+
+func TestReplicaWindowSlowCommitAndTimeout(t *testing.T) {
+	var window replicaWindow
+	window.backoff(256, 74000)
+	for range 5 {
+		window.backoff(window.limit(), 3000)
+	}
+	if window.limit() != 8 {
+		t.Fatalf("slow successful commits reduced the window to %d", window.limit())
+	}
+	window.backoff(8, 0)
+	window.backoff(4, 5000)
+	if window.limit() != 4 {
+		t.Fatalf("transport backoff lost, got %d", window.limit())
+	}
+	for range 3 {
+		window.success(4, time.Second)
+	}
+	if window.limit() != 8 {
+		t.Fatalf("window did not recover, got %d", window.limit())
+	}
+}
+
+func TestReplicaPageBackoffAndRecovery(t *testing.T) {
+	office, home := newReplicaPair(t)
+	ctx := t.Context()
+	device := protocol.Token()
+	if _, err := office.db.Exec("INSERT INTO devices(id,name,platform,public_key) VALUES(?,'Fixture','windows',X'00')", device); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := office.db.Exec(`WITH RECURSIVE numbers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM numbers WHERE i<520)
+		INSERT INTO worker_event_receipts(device_id,event_id) SELECT ?,i FROM numbers`, device); err != nil {
+		t.Fatal(err)
+	}
+	c := office.cluster
+	c.client.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})
+	if _, err := office.exchangeCluster(ctx); err == nil || c.outbound.limit() != 128 {
+		t.Fatalf("expected timeout backoff, got limit %d, err %v", c.outbound.limit(), err)
+	}
+	handler := home.WorkerHandler()
+	dropResponse := true
+	c.client.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if dropResponse && w.Code == http.StatusOK {
+			// Simulate a proxy timing out after the primary committed. The
+			// shorter retry must accept the full original acknowledgement.
+			dropResponse = false
+			w = httptest.NewRecorder()
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}
+		return w.Result(), nil
+	})
+	if _, err := office.exchangeCluster(ctx); err == nil || c.outbound.limit() != 64 {
+		t.Fatalf("expected 504 backoff, got limit %d, err %v", c.outbound.limit(), err)
+	}
+	home.lastSlowSQLiteWrite.Store(&slowSQLiteWrite{At: 1, Operation: "cluster_apply", HeldMS: 4000})
+	// The same sample recurs on subsequent replies. Only one reduction
+	// should occur, then three fast pages earn a larger window.
+	for _, want := range []int{16, 16, 16, 32} {
+		if _, err := office.exchangeCluster(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if c.outbound.limit() != want {
+			t.Fatalf("page limit=%d, want %d", c.outbound.limit(), want)
+		}
+	}
+	for range 20 {
+		busy, err := office.exchangeCluster(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !busy {
+			break
+		}
+	}
+	var n int
+	if err := home.db.QueryRow("SELECT count(*) FROM worker_event_receipts WHERE device_id=?", device).Scan(&n); err != nil || n != 520 {
+		t.Fatalf("missing replicated rows: count=%d err=%v", n, err)
+	}
+	if page, err := office.readReplicaExchange(ctx); err != nil || page.Backlog != 0 {
+		t.Fatalf("unacknowledged changes: %d err=%v", page.Backlog, err)
+	}
+}
+
+func TestHubPairMergesConcurrentQueues(t *testing.T) {
+	ctx := t.Context()
+	office, home := newReplicaPair(t)
 	apply := func(target, source *Server) {
 		t.Helper()
 		batch, err := source.readReplicaExchange(ctx)

@@ -38,9 +38,9 @@ Se aparecer **Takeover required**, escolha a resposta e toque em **Review answer
 
 ## Codex Skills
 
-No celular ou computador, abra **设置 → 技能与同步 → 同步目录** para criar uma pasta em `~/AgentTetherSkills`, pausar, retomar ou sincronizar agora. Para pastas existentes, use o [comando local](README.md#sync-codex-skills-across-workers). Veja arquivos de texto em **技能库**. Restaurar em **历史版本** no Hub principal cria uma versão de toda a biblioteca compartilhada. Alterações e exclusões se propagam entre espaços para todos os computadores com sincronização ativa. Selecione **设置目录** ou **更改目录** no cartão de cada computador. A troca de pasta preserva os arquivos anteriores e o estado de pausa.
+Atualize os dois Hubs e todos os Workers. No celular ou computador, abra **设置 → 技能中心 → Worker 管理**. Escolha **设置目录** ou **对比与设置** e informe o caminho absoluto de cada máquina. **对比目录** lê apenas nomes e resumos dos arquivos. Um Worker sem configuração não procura Skills por conta própria.
 
-No macOS, ao configurar a sincronização, o link compartilhado do Codex oculta as pastas de Skills que têm o mesmo nome de uma instalação local. As Skills locais são preservadas e toda a pasta configurada continua sendo sincronizada.
+Selecione os agentes, as Skills locais para enviar, as do Hub para baixar e as idênticas para reutilizar. Em caso de diferença, a versão local tem prioridade por padrão. Confira os dados privados antes de confirmar. As novas atribuições passam a sincronizar nos dois sentidos. Arquivos e links simbólicos originais são preservados. **管理安装** mostra onde fica a cópia independente. Ajuste atribuições e modos em **共享技能库** e restaure versões em **版本历史**. [Guia completo](README.md#sync-codex-skills-across-workers)
 
 ## Console de desktop para Windows
 

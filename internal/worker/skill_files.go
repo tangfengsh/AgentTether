@@ -51,69 +51,6 @@ func sameSkillPath(a, b string) bool {
 	return err == nil && rel == "."
 }
 
-func ensureSkillLink(home, dir string, previous ...string) error {
-	parent := filepath.Join(home, ".agents", "skills")
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return err
-	}
-	parent, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return err
-	}
-	link := filepath.Join(parent, "agenttether")
-	inCatalog := insideSkillDir(parent, dir)
-	current, err := os.Lstat(link)
-	if errors.Is(err, os.ErrNotExist) {
-		if inCatalog {
-			return nil
-		}
-		return createSkillLink(dir, link)
-	}
-	if err != nil {
-		return err
-	}
-	if current.Mode()&os.ModeSymlink == 0 {
-		if inCatalog {
-			return nil
-		}
-		return fmt.Errorf("Codex Skill link location already exists: %s", link)
-	}
-	old, err := os.Readlink(link)
-	if err != nil {
-		return err
-	}
-	target := old
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(parent, target)
-	}
-	if resolved, err := filepath.EvalSymlinks(target); err == nil {
-		target = resolved
-	}
-	if sameSkillPath(target, dir) {
-		return nil
-	}
-	managed := false
-	for _, path := range previous {
-		if path != "" && sameSkillPath(path, target) {
-			managed = true
-			break
-		}
-	}
-	if !managed {
-		if inCatalog {
-			return nil
-		}
-		return fmt.Errorf("Codex Skill link points to a different directory: %s", link)
-	}
-	if err := os.Remove(link); err != nil || inCatalog {
-		return err
-	}
-	if err := createSkillLink(dir, link); err != nil {
-		return errors.Join(err, os.Symlink(old, link))
-	}
-	return nil
-}
-
 func createSkillLink(dir, link string) error {
 	if insideSkillDir(dir, link) {
 		return errors.New("Codex Skill link would point back into its own directory")
@@ -129,14 +66,18 @@ func createSkillLink(dir, link string) error {
 }
 
 func scanSkillDirectory(root *os.Root, base, remote map[string]protocol.SkillFile) (map[string]localSkillFile, error) {
+	return scanSkillTree(root, ".", base, remote)
+}
+
+func scanSkillTree(root *os.Root, start string, base, remote map[string]protocol.SkillFile) (map[string]localSkillFile, error) {
 	files := make(map[string]localSkillFile)
 	manifest := make(map[string]protocol.SkillFile)
 	total := 0
-	err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(root.FS(), start, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == "." {
 			return err
 		}
-		if protocol.IgnoreSkillEntry(entry.Name()) {
+		if protocol.IgnoreSkillEntry(entry.Name()) || protocol.PrivateSkillPath(name) && !trackedSkillPath(name, base) && !trackedSkillPath(name, remote) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -273,6 +214,7 @@ func (w *taskWorker) applySkillManifest(ctx context.Context, root *os.Root, stat
 		}
 		replacements = append(replacements, name)
 	}
+	savedConflict := false
 	for _, name := range append(removals, replacements...) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -286,8 +228,9 @@ func (w *taskWorker) applySkillManifest(ctx context.Context, root *os.Root, stat
 		if current.info != before.info {
 			return fmt.Errorf("Skill edited while receiving changes: %s", name)
 		}
-		if before.info != base[name] {
-			if err := preserveSkillConflict(stateDir, path, current); err != nil {
+		if before.info != base[name] && !savedConflict && len(local) > 0 {
+			savedConflict = true
+			if err := preserveSkillConflict(stateDir, local); err != nil {
 				return err
 			}
 		}
@@ -311,35 +254,43 @@ func (w *taskWorker) applySkillManifest(ctx context.Context, root *os.Root, stat
 	return nil
 }
 
-func preserveSkillConflict(stateDir, path string, local localSkillFile) error {
-	if local.info.Digest == "" {
-		log.Printf("Skill conflict for %s: synchronized a newer file over a local deletion", path)
-		return nil
-	}
+// Keep a complete snapshot so a later explicit import cannot lose files
+// that did not participate in the conflict.
+func preserveSkillConflict(stateDir string, local map[string]localSkillFile) error {
 	dir := filepath.Join(stateDir, "conflicts")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	backup, err := os.MkdirTemp(dir, "edit-")
+	backup, err := os.MkdirTemp(dir, ".saving-")
 	if err != nil {
 		return err
 	}
-	file := filepath.Join(backup, path)
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+	defer os.RemoveAll(backup)
+	for name, content := range local {
+		path := filepath.Join(backup, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+		mode := os.FileMode(0600)
+		if content.info.Executable {
+			mode = 0700
+		}
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err != nil {
+			return err
+		}
+		if _, err = file.Write(content.data); err == nil {
+			err = file.Sync()
+		}
+		if err = errors.Join(err, file.Close()); err != nil {
+			return err
+		}
+	}
+	final := filepath.Join(dir, "edit-"+protocol.Token())
+	if err := os.Rename(backup, final); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(local.data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	log.Printf("Skill conflict for %s: saved the local edit to %s", path, file)
+	log.Printf("Skill conflict: saved local files to %s", final)
 	return nil
 }
 

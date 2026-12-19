@@ -35,8 +35,37 @@ type primaryUpdateStatus struct {
 const primaryUpdaterOnline = 90 * time.Second
 
 var primaryUpdateSteps = []string{
-	"queued", "downloading", "verifying", "preparing", "stop_service", "backup_database",
-	"replace_files", "start_service", "check_startup", "finalizing", "cleanup", "rollback",
+	"queued", "downloading", "verifying", "preparing", "check_location", "check_task",
+	"check_storage", "rebuild_hub", "rebuild_web", "rebuild_windows", "rebuild_mac", "check_volume",
+	"pin_directory", "check_identity", "prepare_boot", "check_tree", "check_binary", "stage_assets", "check_downloads",
+	"check_running", "stop_service", "backup_database", "replace_files", "start_service", "check_startup",
+	"finalizing", "cleanup", "preflight_failed", "rollback",
+}
+
+// The installer must not send exception messages, paths, command lines or
+// environment values to the other Hub. Accept only bounded diagnostic codes.
+func validPrimaryProgress(check protocol.PrimaryUpdateCheck) bool {
+	rank := slices.Index(primaryUpdateSteps, check.Step)
+	failedRank := slices.Index(primaryUpdateSteps, check.FailedStep)
+	if check.Step != "" && (check.State != "installing" || rank < slices.Index(primaryUpdateSteps, "preparing")) {
+		return false
+	}
+	if check.FailedStep == "" {
+		return check.ScriptLine == 0 && check.Failure == "" && check.Step != "preflight_failed"
+	}
+	if check.Step != "rollback" && check.Step != "preflight_failed" || failedRank < slices.Index(primaryUpdateSteps, "preparing") ||
+		failedRank >= rank || failedRank >= slices.Index(primaryUpdateSteps, "preflight_failed") ||
+		check.Step == "preflight_failed" && failedRank >= slices.Index(primaryUpdateSteps, "stop_service") {
+		return false
+	}
+	if check.ScriptLine < 0 || check.ScriptLine > 20000 {
+		return false
+	}
+	switch check.Failure {
+	case "", "timeout", "access", "missing", "io", "integrity", "configuration", "system":
+		return true
+	}
+	return false
 }
 
 func advancePrimaryUpdate(job *protocol.PrimaryUpdateJob, step, failedStep string, now int64) bool {
@@ -222,10 +251,7 @@ func (s *Server) checkPrimaryUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid primary Hub version")
 		return
 	}
-	rank := slices.Index(primaryUpdateSteps, check.Step)
-	failedRank := slices.Index(primaryUpdateSteps, check.FailedStep)
-	if (check.Step != "" && (check.State != "installing" || rank < slices.Index(primaryUpdateSteps, "preparing"))) ||
-		(check.FailedStep != "" && (check.Step != "rollback" || failedRank < slices.Index(primaryUpdateSteps, "preparing") || failedRank >= rank)) {
+	if !validPrimaryProgress(check) {
 		fail(w, http.StatusBadRequest, "invalid primary Hub update step")
 		return
 	}
@@ -243,6 +269,7 @@ func (s *Server) checkPrimaryUpdate(w http.ResponseWriter, r *http.Request) {
 		// The signed installer reports steps even with an older updater. The
 		// updater itself remains responsible for confirming the running version.
 		if matches && job.State == "installing" && advancePrimaryUpdate(job, check.Step, check.FailedStep, now) {
+			job.Progress.ScriptLine, job.Progress.Failure = check.ScriptLine, check.Failure
 			status.CheckedAt = now
 			if err := s.savePrimaryUpdate(r, status); err != nil {
 				internalError(w, err)

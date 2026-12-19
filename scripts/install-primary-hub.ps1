@@ -116,14 +116,14 @@ function Open-PrimaryUpdateProgress {
     }
 }
 
-function Set-PrimaryUpdateStep([string] $Step, [string] $FailedStep = '') {
+function Set-PrimaryUpdateStep([string] $Step, [string] $FailedStep = '', [int] $ScriptLine = 0, [string] $Failure = '') {
     $script:primaryUpdateStep = $Step
     if (-not $UpdaterExpectedVersion) { return }
     $detail = if ($FailedStep) { " (failed at $FailedStep)" } else { '' }
     Write-Host ("{0:o} Primary Hub update: {1}{2}" -f [DateTime]::UtcNow, $Step, $detail)
     if (-not $progressConnection) { return }
     try {
-        $body = @{ jobId = $progressConnection.Job; state = 'installing'; step = $Step; failedStep = $FailedStep } | ConvertTo-Json -Compress
+        $body = @{ jobId = $progressConnection.Job; state = 'installing'; step = $Step; failedStep = $FailedStep; scriptLine = $ScriptLine; failure = $Failure } | ConvertTo-Json -Compress
         $content = [Net.Http.StringContent]::new($body, [Text.Encoding]::UTF8, 'application/json')
         $request = $progressConnection.Client.PostAsync("$standbyWeb/v1/hub-pair/primary-update", $content)
         $progressConnection.Requests.Add(@{ Task = $request; Content = $content })
@@ -302,8 +302,10 @@ function Get-HubDirectoryUnsafeRights([bool] $VolumeRoot, [bool] $InstallRoot) {
 }
 
 function Assert-MountedNtfsVolume([string] $Letter) {
-    $volume = Get-CimInstance Win32_Volume -Filter "DriveLetter='$Letter' AND DriveType=3" -OperationTimeoutSec 5
-    if (-not $volume -or $volume.FileSystem -ne 'NTFS' -or $volume.DeviceID -notmatch '^\\\\\?\\Volume\{[a-fA-F0-9-]+\}\\$') {
+    # Query this mount directly. Enumerating Win32_Volume can time out
+    # on a busy primary long before the installer reaches the service.
+    $volume = [IO.DriveInfo]::new($Letter + '\')
+    if ($volume.DriveType -ne [IO.DriveType]::Fixed -or -not $volume.IsReady -or $volume.DriveFormat -ne 'NTFS') {
         throw "Choose a mounted local NTFS volume. Check $Letter."
     }
     if (-not ('AgentTether.NativeVolumes' -as [type])) {
@@ -316,6 +318,14 @@ namespace AgentTether {
     public static class NativeVolumes {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern uint QueryDosDevice(string name, StringBuilder target, uint capacity);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetVolumeNameForVolumeMountPoint(string mount, StringBuilder target, uint capacity);
+
+        public static string VolumeName(string mount) {
+            var value = new StringBuilder(128);
+            return GetVolumeNameForVolumeMountPoint(mount, value, (uint)value.Capacity) ? value.ToString() : null;
+        }
 
         public static bool SameTarget(string driveLetter, string volumeName) {
             var drive = new StringBuilder(32768);
@@ -330,7 +340,9 @@ namespace AgentTether {
     }
     # Check that this user's drive letter resolves to the real system volume
     # before the same path is handed to a task running in session zero.
-    $volumeName = $volume.DeviceID.Substring(4).TrimEnd('\')
+    $volumeID = [AgentTether.NativeVolumes]::VolumeName($Letter + '\')
+    if (-not $volumeID -or $volumeID -notmatch '^\\\\\?\\Volume\{[a-fA-F0-9-]+\}\\$') { throw "Cannot verify the mounted volume for $Letter." }
+    $volumeName = $volumeID.Substring(4).TrimEnd('\')
     if (-not [AgentTether.NativeVolumes]::SameTarget($Letter, $volumeName)) {
         throw "Use a system-mounted drive instead of a per-user drive mapping. Check $Letter."
     }
@@ -444,7 +456,7 @@ function Start-HubPin([string] $Executable, [string] $Directory) {
     $process = [Diagnostics.Process]::Start($start)
     try {
         $result = $process.StandardOutput.ReadLineAsync()
-        if (-not $result.Wait(20000)) { throw 'Timed out checking the existing Hub directory.' }
+        if (-not $result.Wait(900000)) { throw 'Timed out checking the existing Hub directory.' }
         if ($result.Result -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{16}$') {
             $process.StandardInput.Close()
             if (-not $process.WaitForExit(1000)) { $process.Kill() }
@@ -553,6 +565,7 @@ function Wait-HubStopped([string] $Executable) {
     throw "The original Hub at $executable is still running. No cold copy was made."
 }
 
+Set-PrimaryUpdateStep 'check_location'
 Assert-HubLocation $programs $false
 [void][IO.Directory]::CreateDirectory($controlRoot)
 Assert-HubLocation $controlRoot $false
@@ -607,7 +620,12 @@ try {
     $state = Join-Path $root 'Hub'
     $binary = Join-Path $state 'agenttether-hub.exe'
     $settingsPath = Join-Path $state 'hub.env'
-    $task = Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq $taskName }
+    Set-PrimaryUpdateStep 'check_task'
+    $task = if ($UpdaterExpectedVersion) {
+        Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction Stop
+    } else {
+        Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq $taskName }
+    }
     $current = $null
     $taskPin = $null
     if ($task) {
@@ -631,16 +649,21 @@ try {
     $runDirectory = $state
     $runArguments = '--env-file "{0}"' -f $settingsPath
     $scratch = $root
+    Set-PrimaryUpdateStep 'check_storage'
     if ($KeepExistingPath -or ($taskPin -and $current -eq $state)) {
         if (-not $task -or $current -ne $state -or $FromDockerContainer) {
             throw 'KeepExistingPath requires an existing native Hub at the requested location.'
         }
         if ($state -notmatch '^[A-Za-z]:\\[^"\r\n]+$') { throw 'Invalid pinned Hub path.' }
+        Set-PrimaryUpdateStep 'check_volume'
         Assert-MountedNtfsVolume ([IO.Path]::GetPathRoot($state).TrimEnd('\'))
+        Set-PrimaryUpdateStep 'pin_directory'
         $pin = Start-HubPin $source $state
+        Set-PrimaryUpdateStep 'check_identity'
         if ($taskPin -and -not ([string] $task.Actions[0].Arguments).EndsWith((' "{0}"' -f $pin.Identity))) {
             throw 'The Hub directory identity changed since the existing SYSTEM task was installed.'
         }
+        Set-PrimaryUpdateStep 'prepare_boot'
         $scratch = $state
         $bootDirectory = Join-Path $controlRoot ('boot-' + [Guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($bootDirectory)
@@ -651,6 +674,7 @@ try {
         $runDirectory = $bootDirectory
         $runArguments = '--boot-native-hub "{0}" "{1}"' -f $state, $pin.Identity
     } else {
+        Set-PrimaryUpdateStep 'check_tree'
         Initialize-HubLocation $root
         if ([IO.Directory]::Exists($state)) {
             Assert-HubLocation $state $true
@@ -660,6 +684,7 @@ try {
             Assert-HubTree $state
         }
     }
+    Set-PrimaryUpdateStep 'check_binary'
     $stage = Join-Path $scratch ('install-' + [Guid]::NewGuid().ToString('N'))
     if ($UpgradeOnly) {
         if (-not $task -or -not $current -or $FromDockerContainer) {
@@ -758,12 +783,14 @@ try {
     if ($lan) { $pair['AGENTTETHER_CLUSTER_STANDBY_LAN_URL'] = $lan }
     if ($certificate) { $pair['AGENTTETHER_CLUSTER_STANDBY_CERT_BASE64'] = $certificate }
 
+    Set-PrimaryUpdateStep 'stage_assets'
     $web = Join-Path $state 'web'
     $adminTls = Join-Path $state 'admin-tls'
     [void][IO.Directory]::CreateDirectory($stage)
     Assert-HubStaging $stage
     Copy-Item -LiteralPath $source -Destination (Join-Path $stage 'agenttether-hub.exe')
     Copy-Item -LiteralPath (Join-Path $assets 'web') -Destination $stage -Recurse
+    Set-PrimaryUpdateStep 'check_downloads'
     Copy-Item -LiteralPath (Join-Path $assets 'AgentTether-Windows-x64.zip') -Destination $stage
     $local = [ordered] @{
         AGENTTETHER_PUBLIC_URL = $adminUrl
@@ -786,6 +813,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $stage 'admin-token'), $adminToken)
 
     if ($UpdaterExpectedVersion) {
+        Set-PrimaryUpdateStep 'check_running'
         $running = $null
         $probeDeadline = [DateTime]::UtcNow.AddSeconds(75)
         do {
@@ -894,7 +922,7 @@ try {
             $processIds = @(Get-HubProcessIds $runBinary -SystemSession)
             if ($reported.hub -ceq $identity -and $cluster.node -eq 'home' -and $cluster.id -and $processIds.Count -eq 1) {
                 # MIB_TCP_STATE_LISTEN is 2. Bound the CIM query as well as the outer probe loop.
-                $ports = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName MSFT_NetTCPConnection -OperationTimeoutSec 3 `
+                $ports = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName MSFT_NetTCPConnection -OperationTimeoutSec 12 `
                     -Filter "State=2 AND OwningProcess=$($processIds[0]) AND LocalAddress='127.0.0.1'" |
                     Select-Object -ExpandProperty LocalPort)
                 $probeFailure = 'The listener ports or running version do not match.'
@@ -908,7 +936,7 @@ try {
             $probeFailure = $_.Exception.Message
         }
         if (-not $healthy) { Start-Sleep -Milliseconds 400 }
-    } until ($healthy -or $timer.Elapsed.TotalSeconds -ge 90)
+    } until ($healthy -or $timer.Elapsed.TotalSeconds -ge 180)
     if (-not $healthy) {
         $result = (Get-ScheduledTaskInfo -TaskName $taskName -TaskPath '\').LastTaskResult
         throw "Hub startup checks failed (LastTaskResult=$result). $probeFailure See hub.log in the saved installation."
@@ -952,8 +980,25 @@ try {
     elseif ($current -and -not $import) { Write-Host "Previous user installation: $current" }
 } catch {
     if (-not $healthy) {
-        if ($changedTask -or $filesChanged.Count -or $published) {
-            Set-PrimaryUpdateStep 'rollback' $primaryUpdateStep
+        # Keep exception text local. Only a fixed category and the signed
+        # installer's line number can be included in the progress receipt.
+        $failedLine = 0
+        $category = 'system'
+        try {
+            $failedLine = [int] $_.InvocationInfo.ScriptLineNumber
+            $cause = $_.Exception.GetBaseException()
+            $category = if ($cause -is [TimeoutException] -or $cause.Message -match 'timed out') { 'timeout' }
+                elseif ($cause -is [UnauthorizedAccessException]) { 'access' }
+                elseif ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException]) { 'missing' }
+                elseif ($cause -is [IO.InvalidDataException]) { 'integrity' }
+                elseif ($cause -is [IO.IOException]) { 'io' }
+                elseif ($cause -is [System.Management.Automation.RuntimeException]) { 'configuration' }
+                else { 'system' }
+        } catch { Write-Warning 'Could not classify the failure.' }
+        if ($changedTask -or $filesChanged.Count -or $published -or $primaryUpdateStep -eq 'stop_service') {
+            Set-PrimaryUpdateStep 'rollback' $primaryUpdateStep $failedLine $category
+        } else {
+            Set-PrimaryUpdateStep 'preflight_failed' $primaryUpdateStep $failedLine $category
         }
         if ($changedUpdater) {
             if ($oldUpdaterXml) {

@@ -1,8 +1,11 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -111,7 +114,43 @@ func TestSkillSyncBetweenWorkers(t *testing.T) {
 		}
 	}
 	const skill = "demo/SKILL.md"
-	put(a, skill, "initial")
+	put(a, "local-only/SKILL.md", "private")
+	sync(a, b, c)
+	if _, err := os.Stat(path(b, "local-only/SKILL.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("shared a folder without an assignment")
+	}
+	var cookie *http.Cookie
+	post := func(url string, body any, want int) {
+		t.Helper()
+		data, _ := json.Marshal(body)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+url, bytes.NewReader(data))
+		req.Header.Set("Origin", server.URL)
+		req.Header.Set("Content-Type", "application/json")
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			data, _ := io.ReadAll(res.Body)
+			t.Fatalf("%d %s", res.StatusCode, data)
+		}
+		if cookie == nil {
+			cookie = res.Cookies()[0]
+		}
+	}
+	post("/v1/app/login", map[string]string{"token": admin}, 201)
+	post("/v1/app/skills", map[string]any{"Action": "create", "Base": 3, "Name": "demo", "Text": "initial"}, 200)
+	var targets []protocol.SkillTarget
+	for _, m := range []machine{a, b, c} {
+		targets = append(targets, protocol.SkillTarget{Device: m.cfg.DeviceID, Agent: protocol.AgentCodex, Mode: protocol.SkillSync})
+	}
+	post("/v1/app/skills", map[string]any{"Action": "assign", "Base": 4, "Assignments": map[string][]protocol.SkillTarget{"demo": targets}}, 200)
+	sync(a, b, c)
+	check(path(a, skill), "initial")
 	put(a, "demo/.env", "local only")
 	sync(a, b, c)
 	check(path(b, skill), "initial")
@@ -153,8 +192,8 @@ func TestSkillSyncBetweenWorkers(t *testing.T) {
 	}
 	check(backups[0], "conflicting local edit")
 
-	// Simulate stopping just after applying a remote deletion and before updating
-	// the checkpoint. The same file was since restored by another Worker.
+	// A local removal of SKILL.md is never a global deletion. Interrupted
+	// checkpoints are reconciled against the current authorization.
 	base, err := readSkillBaseline(filepath.Join(state, "manifest.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +202,7 @@ func TestSkillSyncBetweenWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	sync(a)
+	check(path(a, skill), "published edit")
 	deleted, err := a.worker.requestSkillManifest(ctx, nil, protocol.SkillManifest{})
 	if err != nil {
 		t.Fatal(err)

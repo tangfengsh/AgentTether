@@ -51,17 +51,69 @@ type hubCluster struct {
 	browserKey        []byte
 	lastSync          atomic.Int64
 	peerSQLiteWriteAt atomic.Int64
+	peerCheckpointAt  int64 // guarded by exchange
 	peerReadAt        atomic.Int64
 	join              hubJoinWindowState
 	peerSpaces        atomic.Bool
 	peerWorkflows     atomic.Bool
 	peerTeams         atomic.Bool
 	peerSkills        atomic.Bool
+	peerSkillCenter   atomic.Bool
 	exchange          sync.Mutex
-	workersMu         sync.Mutex
-	standby           map[string]time.Time
-	takeovers         map[string]time.Time
-	peerWorkers       map[string]bool
+	outbound          replicaWindow // office only, guarded by exchange
+	// The peer has durably applied these rows. Only deletion of our local
+	// copies is deferred. Losing this state permits a harmless replay.
+	pendingAck   int64 // guarded by exchange
+	pendingSince time.Time
+	workersMu    sync.Mutex
+	standby      map[string]time.Time
+	takeovers    map[string]time.Time
+	peerWorkers  map[string]bool
+}
+
+// Keep the wire limit fixed. A slow primary can drain its backlog in smaller
+// transactions, leaving the single SQLite writer available between pages.
+type replicaWindow struct {
+	rows, fast int
+}
+
+func (w replicaWindow) limit() int {
+	if w.rows == 0 {
+		return replicaPageRows
+	}
+	return w.rows
+}
+
+func (w *replicaWindow) backoff(sent int, heldMS int64) {
+	w.fast = 0
+	if sent == 0 {
+		return
+	}
+	// Aim for about one second of writer time. For a transport timeout the
+	// actual cost is unknown, so halve the page and retry the same checkpoint.
+	rows := sent / 2
+	if heldMS > 0 {
+		// A completed commit also pays a fixed disk flush cost. Repeated
+		// slow flushes must not force one transaction per change during
+		// catch-up. Timeouts can still shrink below this floor.
+		rows = max(min(w.limit(), 8), int(int64(sent)*1000/heldMS))
+	}
+	w.rows = max(1, rows)
+}
+
+func (w *replicaWindow) success(sent int, elapsed time.Duration) {
+	if sent == 0 || w.limit() == replicaPageRows {
+		return
+	}
+	if elapsed > 2*time.Second {
+		w.fast = 0
+		return
+	}
+	w.fast++
+	if w.fast >= 3 {
+		w.rows = min(replicaPageRows, w.limit()*2)
+		w.fast = 0
+	}
 }
 
 type replicaExchange struct {
@@ -75,7 +127,9 @@ type replicaExchange struct {
 	Teams           bool                   `json:"teams,omitempty"`
 	Workflows       bool                   `json:"workflows,omitempty"`
 	Skills          bool                   `json:"skills,omitempty"`
+	SkillCenter     bool                   `json:"skillCenter,omitempty"`
 	Backlog         int64                  `json:"backlog,omitempty"`
+	Checkpoint      *sqliteCheckpoint      `json:"checkpoint,omitempty"`
 	SlowRead        *slowRead              `json:"slowRead,omitempty"`
 	SlowSQLiteWrite *slowSQLiteWrite       `json:"slowSQLiteWrite,omitempty"`
 }
@@ -176,10 +230,11 @@ func (s *Server) clusterProfile() *protocol.HubProfile {
 
 func (s *Server) readReplicaExchange(ctx context.Context) (replicaExchange, error) {
 	c := s.cluster
-	x := replicaExchange{Pair: c.pair.ID, Node: c.options.Node, Spaces: true, Teams: true, Workflows: true, Skills: true}
+	x := replicaExchange{Pair: c.pair.ID, Node: c.options.Node, Spaces: true, Teams: true, Workflows: true, Skills: true, SkillCenter: true}
 	if c.options.Node == protocol.HomeHub {
 		x.SlowSQLiteWrite = s.lastSlowSQLiteWrite.Load()
 		x.SlowRead = s.lastSlowRead.Load()
+		x.Checkpoint = s.storage.last.Load()
 	}
 	s.mu.Lock()
 	for id, v := range s.skillReports {
@@ -199,10 +254,12 @@ func (s *Server) readReplicaExchange(ctx context.Context) (replicaExchange, erro
 		return x, err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, "SELECT received, COALESCE((SELECT seq FROM sqlite_sequence WHERE name='hub_cluster_log'),0)-acknowledged FROM hub_cluster_state WHERE id=1").Scan(&x.Through, &x.Backlog); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT received, COALESCE((SELECT seq FROM sqlite_sequence WHERE name='hub_cluster_log'),0)-MAX(acknowledged,?) FROM hub_cluster_state WHERE id=1", c.pendingAck).Scan(&x.Through, &x.Backlog); err != nil {
 		return x, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT seq,stamp,table_name,row_key,body FROM hub_cluster_log ORDER BY seq LIMIT ?", replicaPageRows)
+	limit := c.outbound.limit()
+	byteLimit := replicaPageBytes * limit / replicaPageRows
+	rows, err := tx.QueryContext(ctx, "SELECT seq,stamp,table_name,row_key,body FROM hub_cluster_log WHERE seq>? ORDER BY seq LIMIT ?", c.pendingAck, limit)
 	if err != nil {
 		return x, err
 	}
@@ -219,7 +276,7 @@ func (s *Server) readReplicaExchange(ctx context.Context) (replicaExchange, erro
 			break
 		}
 		size += len(change.Key) + len(body.String) + 128
-		if size > replicaPageBytes && len(x.Changes) > 0 {
+		if size > byteLimit && len(x.Changes) > 0 {
 			break
 		}
 		if body.Valid {
@@ -242,7 +299,74 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 		}
 		workers[device] = true
 	}
-	tx, finish, err := s.beginSQLiteWrite(ctx, "cluster_apply")
+	if x.Through < c.pendingAck {
+		return errors.New("peer checkpoint is incompatible with the local database")
+	}
+	// A small acknowledgement alone used to require a flush on the primary
+	// every time a Worker produced output. Retain the log and combine cleanup
+	// with the next real exchange. Never delay applying incoming changes.
+	if len(x.Changes) == 0 && x.Spaces == c.peerSpaces.Load() && x.Workflows == c.peerWorkflows.Load() && x.Skills == c.peerSkills.Load() {
+		var acked, issued int64
+		if err := s.reader().QueryRowContext(ctx, `SELECT acknowledged, COALESCE(
+			(SELECT seq FROM sqlite_sequence WHERE name='hub_cluster_log'),0) FROM hub_cluster_state WHERE id=1`).Scan(&acked, &issued); err != nil {
+			return err
+		}
+		if x.Through < acked || x.Through > issued {
+			return errors.New("peer checkpoint is incompatible with the local database")
+		}
+		previous := c.pendingAck
+		if x.Through == acked || c.deferCleanup(acked, x.Through) {
+			if c.pendingAck > previous {
+				s.storage.batched.Add(1)
+			}
+			c.peerTeams.Store(x.Teams)
+			c.peerSkillCenter.Store(x.SkillCenter)
+			s.mergeSkillReports(x.SkillReports)
+			s.recordPeerPresence(workers)
+			return nil
+		}
+	}
+	if err := s.writeReplicaChanges(ctx, x); err != nil {
+		return err
+	}
+	c.pendingAck = 0
+	c.pendingSince = time.Time{}
+	c.peerSkillCenter.Store(x.SkillCenter)
+	s.mergeSkillReports(x.SkillReports)
+	s.recordPeerPresence(workers)
+	for _, change := range x.Changes {
+		switch change.Table {
+		case "devices", "spaces", "device_spaces", "device_reply_inbox", "device_session_deletes":
+			s.presenceChanged()
+		case "observed_sessions", "observed_session_titles", "observed_session_sources", "observed_events", "session_deletions":
+			s.overview.sessions.Add(1)
+		case "task_approvals", "observed_approvals", "desktop_decisions":
+			s.overview.approvals.Add(1)
+		case "tasks", "workflow_runs", "workflow_steps", "task_events":
+			s.dataChanged()
+		}
+	}
+	return nil
+}
+
+func (c *hubCluster) deferCleanup(acked, through int64) bool {
+	if c.options.Node != protocol.HomeHub || through-acked >= 64 {
+		return false
+	}
+	if c.pendingAck == 0 {
+		c.pendingSince = time.Now()
+	} else if time.Since(c.pendingSince) >= 12*time.Second {
+		return false
+	}
+	c.pendingAck = through
+	return true
+}
+
+// Keep the single writer's timing independent of Worker presence locks.
+func (s *Server) writeReplicaChanges(ctx context.Context, x replicaExchange) error {
+	c := s.cluster
+	batch := &sqliteBatchTiming{Items: len(x.Changes)}
+	tx, finish, err := s.beginSQLiteBatch(ctx, "cluster_apply", batch)
 	if err != nil {
 		return err
 	}
@@ -251,20 +375,10 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 	if err = tx.QueryRowContext(ctx, "SELECT received,acknowledged,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='hub_cluster_log'),0) FROM hub_cluster_state WHERE id=1").Scan(&receiving, &acknowledged, &issued); err != nil {
 		return err
 	}
-	c.peerTeams.Store(x.Teams)
 	if x.Through > issued || x.Through < acknowledged {
 		return errors.New("peer checkpoint is incompatible with the local database")
 	}
-	// Heartbeat-only exchanges still validate the checkpoint and capabilities,
-	// but need no writes, WAL commit, or replication trigger toggles.
-	if len(x.Changes) == 0 && x.Through == acknowledged && x.Spaces == c.peerSpaces.Load() && x.Workflows == c.peerWorkflows.Load() && x.Skills == c.peerSkills.Load() {
-		if err = tx.Rollback(); err != nil {
-			return err
-		}
-		s.mergeSkillReports(x.SkillReports)
-		s.recordPeerPresence(workers)
-		return nil
-	}
+	c.peerTeams.Store(x.Teams)
 	if _, err = tx.ExecContext(ctx, "PRAGMA defer_foreign_keys=ON"); err != nil {
 		return err
 	}
@@ -360,22 +474,9 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 			return err
 		}
 	}
-	if err = tx.Commit(); err != nil {
+	err = batch.commit(tx)
+	if err != nil {
 		return err
-	}
-	s.mergeSkillReports(x.SkillReports)
-	s.recordPeerPresence(workers)
-	for _, change := range x.Changes {
-		switch change.Table {
-		case "devices", "spaces", "device_spaces", "device_reply_inbox", "device_session_deletes":
-			s.presenceChanged()
-		case "observed_sessions", "observed_session_titles", "observed_session_sources", "observed_events", "session_deletions":
-			s.overview.sessions.Add(1)
-		case "task_approvals", "observed_approvals", "desktop_decisions":
-			s.overview.approvals.Add(1)
-		case "tasks", "workflow_runs", "workflow_steps", "task_events":
-			s.dataChanged()
-		}
 	}
 	if x.Workflows {
 		c.peerWorkflows.Store(true)
@@ -467,6 +568,8 @@ func (s *Server) clusterExchange(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) exchangeCluster(ctx context.Context) (bool, error) {
 	c := s.cluster
+	c.exchange.Lock()
+	defer c.exchange.Unlock()
 	outgoing, err := s.readReplicaExchange(ctx)
 	if err != nil {
 		return false, err
@@ -485,30 +588,51 @@ func (s *Server) exchangeCluster(ctx context.Context) (bool, error) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+c.options.Key)
+	sent := len(outgoing.Changes)
+	started := time.Now()
+	timeout := func(err error) {
+		var e interface{ Timeout() bool }
+		if ctx.Err() == nil && errors.As(err, &e) && e.Timeout() {
+			c.outbound.backoff(sent, 0)
+		}
+	}
 	response, err := c.client.Do(request)
 	if err != nil {
+		timeout(err)
 		return false, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout {
+			c.outbound.backoff(sent, 0)
+		}
 		return false, fmt.Errorf("peer returned HTTP %d", response.StatusCode)
 	}
 	incoming, err := readReplicaMessage(response.Body)
 	if err != nil {
+		timeout(err)
 		return false, err
 	}
+	elapsed := time.Since(started)
 	if err := s.applyReplicaExchange(ctx, incoming); err != nil {
 		return false, err
 	}
 	if incoming.Backlog > replicaPageRows || outgoing.Backlog > replicaPageRows {
 		log.Printf("Hub replication backlog: primary=%d standby=%d", incoming.Backlog, outgoing.Backlog)
 	}
+	// The primary repeats its last slow sample until a newer one arrives.
+	if w := incoming.SlowSQLiteWrite; w != nil && w.Operation == "cluster_apply" && w.At > c.peerSQLiteWriteAt.Load() && w.HeldMS > 2000 && w.WaitMS >= 0 {
+		c.outbound.backoff(sent, w.HeldMS)
+	} else {
+		c.outbound.success(sent, elapsed)
+	}
 	s.logPeerSQLiteWrite(incoming.SlowSQLiteWrite)
+	c.logPeerCheckpoint(incoming.Checkpoint)
 	if r := incoming.SlowRead; r != nil && r.At > c.peerReadAt.Load() {
 		switch r.Operation {
 		case "history", "recent", "search", "summary", "timeline", "acceptances":
 			c.peerReadAt.Store(r.At)
-			log.Printf("primary Hub slow SQLite read: operation=%s wait_ms=%d query_ms=%d in_use=%d", r.Operation, r.WaitMS, r.QueryMS, r.InUse)
+			log.Printf("primary Hub slow SQLite read: operation=%s wait_ms=%d query_ms=%d in_use=%d at_ms=%d", r.Operation, r.WaitMS, r.QueryMS, r.InUse, r.At)
 		}
 	}
 	return len(outgoing.Changes) > 0 || len(incoming.Changes) > 0, nil
@@ -519,6 +643,11 @@ func (s *Server) RunCluster(ctx context.Context) {
 	if s.cluster == nil || s.cluster.options.Node != protocol.OfficeHub {
 		return
 	}
+	// A restarted standby can already have hours of changes queued. Start
+	// small until the primary has acknowledged a few fast transactions.
+	s.cluster.exchange.Lock()
+	s.cluster.outbound = replicaWindow{rows: 16}
+	s.cluster.exchange.Unlock()
 	var lastError time.Time
 	for ctx.Err() == nil {
 		busy, err := s.exchangeCluster(ctx)

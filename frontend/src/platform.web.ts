@@ -27,7 +27,10 @@ export function harmonySettings() {
     ? () => window.AgentTetherHarmony?.openAppSettings?.() : undefined;
 }
 export function harmonyShell() {
-  return !!(window.AgentTetherHarmony || window.AgentTetherShellAppearance);
+  // Both shells inject appearance before the page loads. Harmony's proxy
+  // can arrive later, so keep the fallback only outside the desktop shell.
+  return !!window.AgentTetherHarmony ||
+    (!!window.AgentTetherShellAppearance && !window.AgentTetherDesktopVersion && !window.chrome?.webview);
 }
 export function canSwitchBrowserHub() {
   return !harmonyShell() || typeof window.AgentTetherHarmony?.switchPairedHub === "function";
@@ -276,7 +279,7 @@ export function listenActivity(receive: (active: boolean) => void) {
 
 export function supportedProvider(profile: Profile): Provider | null {
   if (windowsDesktop) return null;
-  if (window.AgentTetherHarmony || window.AgentTetherShellAppearance) {
+  if (harmonyShell()) {
     return profile.pushProviders.includes("harmony") && window.AgentTetherHarmony ? "harmony" : null;
   }
   return profile.pushProviders.includes("web") && profile.webPushKey && browserPushAvailable() ? "web" : null;
@@ -288,7 +291,7 @@ function browserPushAvailable() {
 
 export function notificationUnavailable(profile: Profile) {
   if (windowsDesktop) return "升级桌面版后可开启系统通知";
-  if (window.AgentTetherHarmony || window.AgentTetherShellAppearance) {
+  if (harmonyShell()) {
     if (!profile.pushProviders.includes("harmony")) return "Hub 尚未启用鸿蒙通知";
     return "鸿蒙 App 的通知接口暂不可用";
   }

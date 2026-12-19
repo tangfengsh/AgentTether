@@ -282,6 +282,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go s.RunCheckpoints(ctx)
 	go s.RunPush(ctx)
 	go s.RunCluster(ctx)
 	errs := make(chan error, 3)

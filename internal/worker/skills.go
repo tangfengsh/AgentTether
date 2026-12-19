@@ -25,35 +25,20 @@ func ConfigureSkillDirectory(config, dir string) error {
 	if err != nil {
 		return err
 	}
-	dir = filepath.Clean(dir)
-	if !filepath.IsAbs(dir) || filepath.Dir(dir) == dir {
-		return errors.New("choose an absolute Skill directory below the filesystem root")
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	root, err := skillDirectory(config, dir, home)
+	root, _, err := reviewSkillPath(config, home, dir)
 	if err != nil {
 		return err
 	}
-	previous := cfg.SkillDirectory
-	if previous != "" && !sameSkillPath(previous, root) {
-		if err := ensureConfiguredSkillLink(config, cfg, home, root, previous); err != nil {
-			return err
-		}
-	}
-	cfg.SkillDirectory = root
+	// A CLI suggestion must go through the same review as an app path.
+	cfg.SuggestedSkillDirectory = root
 	if err := Save(config, cfg); err != nil {
 		return err
 	}
-	fmt.Printf("Skill directory: %s\n", root)
-	if err := ensureConfiguredSkillLink(config, cfg, home, root, previous); err != nil {
-		return fmt.Errorf("Skill directory saved, but Codex link setup failed: %w", err)
-	}
+	fmt.Printf("Proposed Skill directory: %s\nCompare and confirm in Settings > Skill Center > Workers.\n", root)
 	return nil
 }
 
@@ -68,8 +53,17 @@ type pendingSkillApply struct {
 }
 
 func skillStateDir(config string, cfg Config, root string) string {
+	// Never apply an earlier checkout's ownership ledger to a newly
+	// confirmed folder, even when switching back to a previously used path.
+	if cfg.SkillGeneration != "" {
+		root += "\x00" + cfg.SkillGeneration
+	}
 	key := protocol.SkillDigest([]byte(replyOwner(cfg) + "\x00" + root + "\x00" + protocol.SharedSkillCatalog))
-	return filepath.Join(filepath.Dir(config), "skill-sync", key)
+	parent := filepath.Dir(config)
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = resolved
+	}
+	return filepath.Join(parent, "skill-sync", key)
 }
 
 func (w *taskWorker) syncSkillDirectory(ctx context.Context, cfg Config, home string) error {
@@ -83,82 +77,13 @@ func (w *taskWorker) syncSkillDirectory(ctx context.Context, cfg Config, home st
 	if !sameSkillPath(cfg.SkillDirectory, dir) {
 		return errors.New("Skill directory now resolves to a different path; configure the actual directory again")
 	}
-	syncErr := w.reconcileSkills(ctx, cfg, dir)
-	return errors.Join(syncErr, ensureConfiguredSkillLink(w.path, cfg, home, dir, ""))
+	_, err = w.syncAssignedSkills(ctx, cfg, home, dir)
+	return err
 }
 
 func (w *taskWorker) reconcileSkills(ctx context.Context, cfg Config, dir string) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-
-	stateDir := skillStateDir(w.path, cfg, dir)
-	statePath := filepath.Join(stateDir, "manifest.json")
-	base, err := readSkillBaseline(statePath)
-	if err != nil {
-		return err
-	}
-	remote, err := w.requestSkillManifest(ctx, nil, base)
-	if err != nil {
-		return err
-	}
-	if base.Revision > remote.Revision {
-		return errors.New("Hub Skill revision is older than the local checkpoint")
-	}
-	pendingPath := filepath.Join(stateDir, "pending.json")
-	pending, err := readPendingSkillApply(pendingPath)
-	if err != nil {
-		return err
-	}
-	if pending != nil {
-		if pending.Target.Revision > remote.Revision || pending.Target.Revision < base.Revision {
-			return errors.New("pending Skill sync belongs to a different Hub revision")
-		}
-		local, err := scanSkillDirectory(root, base.Files, pending.Target.Files)
-		if err != nil {
-			return err
-		}
-		return w.completeSkillApply(ctx, root, stateDir, base, local, *pending)
-	}
-	local, err := scanSkillDirectory(root, base.Files, remote.Files)
-	if err != nil {
-		return err
-	}
-	changes := collectSkillChanges(base.Files, local, remote.Files)
-	if len(changes) != 0 {
-		upload := protocol.SkillUpload{Space: remote.Space, Revision: remote.Revision, Changes: changes}
-		remote, err = w.requestSkillManifest(ctx, &upload, protocol.SkillManifest{})
-		if err != nil {
-			return err
-		}
-	}
-	if base.Space == remote.Space && base.Revision == remote.Revision {
-		return nil
-	}
-	before := make(map[string]protocol.SkillFile, len(local))
-	for name, file := range local {
-		before[name] = file.info
-	}
-	if maps.Equal(before, remote.Files) {
-		return checkpointSkills(statePath, remote)
-	}
-	intent := pendingSkillApply{Before: before, Target: remote}
-	if err := writeLocalUpdate(pendingPath, intent); err != nil {
-		return err
-	}
-	return w.completeSkillApply(ctx, root, stateDir, base, local, intent)
-}
-
-func (w *taskWorker) completeSkillApply(ctx context.Context, root *os.Root, stateDir string, base protocol.SkillManifest, local map[string]localSkillFile, pending pendingSkillApply) error {
-	if err := w.applySkillManifest(ctx, root, stateDir, base.Files, local, pending); err != nil {
-		return err
-	}
-	if err := checkpointSkills(filepath.Join(stateDir, "manifest.json"), pending.Target); err != nil {
-		return err
-	}
-	return os.Remove(filepath.Join(stateDir, "pending.json"))
+	_, err := w.syncAssignedSkills(ctx, cfg, "", dir)
+	return err
 }
 
 func checkpointSkills(path string, manifest protocol.SkillManifest) error {
@@ -239,8 +164,12 @@ func (w *taskWorker) requestSkillManifest(ctx context.Context, upload *protocol.
 		if err != nil {
 			return protocol.SkillManifest{}, err
 		}
-	} else if known.Space != "" {
-		query := url.Values{"space": {known.Space}, "revision": {strconv.FormatInt(known.Revision, 10)}}
+	} else {
+		query := url.Values{"center": {"1"}}
+		if known.Managed && known.Space != "" {
+			query.Set("space", known.Space)
+			query.Set("revision", strconv.FormatInt(known.Revision, 10))
+		}
 		path += "?" + query.Encode()
 	}
 	res, err := w.media.request(ctx, w.identity, "skills", method, path, body)
@@ -248,13 +177,20 @@ func (w *taskWorker) requestSkillManifest(ctx context.Context, upload *protocol.
 		return protocol.SkillManifest{}, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusNotModified && method == http.MethodGet && known.Space != "" {
+	if res.StatusCode == http.StatusNotModified && method == http.MethodGet && known.Managed && known.Space != "" {
 		return known, nil
 	}
 	if res.StatusCode != http.StatusOK {
+		if upload != nil && upload.ConfirmID != "" && (res.StatusCode == 400 || res.StatusCode == 409 || res.StatusCode == 413 || res.StatusCode == 422) {
+			return protocol.SkillManifest{}, &skillReviewRejected{skillHTTPError(res)}
+		}
 		return protocol.SkillManifest{}, skillHTTPError(res)
 	}
-	return decodeSkillManifest(res.Body)
+	m, err := decodeSkillManifest(res.Body)
+	if err == nil && !m.Managed {
+		err = errors.New("请先升级 Hub 技能中心")
+	}
+	return m, err
 }
 
 func decodeSkillManifest(r io.Reader) (protocol.SkillManifest, error) {
@@ -270,7 +206,13 @@ func validateSkillManifest(manifest protocol.SkillManifest) error {
 	if manifest.Space != protocol.SharedSkillCatalog || manifest.Revision < 0 || manifest.Files == nil {
 		return errors.New("invalid Skill manifest")
 	}
-	return protocol.ValidateSkillFiles(manifest.Files)
+	if err := protocol.ValidateSkillFiles(manifest.Files); err != nil {
+		return err
+	}
+	if manifest.Managed {
+		return validateAssignmentManifest(manifest)
+	}
+	return nil
 }
 
 func skillHTTPError(res *http.Response) error {

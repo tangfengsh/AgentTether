@@ -94,11 +94,22 @@ func TestSkillRelocatePreservesOldFolder(t *testing.T) {
 		t.Fatal("accepted a stale sync checkpoint")
 	}
 	cmd.Folder = "New"
-	if err := w.skillAction(cmd, cfg, home); err != nil {
+	if w.skillAction(cmd, cfg, home) == nil {
+		t.Fatal("legacy relocation bypassed confirmation")
+	}
+	destPath := filepath.Join(canonicalHome, "AgentTetherSkills", "New")
+	if err := ConfigureSkillDirectory(w.path, destPath); err != nil {
 		t.Fatal(err)
 	}
-	if w.skillAction(cmd, cfg, home) == nil {
-		t.Fatal("accepted existing target")
+	suggested, err := Load(w.path)
+	if err != nil || suggested.SkillDirectory != old || suggested.SuggestedSkillDirectory != destPath {
+		t.Fatal("proposal activated before confirmation")
+	}
+	if _, err := os.Stat(destPath); !os.IsNotExist(err) {
+		t.Fatal("proposal created a directory")
+	}
+	if err := w.activateSkillDirectory(cfg, home, skillConfirmation{Owner: replyOwner(cfg), ID: protocol.Token(), Previous: old, Directory: destPath}); err != nil {
+		t.Fatal(err)
 	}
 	updated, err := Load(w.path)
 	dest, resolveErr := filepath.EvalSymlinks(filepath.Join(home, "AgentTetherSkills", "New"))

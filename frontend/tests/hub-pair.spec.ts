@@ -19,8 +19,10 @@ test("Harmony settings hand off the primary login through the shell", async ({ p
   await expect(page.getByRole("button", { name: "配对另一台 Hub", exact: true })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("harmony-switch-settings.png") });
   await switchHub.click();
-  await expect(page.getByText("请更新鸿蒙 App 后再切换 Hub。", { exact: true })).toBeVisible();
+  await expect(page.getByText(office, { exact: true })).toBeVisible();
+  await expect(page.getByText(/复制地址，点「切换 Hub」/)).toBeVisible();
   expect(new URL(page.url()).origin).toBe(home);
+  await page.getByRole("button", { name: "关闭", exact: true }).last().click();
 
   // Chromium substitutes for ArkWeb. Record the native call and simulate loading its verified target.
   await page.exposeFunction("openVerifiedHub", (target: string, pairID: string) => {
@@ -53,6 +55,7 @@ test("Windows desktop paired at standby uses the primary and keeps its public lo
 
   await page.addInitScript(() => {
     window.AgentTetherDesktopVersion = "0.1.1";
+    window.AgentTetherShellAppearance = { system: "light", preference: "system" };
     const bridge = new EventTarget();
     Reflect.set(bridge, "postMessage", ({ kind }: { kind: string }) => {
       if (kind !== "desktop-update-state" && kind !== "desktop-check-update") return;
@@ -152,6 +155,7 @@ test("Windows desktop paired at standby uses the primary and keeps its public lo
   expect((await page.request.post(home + "/__test/offline")).status()).toBe(204);
   try {
     await expect(page.getByText("备用 Hub", { exact: true })).toBeVisible({ timeout: 12_000 });
+    expect(new URL(page.url()).searchParams.has("hub")).toBe(false);
     await page.route(primaryStatus, observeRecovery);
   } finally {
     expect((await page.request.post(home + "/__test/online")).status()).toBe(204);

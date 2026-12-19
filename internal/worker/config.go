@@ -29,6 +29,8 @@ type Config struct {
 	ObserveAllAgentSessions bool        `json:"observeAllAgentSessions,omitempty"`
 	LocalReports            []string    `json:"localReports,omitempty"`
 	SkillDirectory          string      `json:"skillDirectory,omitempty"`
+	SuggestedSkillDirectory string      `json:"suggestedSkillDirectory,omitempty"`
+	SkillGeneration         string      `json:"skillGeneration,omitempty"`
 }
 
 func ConfigPath() (string, error) {

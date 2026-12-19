@@ -24,9 +24,10 @@ func validSessionID(id string) bool {
 }
 
 type liveSubscription struct {
-	SessionID    string `json:"sessionId"`
-	After        int64  `json:"after"`
-	Subscription int64  `json:"subscription"`
+	SessionID    string           `json:"sessionId"`
+	After        int64            `json:"after"`
+	Subscription int64            `json:"subscription"`
+	Page         *livePageRequest `json:"page,omitempty"`
 }
 
 func readLiveSubscriptions(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, updates chan<- liveSubscription) {
@@ -36,7 +37,11 @@ func readLiveSubscriptions(ctx context.Context, cancel context.CancelFunc, conn 
 		if wsjson.Read(ctx, conn, &next) != nil {
 			return
 		}
-		if next.Subscription <= 0 || next.After < 0 || (next.SessionID != "" && !validSessionID(next.SessionID)) {
+		if next.Page != nil {
+			if next.Subscription != 0 || next.SessionID != "" || next.After != 0 || !next.Page.valid() {
+				return
+			}
+		} else if next.Subscription <= 0 || next.After < 0 || (next.SessionID != "" && !validSessionID(next.SessionID)) {
 			return
 		}
 		select {
@@ -64,7 +69,11 @@ func (s *Server) appLive(w http.ResponseWriter, r *http.Request) {
 	}
 	// The configured public origin was checked above. A private reverse proxy may
 	// rewrite Host, so the library's host-based comparison cannot be used here.
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	options := websocket.AcceptOptions{InsecureSkipVerify: true}
+	if mobile && s.standbyReads() {
+		options.CompressionMode = websocket.CompressionNoContextTakeover
+	}
+	conn, err := websocket.Accept(w, r, &options)
 	if err != nil {
 		return
 	}
@@ -81,7 +90,7 @@ func (s *Server) appLive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	validTarget := request.App && request.SessionID == "" || !request.App && validSessionID(request.SessionID)
-	if !validSecret(request.Ticket) || !validTarget || request.After < 0 {
+	if request.Page != nil || !validSecret(request.Ticket) || !validTarget || request.After < 0 {
 		cancel()
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid subscription")
 		return
@@ -146,7 +155,14 @@ func (s *Server) appLive(w http.ResponseWriter, r *http.Request) {
 		defer ticker.Stop()
 		updatesDue = ticker.C
 	}
-	if err := s.writeLive(ctx, conn, map[string]any{"type": "ready", "overview": request.App}); err != nil {
+	var pages *pageReader
+	ready := map[string]any{"type": "ready", "overview": request.App}
+	if request.App && mobile && s.standbyReads() {
+		pages = &pageReader{last: make(map[string]time.Time), requests: make(chan livePageRequest, 4)}
+		ready["pageReads"] = true
+		go s.servePages(ctx, conn, session, pages.requests)
+	}
+	if err := s.writeLive(ctx, conn, ready); err != nil {
 		return
 	}
 	poll := time.NewTicker(220 * time.Millisecond)
@@ -177,7 +193,12 @@ func (s *Server) appLive(w http.ResponseWriter, r *http.Request) {
 				previous = current
 			}
 			continue
-		case subscription = <-updates:
+		case next := <-updates:
+			if next.Page != nil {
+				pages.offer(*next.Page)
+				continue
+			}
+			subscription = next
 		case <-ticks:
 		case <-check.C:
 			if !s.appSessionAlive(ctx, session) {

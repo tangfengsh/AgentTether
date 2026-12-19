@@ -3,10 +3,12 @@ package hub
 import (
 	"agenttether/internal/protocol"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -24,7 +26,7 @@ func (s *Server) skillControl(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
+	data, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<10))
 	var status protocol.SkillStatus
 	if e != nil || protocol.SkillDigest(data) != digest || json.Unmarshal(data, &status) != nil {
 		fail(w, 400, "invalid status")
@@ -53,7 +55,12 @@ type versionInfo struct {
 func (s *Server) skillPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
-	db := s.reader()
+	db, e := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if e != nil {
+		internalError(w, e)
+		return
+	}
+	defer db.Rollback()
 	rows, e := db.QueryContext(ctx, "SELECT revision,created_at,device FROM skill_sync_revisions WHERE space=? ORDER BY revision DESC", protocol.SharedSkillCatalog)
 	if e != nil {
 		internalError(w, e)
@@ -107,6 +114,36 @@ func (s *Server) skillPage(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, string(data))
 		return
 	}
+	latest := int64(0)
+	if len(versions) > 0 {
+		latest = versions[0].Revision
+	}
+	p, e := skillPolicyAt(ctx, db, latest)
+	if e == nil && p == nil {
+		p, e = migrateSkillPolicy(ctx, db, protocol.SkillManifest{Revision: latest})
+	}
+	if e != nil {
+		internalError(w, e)
+		return
+	}
+	if e = db.Commit(); e != nil {
+		internalError(w, e)
+		return
+	}
+	devices, e := s.devices(ctx)
+	if e != nil {
+		internalError(w, e)
+		return
+	}
+	devices = slices.DeleteFunc(devices, func(d protocol.Device) bool { return d.Revoked })
+	for i := range devices {
+		d := &devices[i]
+		d.Projects = nil
+		d.PeerOnline = s.workerOnlineOnPeer(d.ID)
+		s.mu.Lock()
+		d.Online = s.online[d.ID] != nil
+		s.mu.Unlock()
+	}
 	reports := map[string]skillReport{}
 	now := time.Now().UnixMilli()
 	s.mu.Lock()
@@ -117,19 +154,35 @@ func (s *Server) skillPage(w http.ResponseWriter, r *http.Request) {
 		reports[k] = v
 	}
 	s.mu.Unlock()
-	write(w, 200, map[string]any{"files": files, "versions": versions, "reports": reports, "now": now, "primary": s.cluster == nil || s.cluster.options.Node != protocol.OfficeHub})
+	checksums := map[string]string{}
+	for name, group := range skillGroups(files) {
+		checksums[name] = protocol.SkillChecksum(group)
+	}
+	write(w, 200, map[string]any{"devices": devices, "history": p.History, "enrolled": p.Enrolled, "targets": p.Targets, "files": files, "checksums": checksums, "versions": versions, "reports": reports, "now": now, "primary": s.cluster == nil || s.cluster.options.Node != protocol.OfficeHub})
 }
 func (s *Server) manageSkills(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Device, Action, Folder, Previous string
-		Revision, Base                   int64
+	if !s.takeAttachmentSlot(w) {
+		return
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&req) != nil {
+	defer func() { <-s.attachmentSlots }()
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, protocol.MaxSkillBody))
+	if err != nil {
+		fail(w, 413, "Skill 文件过大")
+		return
+	}
+	req, err := decodeSkillAction(data)
+	if err != nil {
 		fail(w, 400, "invalid request")
 		return
 	}
+	if c := s.cluster; c != nil && c.options.Node == protocol.OfficeHub && req.Action != "setup" && req.Action != "pause" && req.Action != "resume" && req.Action != "relocate" && req.Action != "sync" {
+		c.forwardSkillAdmin(w, r, data)
+		return
+	}
 	switch req.Action {
-	case "pause", "resume", "sync", "setup", "relocate":
+	case "compare", "confirm", "dismiss":
+		s.queueSkillReview(w, r, req)
+	case "pause", "resume", "sync", "setup", "relocate", "import":
 		if (req.Action == "relocate" || req.Action == "setup") && !protocol.ValidSkillFolder(req.Folder) {
 			fail(w, 400, "请填写有效的新文件夹名称")
 			return
@@ -142,61 +195,34 @@ func (s *Server) manageSkills(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "电脑未连接此 Hub 或正在执行操作")
 			return
 		}
-		if req.Action == "relocate" && (v.BaseDir == "" || v.Directory == "" || req.Previous != v.Directory) || req.Action == "setup" && v.Directory != "" {
+		if !v.Center || v.DirectorySetup && (req.Action == "setup" || req.Action == "relocate") ||
+			req.Action == "setup" && v.Directory != "" || req.Action != "setup" && v.Directory == "" ||
+			req.Action == "relocate" && (v.BaseDir == "" || req.Previous != v.Directory) {
 			s.mu.Unlock()
 			fail(w, 409, "请检查 Worker 版本并刷新当前目录")
 			return
 		}
 		var id [16]byte
 		rand.Read(id[:])
-		v.Command = protocol.SkillCommand{ID: hex.EncodeToString(id[:]), Action: req.Action, Folder: req.Folder, Previous: req.Previous}
+		v.Command = protocol.SkillCommand{ID: hex.EncodeToString(id[:]), Action: req.Action, Folder: req.Folder, Previous: req.Previous, Name: req.Name, Agent: req.Agent, Checksum: req.Checksum, Base: req.Base}
 		v.Expires = now + 30000
+		if req.Action == "import" && !validSkillImport(v, v.Command) {
+			s.mu.Unlock()
+			fail(w, 409, "本机 Skill 或版本已变化，请刷新")
+			return
+		}
 		s.skillReports[req.Device] = v
 		s.mu.Unlock()
 		write(w, 200, v.Command)
-	case "restore":
-		if s.cluster != nil && s.cluster.options.Node == protocol.OfficeHub {
-			fail(w, 409, "请在主 Hub 恢复版本")
-			return
-		}
-		ctx := r.Context()
-		tx, finish, e := s.beginSQLiteWrite(ctx, "skill_restore")
-		if e != nil {
-			internalError(w, e)
-			return
-		}
-		defer finish()
-		m, e := readSkillManifest(ctx, tx)
-		if e != nil {
-			internalError(w, e)
-			return
-		}
-		if m.Revision != req.Base || req.Revision >= m.Revision {
-			fail(w, 409, "版本已变化，请刷新")
-			return
-		}
-		var raw string
-		if e = tx.QueryRowContext(ctx, "SELECT files FROM skill_sync_revisions WHERE space=? AND revision=?", m.Space, req.Revision).Scan(&raw); e != nil {
-			fail(w, 404, "版本不存在")
-			return
-		}
-		m.Files = nil
-		if json.Unmarshal([]byte(raw), &m.Files) != nil || protocol.ValidateSkillFiles(m.Files) != nil {
-			fail(w, 422, "版本不可用")
-			return
-		}
-		m.Revision++
-		if e = saveSkillManifest(ctx, tx, m, "restore"); e == nil {
-			e = tx.Commit()
-		}
-		if e != nil {
-			internalError(w, e)
-			return
-		}
-		w.WriteHeader(204)
 	default:
-		fail(w, 400, "invalid action")
+		s.publishSkill(w, r, req)
 	}
+}
+
+func validSkillImport(v skillReport, c protocol.SkillCommand) bool {
+	return v.Center && v.Directory != "" && !v.Paused && v.Expires > time.Now().UnixMilli() && protocol.ValidSkillName(c.Name) && c.Checksum != "" && slices.ContainsFunc(v.Local, func(l protocol.LocalSkill) bool {
+		return l.Name == c.Name && l.Agent == c.Agent && l.Error == "" && l.Checksum == c.Checksum
+	})
 }
 
 // Exchange recent observations and short-lived requests on the existing

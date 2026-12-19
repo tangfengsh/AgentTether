@@ -20,6 +20,23 @@ const stepLabels: Record<string, string> = {
   downloading: "下载签名升级包",
   verifying: "校验并解压升级包",
   preparing: "准备 Windows 安装",
+  check_location: "检查安装目录和权限",
+  check_task: "核对 Windows 服务任务",
+  check_storage: "检查安装位置",
+  rebuild_hub: "重建并校验主 Hub 程序",
+  rebuild_web: "重建并校验管理网页",
+  rebuild_windows: "校验 Windows Worker 安装包",
+  rebuild_mac: "校验 macOS Worker 安装包",
+  check_volume: "核对安装卷",
+  pin_directory: "锁定目录并检查文件权限",
+  check_identity: "核对目录标识",
+  prepare_boot: "准备启动程序",
+  check_tree: "核对原目录权限",
+  check_binary: "验证新版本和现有配置",
+  stage_assets: "准备程序和网页文件",
+  check_downloads: "检查已有安装包",
+  preflight_failed: "安装前检查未通过",
+  check_running: "核实运行中的主 Hub",
   stop_service: "停止原 Hub 服务",
   backup_database: "备份数据库和证书",
   replace_files: "替换程序文件",
@@ -75,6 +92,8 @@ export function PrimaryHubUpdate({ api }: { api: API }) {
   const progress = job?.progress;
   const step = progress && stepLabels[progress.step];
   const failedStep = progress?.failedStep && stepLabels[progress.failedStep];
+  const reasons: Record<string, string> = { timeout: "超时", access: "权限不足", missing: "缺少文件", io: "文件读写失败",
+    integrity: "文件校验不一致", configuration: "配置检查未通过", system: "系统错误" };
   const age = progress ? Math.max(0, Date.now() - progress.startedAt) : 0;
   const overdue = pending && age >= (progress?.step === "downloading" ? 180_000 : 90_000);
   return <View style={{ gap: 8 }}>
@@ -91,6 +110,9 @@ export function PrimaryHubUpdate({ api }: { api: API }) {
         </Text>
       </View>}
       {!!failedStep && <Text style={common.text}>{label("出错步骤 · {step}", { step: label(failedStep) })}</Text>}
+      {!!failedStep && !!progress?.failure && <Text style={common.muted}>
+        {label(reasons[progress.failure] ?? "系统错误")}{progress.scriptLine ? " · install-primary-hub.ps1 L" + progress.scriptLine : ""}
+      </Text>}
       {overdue && <Text style={[common.muted, { color: colors.amber }]}>
         {label("长时间没有收到下一步进度，正在继续等待 Windows 升级组件回报。")}
       </Text>}

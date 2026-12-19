@@ -446,6 +446,8 @@ export const appLabels: Record<string, Translation> = {
   "检查桌面版更新": ["Check for desktop updates", "检查桌面版更新", "檢查桌面版更新", "デスクトップ版の更新を確認", "데스크톱 업데이트 확인"],
   "安装并重启桌面版": ["Install and restart", "安装并重启桌面版", "安裝並重新啟動桌面版", "インストールして再起動", "설치 후 재시작"],
   "请更新鸿蒙 App 后再切换 Hub。": ["Update the HarmonyOS app to switch Hubs.", "请更新鸿蒙 App 后再切换 Hub。", "請更新鴻蒙 App 後再切換 Hub。", "Hub を切り替えるには HarmonyOS アプリを更新してください。", "Hub를 전환하려면 HarmonyOS 앱을 업데이트하세요."],
+  "当前 Hub 无法转交登录，打开后可能需要重新扫码。": ["The current Hub can't transfer your login. You may need to scan a new code.", "当前 Hub 无法转交登录，打开后可能需要重新扫码。", "目前的 Hub 無法轉移登入，開啟後可能需要重新掃碼。", "現在の Hub からログインを引き継げません。再度スキャンが必要な場合があります。", "현재 Hub에서 로그인을 전달할 수 없습니다. 다시 스캔해야 할 수 있습니다."],
+  "复制地址，点「切换 Hub」，粘贴后点「打开 Hub」。": ["Copy the address, tap Switch Hub, paste it, then tap Open Hub.", "复制地址，点「切换 Hub」，粘贴后点「打开 Hub」。", "複製地址，點「切換 Hub」，貼上後點「開啟 Hub」。", "アドレスをコピーし、「Hub を切り替え」で貼り付けて「Hub を開く」をタップします。", "주소를 복사하고 Hub 전환을 누른 후 붙여넣고 Hub 열기를 누르세요."],
   "暂时无法切换 Hub，仍使用当前 Hub。": ["Could not switch Hubs. You are still connected to the current Hub.", "暂时无法切换 Hub，仍使用当前 Hub。", "暫時無法切換 Hub，仍使用目前的 Hub。", "Hub を切り替えられませんでした。現在の Hub を使用します。", "Hub를 전환할 수 없습니다. 현재 Hub를 계속 사용합니다."],
   "备用地址与已配置的 Hub 不符": ["The backup address does not match the configured Hub.", "备用地址与已配置的 Hub 不符", "備用位址與已設定的 Hub 不符", "予備アドレスが設定済みの Hub と一致しません。", "예비 주소가 설정된 Hub와 일치하지 않습니다."],
   "Hub 未返回 App 会话": ["The Hub did not return an app session.", "Hub 未返回 App 会话", "Hub 未回傳 App 工作階段", "Hub からアプリセッションが返されませんでした。", "Hub가 앱 세션을 반환하지 않았습니다."],

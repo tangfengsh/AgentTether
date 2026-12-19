@@ -1,5 +1,6 @@
 import type { PairLink } from "./links";
 import type { ReportTarget } from "./reportLinks";
+import { LivePages } from "./livePages";
 import { requestHTTPS } from "./transport";
 
 export type NativeClient = "ios" | "android";
@@ -12,7 +13,7 @@ export type PrimaryUpdateStatus = {
   job?: {
     state: "queued" | "installing" | "succeeded" | "failed" | "rolled_back" | "unavailable" | "expired";
     release: { version: string };
-    progress?: { step: string; startedAt: number; failedStep?: string };
+    progress?: { step: string; startedAt: number; failedStep?: string; scriptLine?: number; failure?: string };
   };
 };
 export type Connection = { origin: string; token?: string; hubPair?: HubPair; storageOrigin?: string };
@@ -141,6 +142,7 @@ export class APIError extends Error {
 }
 
 export function apiFor(connection: Connection) {
+  const livePages = new LivePages();
   async function responseFor(path: string, options: RequestInit = {}): Promise<Response> {
     const headers = new Headers(options.headers);
     if (connection.token) headers.set("Authorization", `Bearer ${connection.token}`);
@@ -185,13 +187,14 @@ export function apiFor(connection: Connection) {
   };
   const managementHeaders = (access?: LoginManagementAccess) => access ? { "X-AgentTether-Login-Management": access.token } : undefined;
   return {
+    livePages,
     origin: connection.origin,
     storageOrigin: connection.storageOrigin ?? connection.origin,
     me: (signal?: AbortSignal) => request<Profile>("/me", { signal }),
     login: (credential: string) => post<Profile>("/login", { token: credential }),
     pair: (code: string, client: "web" | NativeClient) => post<Profile & { token?: string }>("/pair", { code, client }),
     logout: () => post<void>("/logout"),
-    browserHandoff: () => post<{ origin: string; code: string }>("/hub-pair/browser-link"),
+    browserHandoff: (signal?: AbortSignal) => post<{ origin: string; code: string }>("/hub-pair/browser-link", undefined, signal),
     desktopHandoff: () => post<{ origin: string; code: string }>("/hub-pair/desktop-link"),
     acceptBrowserHandoff: (code: string) => post<void>("/hub-pair/browser", { code }),
     hubJoinStatus: (signal?: AbortSignal) => request<HubJoinStatus>("/hub-pair/enrollment", { signal }),
@@ -216,8 +219,8 @@ export function apiFor(connection: Connection) {
         { decision: "claude_answer", answers, claudeHandoffTurnId }),
     workerCode: () => post<WorkerCode>("/worker-codes"),
     skills: (revision:number,signal?:AbortSignal)=>request<SkillPage>("/skills?revision="+revision,{signal}),
-    skillFile: (revision:number,file:string)=>request<string>("/skills?revision="+revision+"&file="+encodeURIComponent(file)),
-    manageSkills:(body:Record<string,string|number>)=>post<void>("/skills",body),
+    skillFile: (revision:number,file:string,signal?:AbortSignal)=>request<string>("/skills?revision="+revision+"&file="+encodeURIComponent(file),{signal}),
+    manageSkills:(body:SkillAction,signal?:AbortSignal)=>post<{revision?:number; ID?:string}>("/skills",body,signal),
     workerUpdates: (signal?: AbortSignal) => request<WorkerUpdates>("/worker-updates", { signal }),
     workerUpdatePolicy: (mode: WorkerUpdateMode) => post<void>("/worker-updates/policy", { mode }),
     requestWorkerUpdate: (device: string, version: string) =>
@@ -258,14 +261,19 @@ export function apiFor(connection: Connection) {
       if (filter.source === "conversation") query.set("excludeManaged", "1");
       if (filter.source === "managed") query.set("source", "managed");
       if (before) query.set("before", `${before.updatedAt}.${before.id}`);
-      const page = await request<Session[]>(`/sessions?${query}`, { signal });
+      const get = (signal?: AbortSignal) => request<Session[]>(`/sessions?${query}`, { signal });
+      const first = !before && size === 10 && filter.source === "conversation" && !filter.deviceId && !filter.agent && !filter.search && !filter.project;
+      const page = await (first ? livePages.read({ kind: "recent", space: filter.space }, signal, get) : get(signal));
       return { items: page.slice(0, size), more: page.length > size };
     },
-    summary: (sessionId: string, signal?: AbortSignal) => request<Session>(sessionPath(sessionId), { signal }),
+    summary: (sessionId: string, signal?: AbortSignal) =>
+      livePages.read({ kind: "summary", session: sessionId }, signal, signal => request<Session>(sessionPath(sessionId), { signal })),
     sessionDispatches: (id: string, signal: AbortSignal) => request<SessionDispatch[]>(`${sessionPath(id)}/dispatches`, { signal }),
     subagents: (sessionId: string, signal: AbortSignal) => request<SessionSubagent[]>(`${sessionPath(sessionId)}/subagents`, { signal }),
-    timeline: (sessionId: string, before?: TimelineCursor, signal?: AbortSignal) =>
-      request<TimelinePage>(`${sessionPath(sessionId)}/timeline${before ? `?before=${before.createdAt}.${before.seq}` : ""}`, { signal }),
+    timeline: (sessionId: string, before?: TimelineCursor, signal?: AbortSignal) => {
+      const get = (signal?: AbortSignal) => request<TimelinePage>(`${sessionPath(sessionId)}/timeline${before ? `?before=${before.createdAt}.${before.seq}` : ""}`, { signal });
+      return before ? get(signal) : livePages.read({ kind: "timeline", session: sessionId }, signal, get);
+    },
     sessionDiff: (sessionId: string, signal: AbortSignal) => request<SessionDiff>(`${sessionPath(sessionId)}/diff`, { signal }),
     sessionReports: (sessionId: string, signal: AbortSignal, before?: number) =>
       request<SessionReportPage>(`${sessionPath(sessionId)}/reports${before ? `?before=${before}` : ""}`, { signal }),
@@ -330,7 +338,7 @@ export function apiFor(connection: Connection) {
     createWorkflow: (input: WorkflowInput) => post<WorkflowRun>("/workflows", input),
     workflow: (id: string, signal?: AbortSignal) => request<WorkflowRun>(`/workflows/${encodeURIComponent(id)}`, { signal }),
     workflowAcceptances: (space?: string, signal?: AbortSignal) =>
-      request<WorkflowAcceptanceItem[]>(`/workflow-acceptances${querySpace(space)}`, { signal }),
+      livePages.read({ kind: "acceptances", space }, signal, signal => request<WorkflowAcceptanceItem[]>(`/workflow-acceptances${querySpace(space)}`, { signal })),
     decideWorkflowAcceptance: (id: string, candidate: string, decision: WorkflowDecision, note: string, signal?: AbortSignal) =>
       post<WorkflowAcceptance>(`/workflows/${encodeURIComponent(id)}/acceptance`, { candidate, decision, note }, signal),
     task: (id: string, signal?: AbortSignal) => request<Task>(`/tasks/${encodeURIComponent(id)}`, { signal }),
@@ -356,8 +364,28 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败";
 }
 
+export type SkillMode = "sync" | "receive" | "pinned";
+export type SkillTarget = { device: string; agent: string; mode: SkillMode; pin?: number; useHub?: boolean };
+export type SkillAction = {
+  Action: "assign" | "create" | "edit" | "archive" | "delete" | "restore" | "compare" | "confirm" | "dismiss" | "pause" | "resume" | "sync" | "import";
+  ReviewID?: string; Agents?: string[]; Choices?: SkillChoice[];
+  Base?: number; Name?: string; Text?: string; Path?: string; Archive?: string; Revision?: number;
+  Assignments?: Record<string, SkillTarget[]>; Device?: string; Agent?: string; Folder?: string; Previous?: string; Checksum?: string;
+};
+export type LocalSkill = { Name: string; Agent: string; Files: number; Checksum?: string; Error?: string };
+export type SkillInstall = { Checkout?: string; LocalAgent?: string; Name: string; Agent: string; Version: number; Source: "hub" | "same" | "local" | "alias" | "blocked"; Error?: string; Checksum?: string };
+export type SkillChoice = { Name: string; Action: "upload" | "replace" | "download" | "reuse" };
+export type SkillReviewItem = { Name: string; Files: number; Checksum?: string; Error?: string };
+export type SkillReview = { ID: string; Directory: string; Previous: string; Base: number; Expires: number; Exists: boolean; Items: SkillReviewItem[] };
+export type SkillReport = {
+  DirectorySetup?: boolean; Suggested?: string; Ack?: string; Review?: SkillReview; SetupError?: string;
+  Seen: number; Directory: string; BaseDir?: string; Paused: boolean; Error: string; Revision: number; Conflicts: number;
+  Command: { ID: string }; Center?: boolean; Agents?: string[]; Installs?: SkillInstall[]; Local?: LocalSkill[];
+};
 export type SkillPage = {
- primary:boolean; now:number; versions:{Revision:number;Time:number;Device:string}[];
- files:Record<string,{size:number}>;
- reports:Record<string,{Seen:number;Directory:string;BaseDir?:string;Paused:boolean;Error:string;Revision:number;Conflicts:number;Command:{ID:string}}>;
+  checksums: Record<string, string>;
+  primary: boolean; now: number; versions: { Revision: number; Time: number; Device: string }[];
+  files: Record<string, { size: number; digest: string; executable?: boolean }>;
+  reports: Record<string, SkillReport>; devices: Device[]; history: Record<string, number[]>;
+  targets: Record<string, SkillTarget[]>; enrolled: Record<string, string[]>;
 };

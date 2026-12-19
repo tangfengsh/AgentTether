@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const result = spawnSync(process.execPath, ["node_modules/expo/bin/cli", "export", "--platform", "web", "--output-dir", "dist"], {
   stdio: "inherit",
@@ -7,6 +8,18 @@ const result = spawnSync(process.execPath, ["node_modules/expo/bin/cli", "export
 });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
+
+// A standby Hub may serve the app directly, without a compressing proxy.
+const scripts = "dist/_expo/static/js/web";
+for (const file of await readdir(scripts)) {
+  if (!file.endsWith(".js")) continue;
+  const path = `${scripts}/${file}`;
+  const body = await readFile(path);
+  await writeFile(path + ".gz", gzipSync(body, { level: 9 }));
+  await writeFile(path + ".br", brotliCompressSync(body, {
+    params: { [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT },
+  }));
+}
 
 const filename = "dist/index.html";
 const html = await readFile(filename, "utf8");

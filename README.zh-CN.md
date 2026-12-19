@@ -293,9 +293,13 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 AGENTTETHER_SETUP_ADMIN_PORT=19443 ./i
 
 ### 同步 Worker 的 Codex Skills
 
-手机和桌面打开 **设置 → 技能与同步 → 同步目录**，可在电脑用户目录的 `AgentTetherSkills` 下新建同步文件夹、暂停、恢复或立即同步。已有目录请在电脑上用下方命令设置。**技能库** 可预览文本文件。在主 Hub 的 **历史版本** 中恢复会为整个共享库创建新版本，修改和删除会跨空间同步到所有已启用的电脑。 在每台电脑的卡片上选择 **设置目录** 或 **更改目录**。切换后保留旧文件和暂停状态。
+手机和桌面都从 **设置 → 技能中心 → Worker 管理** 进入。先升级主备 Hub 和所有 Worker。所有空间共用一个技能库，每台 Worker 可指定不同目录。主 Hub 发布版本，备 Hub 同步内容和分配并代转修改。主 Hub 暂时不可用时，备 Hub 可提供最近同步的版本。已有目录和分配继续生效。
 
-升级 Hub 和 Worker 后，用运行 Worker 的本机账号配置 Skill 目录。同一台 Hub 或同一对主备 Hub 下，所有配置了目录的 Worker 共享一份 Skills，可以跨 AgentTether 空间同步。先配置已有 Skills 的电脑作为初始来源。其他电脑各自指定本地目录，空目录会自动拉取现有内容。
+1. 在目标电脑点 **设置目录**，已启用的点 **对比与设置**。填写这台 Worker 上的路径，例如 `D:\project\skill` 或 `~/AgentTetherSkills/Shared`。每个 Skill 占一个子目录，内含 `SKILL.md`。点 **对比目录** 只读取该目录的 Skill 名称和文件摘要，不创建目录、上传内容或安装软链接。未配置的 Worker 不会主动扫描本机 Skill。
+2. 选择 Agent，勾选本机独有项上传、Hub 独有项下载，内容一致的可复用。同名不同内容默认保留本机。**另存 Hub** 使用独立副本，**替换 Hub** 会把本机完整版本发布到所有空间，上传前请检查隐私和凭证。点 **下一步** 核对清单再确认。核对期间文件或技能库有变动时需重新对比。
+3. 新分配默认双向同步。也可先只保存目录，稍后在 **共享技能库** 新建、编辑、上传 Markdown 或单个 Skill 的 ZIP。点 **分配** 或 **批量分配** 选择目标、改为仅接收或固定版本。**版本历史** 可比较及恢复单个 Skill 的版本。
+
+也可以用运行 Worker 的账号执行下方命令预填路径，之后在 **Worker 管理** 对比并确认。
 
 Windows（PowerShell）
 
@@ -309,11 +313,13 @@ macOS
 "$HOME/Library/Application Support/AgentTether/bin/agenttether-worker" skills-sync -path "$HOME/project/skills"
 ```
 
-把各个 Skill 目录放在同步根目录下，例如 `D:\project\skill\my-skill\SKILL.md`。Worker 每三秒检查一次，自动双向同步添加、修改、重命名和删除。离线期间可以继续编辑。不同文件的修改会合并，同一文件发生冲突时，本机副本会保存在 Worker 配置目录的 `skill-sync` 下，Worker 日志会记录副本路径和已同步版本。同步上限是每个文件 4 MiB，共享目录合计 16 MiB 和 1024 个文件。Worker 跳过未跟踪的软链接、`.git`、`.env`、`.env.*` 和 `node_modules`。
+例如，编辑已分配的双向同步副本 `D:\project\skill\my-skill\SKILL.md`。Worker 每三秒检查一次，离线后重连会继续同步。本机删除整个 Skill 不会删除 Hub 版本。同一文件发生冲突时，本机副本保存在 Worker 配置目录的 `skill-sync` 下，可在 **管理安装** 中核对后再上传。在 Worker 卡片上可以暂停或恢复同步，切换目录保留旧文件。
 
-配置同步目录后，Worker 为本机 Codex 创建一个 `~/.agents/skills/agenttether` 目录软链接。同步目录已经位于 Codex 扫描目录时，Codex 可以直接读取。在 macOS 上，托管入口会隐藏与本机已安装 Skill 目录同名的共享副本。原有 Skill 保留，配置的整个目录继续同步。Windows 若提示权限不足，用启用了开发者模式或具有创建软链接权限的同一账号重试。
+Codex 使用 `~/.agents/skills/agenttether` 目录软链接，Claude Code 在 `~/.claude/skills` 下按 Skill 建立软链接。保留本机已有目录和软链接，同名同内容时复用，内容不同时本机优先。已有同名 Agent 入口时，可选择 **使用 Hub 版本** 另建 `-hub` 别名。取消分配仅撤下托管入口。若旧版 Codex 链接直接指向原目录，切换后可用独立的 `agenttether-shared` 入口提供新增项，原链接不变。Windows 可能需要开发者模式或创建软链接的权限。
 
-双 Hub 部署需要升级两台 Hub。主 Hub 统一发布版本，备用 Hub 复制相同的版本和文件，并将连到备用 Hub 的 Worker 上传转交给主 Hub。主 Hub 暂时不可达时，备用 Hub 可提供最近已复制的版本，本机改动会在主 Hub 恢复后继续同步。以前按空间保存的版本会合并到共享目录，遇到同路径的冲突时优先采用默认空间的版本，其他版本保留在原有历史中。
+原有 Skill 文件会保留。明确选择上传或复用的已有目录，在原件与同步副本版本一致时，编辑原件可以自动回传。Hub 更新写入独立副本，路径见 **管理安装**。两个版本分开后，请编辑该副本继续双向同步。要主动发布保留的原件，可点 **上传本机版本**。
+
+技能库上限为单文件 4 MiB、总计 16 MiB 和 1024 个文件。Worker 跳过未跟踪的软链接、`.git`、`.env`、`.env.*` 和 `node_modules`。
 
 ### 鸿蒙 App 更新
 

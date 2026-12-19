@@ -15,6 +15,66 @@ import (
 	"agenttether/internal/protocol"
 )
 
+func TestPairedToolReplayUsesExistingEventKey(t *testing.T) {
+	h, err := New(filepath.Join(t.TempDir(), "hub.db"), "https://hub.example.com", protocol.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	ctx := t.Context()
+	if _, err := openReplica(ctx, h.db, protocol.Token(), protocol.HomeHub); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	device := protocol.Token()
+	if _, err := tx.Exec(`INSERT INTO devices(id,name,platform,public_key,projects)
+		VALUES(?,'Fixture','windows',zeroblob(32),'[{"id":"demo"}]')`, device); err != nil {
+		t.Fatal(err)
+	}
+	event := protocol.Event{ID: "event-one", NativeSessionID: "thread-one", ProjectID: "demo",
+		Agent: protocol.AgentCodex, Kind: "tool", Tool: "commandExecution"}
+	save := func() {
+		t.Helper()
+		if err := acceptWorkerEventMode(ctx, tx, device, event, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	event.Text, event.Tool, event.ToolTarget = "tool output", "readFile", "fixture.txt"
+	save()
+	event.Text, event.ToolTarget = "duplicate", "wrong"
+	save()
+	session := protocol.SessionID(device, "manual", event.NativeSessionID)
+	var count int
+	var body, target string
+	err = tx.QueryRow(`SELECT COUNT(*), json_extract(body,'$.text'), json_extract(body,'$.toolTarget')
+		FROM observed_events WHERE session_id=?`, session).Scan(&count, &body, &target)
+	if err != nil || count != 1 || body != "tool output" || target != "fixture.txt" {
+		t.Fatalf("replay changed the wrong event: %d %q %q %v", count, body, target, err)
+	}
+	rows, err := tx.Query("EXPLAIN QUERY PLAN "+replayPairedToolSQL, event.Text, event.ToolTarget, event.Tool, session, event.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err = rows.Err(); err != nil || !strings.Contains(strings.Join(plan, "\n"), "SEARCH observed_events USING INDEX observed_events_cluster_key") {
+		t.Fatalf("expected direct replay lookup: %v %v", plan, err)
+	}
+}
+
 func TestRecentSessionsPerDeviceAndScopedHistory(t *testing.T) {
 	h, err := New(filepath.Join(t.TempDir(), "hub.db"), "https://hub.example.com", protocol.Token())
 	if err != nil {
@@ -391,11 +451,15 @@ func TestRecentPageEventIndexes(t *testing.T) {
 	}
 	defer rows.Close()
 	wanted := map[string]int{"observed_codex_subagent_session": 1, "observed_turn_status": 1, "observed_event_recent_messages": 3}
+	workflowLookup := false
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
 		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
 			t.Fatal(err)
+		}
+		if strings.Contains(detail, "SEARCH child USING INDEX workflow_previous") {
+			workflowLookup = true
 		}
 		for index := range wanted {
 			if strings.HasPrefix(detail, "SEARCH ") && strings.Contains(detail, "INDEX "+index+" (session_id=?") {
@@ -405,6 +469,9 @@ func TestRecentPageEventIndexes(t *testing.T) {
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
+	}
+	if !workflowLookup {
+		t.Error("workflow revisions must use workflow_previous instead of scanning child requests")
 	}
 	for index, n := range wanted {
 		if n > 0 {

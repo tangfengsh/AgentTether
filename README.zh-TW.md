@@ -38,9 +38,9 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 ## Codex Skills
 
-在手機或桌面開啟 **设置 → 技能与同步 → 同步目录**，可在 `~/AgentTetherSkills` 下建立新資料夾、暫停、繼續或立即同步。已有資料夾請使用[本機指令](README.zh-CN.md#同步-worker-的-codex-skills)。**技能库** 可預覽文字檔案。在主 Hub 的 **历史版本** 還原會為整個共用庫建立新版本，修改與刪除會跨空間同步至所有已啟用的電腦。 在各台電腦的卡片上選擇 **设置目录** 或 **更改目录**。切換後會保留舊檔案和暫停狀態。
+先升級主備 Hub 與所有 Worker。手機和桌面開啟 **设置 → 技能中心 → Worker 管理**，在每台電腦按 **设置目录** 或 **对比与设置**，輸入該機的絕對路徑。按 **对比目录** 只讀取名稱和檔案摘要。未設定的 Worker 不會自行掃描本機 Skill。
 
-在 macOS 上，設定同步後，Codex 的共享入口會隱藏與本機已安裝 Skill 資料夾同名的副本。原有 Skill 保留，整個同步資料夾仍會同步。
+選擇 Agent、要上傳的本機 Skill、要下載的 Hub Skill 或可重用的相同項目。遇到同名差異時預設保留本機。確認前請檢查私人資料。確認後新分配的項目會自動雙向同步。既有檔案和軟連結會保留，獨立副本路徑見 **管理安装**。使用 **共享技能库** 調整分配或同步模式，於 **版本历史** 還原版本。[完整操作說明](README.md#sync-codex-skills-across-workers)
 
 ## Windows 桌面版
 

@@ -70,3 +70,124 @@ func TestDesktopDownloadCompressionKeepsSignedBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestLauncherScriptAndSessionCompression(t *testing.T) {
+	web := t.TempDir()
+	name := "_expo/static/js/web/index-abcdef.js"
+	body := []byte(strings.Repeat("/* abcdef0123456789 */", 300))
+	if err := os.MkdirAll(filepath.Join(web, filepath.Dir(name)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var compressed bytes.Buffer
+	gz := gzip.NewWriter(&compressed)
+	if _, err := gz.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for file, data := range map[string][]byte{"index.html": {}, name: body, name + ".gz": compressed.Bytes()} {
+		if err := os.WriteFile(filepath.Join(web, file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{}
+	if err := s.ServeWeb(web); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		handler http.HandlerFunc
+		typ     string
+		cache   string
+		plain   []byte
+	}{
+		{s.assets.ServeHTTP, "text/javascript", "immutable", body},
+		{func(w http.ResponseWriter, r *http.Request) { writeSessionPage(w, r, []string{string(body)}) }, "application/json", "no-store", []byte("[\"" + string(body) + "\"]\n")},
+	} {
+		for _, encoding := range []string{"", "gzip;q=0", "br, gzip;q=0.7"} {
+			request := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+			request.Header.Set("Accept-Encoding", encoding)
+			result := httptest.NewRecorder()
+			item.handler(result, request)
+			wantGzip := encoding == "br, gzip;q=0.7"
+			if result.Code != http.StatusOK || !strings.HasPrefix(result.Header().Get("Content-Type"), item.typ) ||
+				!strings.Contains(result.Header().Get("Cache-Control"), item.cache) || result.Header().Get("Vary") != "Accept-Encoding" ||
+				(result.Header().Get("Content-Encoding") == "gzip") != wantGzip {
+				t.Fatalf("headers for %s %q: %v", item.typ, encoding, result.Header())
+			}
+			data := result.Body.Bytes()
+			if wantGzip {
+				if len(data) >= len(item.plain) {
+					t.Fatal("compressed page too large")
+				}
+				reader, err := gzip.NewReader(result.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err = io.ReadAll(reader)
+				_ = reader.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !bytes.Equal(data, item.plain) {
+				t.Fatalf("changed content for %s %q", item.typ, encoding)
+			}
+		}
+	}
+}
+
+func TestLauncherNegotiatesPrecompressedScripts(t *testing.T) {
+	web := t.TempDir()
+	const name = "_expo/static/js/web/index-abcdef.js"
+	const body = "console.log(1);"
+	// A complete Brotli stream for the script above.
+	const br = "\x0b\x07\x80" + body + "\x03"
+	var gz bytes.Buffer
+	writer := gzip.NewWriter(&gz)
+	if _, err := io.WriteString(writer, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(web, filepath.Dir(name)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{"index.html": "", name: body, name + ".br": br, name + ".gz": gz.String()} {
+		if err := os.WriteFile(filepath.Join(web, path), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{}
+	if err := s.ServeWeb(web); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ accept, encoding, data string }{
+		{"br", "br", br},
+		{"gzip, deflate, br, zstd", "br", br},
+		{"BR; Q=1, gzip;q=0.5", "br", br},
+		{"br;q=0.2, gzip", "gzip", gz.String()},
+		{"br;q=0, gzip", "gzip", gz.String()},
+		{"br;q=bogus, gzip;q=0", "", body},
+		{"br;q=0", "", body},
+		{"", "", body},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+		req.Header.Set("Accept-Encoding", tc.accept)
+		res := httptest.NewRecorder()
+		s.assets.ServeHTTP(res, req)
+		if res.Code != http.StatusOK || res.Header().Get("Vary") != "Accept-Encoding" ||
+			res.Header().Get("Content-Encoding") != tc.encoding || res.Body.String() != tc.data {
+			t.Errorf("accept %q: %d %v, %d bytes", tc.accept, res.Code, res.Header(), res.Body.Len())
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+	req.Header.Set("Accept-Encoding", "br, gzip")
+	req.Header.Set("Range", "bytes=0-2")
+	res := httptest.NewRecorder()
+	s.assets.ServeHTTP(res, req)
+	if res.Code != http.StatusPartialContent || res.Header().Get("Content-Encoding") != "" || res.Body.String() != body[:3] {
+		t.Fatal("range must refer to uncompressed script bytes")
+	}
+}

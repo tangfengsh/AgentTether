@@ -55,6 +55,9 @@ func (s *Server) ServeWeb(dir string) error {
 		}
 		if strings.HasPrefix(name, "_expo/static/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if strings.HasSuffix(name, ".js") && serveCompressedAsset(w, r, files, name, "text/javascript; charset=utf-8") {
+				return
+			}
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
@@ -65,11 +68,8 @@ func (s *Server) ServeWeb(dir string) error {
 			repairTool := filename == "AgentTether-Upgrade.exe"
 			if signedBinary || repairTool || filename == "AgentTether-Upgrade.exe.gz" {
 				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
-				if suffix == "bin" || repairTool {
-					w.Header().Add("Vary", "Accept-Encoding")
-					if r.Header.Get("Range") == "" && acceptsDesktopGzip(r) && serveCompressedDesktop(w, r, files, name) {
-						return
-					}
+				if (suffix == "bin" || repairTool) && serveCompressedAsset(w, r, files, name, "application/octet-stream") {
+					return
 				}
 			}
 		}
@@ -78,24 +78,54 @@ func (s *Server) ServeWeb(dir string) error {
 	return nil
 }
 
-func acceptsDesktopGzip(r *http.Request) bool {
-	for _, coding := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		encoding, parameters, _ := strings.Cut(coding, ";")
-		if !strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
-			continue
-		}
-		quality, hasQuality := strings.CutPrefix(strings.TrimSpace(parameters), "q=")
-		if !hasQuality {
-			return true
-		}
-		value, err := strconv.ParseFloat(strings.TrimSpace(quality), 64)
-		return err == nil && value > 0 && value <= 1
-	}
-	return false
+func acceptsGzip(r *http.Request) bool {
+	return encodingWeight(r, "gzip") > 0
 }
 
-func serveCompressedDesktop(w http.ResponseWriter, r *http.Request, files fs.FS, name string) bool {
-	file, err := files.Open(name + ".gz")
+func encodingWeight(r *http.Request, name string) float64 {
+	for _, coding := range strings.Split(strings.Join(r.Header.Values("Accept-Encoding"), ","), ",") {
+		encoding, parameters, _ := strings.Cut(coding, ";")
+		if !strings.EqualFold(strings.TrimSpace(encoding), name) {
+			continue
+		}
+		if strings.TrimSpace(parameters) == "" {
+			return 1
+		}
+		param, raw, ok := strings.Cut(parameters, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(param), "q") {
+			return 0
+		}
+		if value, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil && value > 0 && value <= 1 {
+			return value
+		}
+		return 0
+	}
+	return 0
+}
+
+func serveCompressedAsset(w http.ResponseWriter, r *http.Request, files fs.FS, name, contentType string) bool {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if r.Header.Get("Range") != "" {
+		return false
+	}
+	gz := encodingWeight(r, "gzip")
+	br := 0.0
+	if strings.HasSuffix(name, ".js") {
+		br = encodingWeight(r, "br")
+	}
+	// Older installations may have just the gzip file. Respect explicit
+	// weights and only use the smaller Brotli representation when offered.
+	if br > 0 && br >= gz && serveEncodedFile(w, r, files, name, contentType, ".br", "br") {
+		return true
+	}
+	if gz > 0 && serveEncodedFile(w, r, files, name, contentType, ".gz", "gzip") {
+		return true
+	}
+	return br > 0 && br < gz && serveEncodedFile(w, r, files, name, contentType, ".br", "br")
+}
+
+func serveEncodedFile(w http.ResponseWriter, r *http.Request, files fs.FS, name, contentType, suffix, encoding string) bool {
+	file, err := files.Open(name + suffix)
 	if err != nil {
 		return false
 	}
@@ -105,8 +135,8 @@ func serveCompressedDesktop(w http.ResponseWriter, r *http.Request, files fs.FS,
 	if err != nil || !info.Mode().IsRegular() || !seekable {
 		return false
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Encoding", encoding)
 	http.ServeContent(w, r, path.Base(name), info.ModTime(), reader)
 	return true
 }

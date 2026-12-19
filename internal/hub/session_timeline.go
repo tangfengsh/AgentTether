@@ -55,6 +55,8 @@ func (s *Server) sessionTimeline(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "session not found")
 	case err != nil:
 		internalError(w, err)
+	case len(page.Events) > 0:
+		writeSessionPage(w, r, page)
 	default:
 		write(w, http.StatusOK, page)
 	}

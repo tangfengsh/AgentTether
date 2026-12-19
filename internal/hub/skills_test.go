@@ -70,7 +70,7 @@ func TestSkillPublicationAndReplication(t *testing.T) {
 		return key
 	}
 	key, other := enroll("space-skills"), enroll("space-other")
-	request := func(h http.Handler, key ed25519.PrivateKey, method, path string, upload *protocol.SkillUpload, want int) []byte {
+	request := func(h http.Handler, key ed25519.PrivateKey, method, path string, upload any, want int) []byte {
 		t.Helper()
 		var data []byte
 		if upload != nil {
@@ -117,14 +117,42 @@ func TestSkillPublicationAndReplication(t *testing.T) {
 	exchange(office, home, true)
 	exchange(home, office, true)
 
+	admin := func(s *Server, req skillRequest, want int) {
+		t.Helper()
+		body, _ := json.Marshal(req)
+		resp := httptest.NewRecorder()
+		s.manageSkills(resp, httptest.NewRequest(http.MethodPost, "/v1/app/skills", bytes.NewReader(body)))
+		if resp.Code != want {
+			t.Fatalf("%s: got %d %s", req.Action, resp.Code, resp.Body)
+		}
+	}
+	device := func(key ed25519.PrivateKey) string { return protocol.DeviceID(key.Public().(ed25519.PublicKey)) }
+	manifestPath := protocol.WorkerSkillsPath + "?center=1"
+	request(x, key, http.MethodGet, protocol.WorkerSkillsPath, nil, http.StatusUpgradeRequired)
+	reg := protocol.SkillEnrollment{Agents: []string{protocol.AgentCodex}}
+	request(x, key, http.MethodPost, protocol.WorkerSkillsPath+"/enroll", reg, 200)
+	request(y, other, http.MethodPost, protocol.WorkerSkillsPath+"/enroll", reg, 200)
+	admin(office, skillRequest{Action: "create", Name: "demo", Text: "initial", Base: 2}, 200)
+	one := protocol.SkillTarget{Device: device(key), Agent: protocol.AgentCodex, Mode: protocol.SkillSync}
+	two := protocol.SkillTarget{Device: device(other), Agent: protocol.AgentCodex, Mode: protocol.SkillReceive}
+	assign := func(rev int64, targets ...protocol.SkillTarget) {
+		t.Helper()
+		admin(home, skillRequest{Action: "assign", Base: rev, Assignments: map[string][]protocol.SkillTarget{"demo": targets}}, 200)
+	}
+	assign(3, one)
 	data := []byte("skill contents")
 	file := protocol.SkillFile{Digest: protocol.SkillDigest(data), Size: len(data)}
-	upload := protocol.SkillUpload{Space: protocol.SharedSkillCatalog, Changes: []protocol.SkillChange{{Path: "demo/SKILL.md", File: file, Data: data}}}
+	upload := protocol.SkillUpload{Space: protocol.SharedSkillCatalog, Revision: 4, Changes: []protocol.SkillChange{{Path: "demo/SKILL.md", File: file, Data: data}}}
+	request(x, other, http.MethodPost, protocol.WorkerSkillsPath, &upload, http.StatusForbidden)
 	request(x, key, http.MethodPost, protocol.WorkerSkillsPath, &upload, http.StatusOK)
 	request(x, key, http.MethodPost, protocol.WorkerSkillsPath, &upload, http.StatusConflict)
 	path := protocol.WorkerSkillsPath + "/" + file.Digest
+	request(x, other, http.MethodGet, path, nil, http.StatusNotFound)
+	exchange(home, office, true)
+	request(y, other, http.MethodGet, path, nil, http.StatusNotFound)
+	assign(5, one, two)
 	if got := request(x, other, http.MethodGet, path, nil, http.StatusOK); !bytes.Equal(got, data) {
-		t.Fatalf("Worker in another space downloaded %q", got)
+		t.Fatalf("assigned Worker in another space downloaded %q", got)
 	}
 	exchange(home, office, true)
 	if got := request(y, other, http.MethodGet, path, nil, http.StatusOK); !bytes.Equal(got, data) {
@@ -132,16 +160,22 @@ func TestSkillPublicationAndReplication(t *testing.T) {
 	}
 	assertHubsMatch := func(revision int64) {
 		t.Helper()
-		first := request(x, key, http.MethodGet, protocol.WorkerSkillsPath, nil, http.StatusOK)
-		second := request(y, other, http.MethodGet, protocol.WorkerSkillsPath, nil, http.StatusOK)
+		first := request(x, other, http.MethodGet, manifestPath, nil, http.StatusOK)
+		second := request(y, other, http.MethodGet, manifestPath, nil, http.StatusOK)
 		var manifest protocol.SkillManifest
 		if err := json.Unmarshal(first, &manifest); err != nil || manifest.Revision != revision || !bytes.Equal(first, second) {
 			t.Fatalf("expected both Hubs at revision %d, got %s and %s: %v", revision, first, second, err)
 		}
 	}
-	assertHubsMatch(1)
-	upload.Revision = 1
+	assertHubsMatch(6)
+	upload.Revision = 6
+	request(y, other, http.MethodPost, protocol.WorkerSkillsPath, &upload, 403)
+	two.Mode = protocol.SkillSync
+	assign(6, one, two)
+	upload.Revision = 7
 	upload.Changes = []protocol.SkillChange{{Path: "demo/SKILL.md"}}
+	request(y, other, http.MethodPost, protocol.WorkerSkillsPath, &upload, 403)
+	upload.Changes = []protocol.SkillChange{skillChange("demo/SKILL.md", []byte("updated by peer"), false)}
 	primaryUnavailable.Store(true)
 	request(y, other, http.MethodPost, protocol.WorkerSkillsPath, &upload, http.StatusServiceUnavailable)
 	if got := request(y, key, http.MethodGet, path, nil, http.StatusOK); !bytes.Equal(got, data) {
@@ -150,7 +184,19 @@ func TestSkillPublicationAndReplication(t *testing.T) {
 	primaryUnavailable.Store(false)
 	request(y, other, http.MethodPost, protocol.WorkerSkillsPath, &upload, http.StatusOK)
 	exchange(home, office, true)
-	assertHubsMatch(2)
+	assertHubsMatch(8)
+	two.Mode, two.Pin = protocol.SkillPinned, 5
+	assign(8, one, two)
+	exchange(home, office, true)
+	assertHubsMatch(9)
+	request(y, key, http.MethodGet, path, nil, 404)
+	request(y, other, http.MethodGet, path, nil, 200)
+	assign(9, one)
+	exchange(home, office, true)
+	assertHubsMatch(10)
+	request(y, other, http.MethodGet, path, nil, 404)
+	request(y, other, http.MethodPost, protocol.WorkerSkillsPath+"/enroll", reg, 200)
+	request(x, other, http.MethodGet, path, nil, 404)
 }
 
 func TestImportLegacySkillCatalogs(t *testing.T) {

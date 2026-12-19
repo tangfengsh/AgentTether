@@ -866,12 +866,13 @@ For a question already waiting without the hook, **Takeover required** is availa
 
 ## Sync Codex Skills across Workers
 
-On mobile and desktop, open **设置 → 技能与同步 → 同步目录** to create a new folder under `~/AgentTetherSkills`, pause or resume a Worker, or sync now. For an existing folder, run the local command below. **技能库** previews text files. Restoring a version from **历史版本** on the primary Hub creates a new revision of the entire shared catalog. Changes and deletions propagate across spaces to all enabled Workers. Choose **设置目录** or **更改目录** on each computer’s card. Switching folders preserves the old files and pause state.
+On desktop or mobile, open **设置 → 技能中心 → Worker 管理**. Upgrade the primary Hub, standby Hub and Workers first. All spaces share one library. The primary publishes versions, and the standby mirrors content and assignments and forwards edits to the primary. The standby can serve the last replicated version during an outage. Each Worker chooses its own path. Existing assignments and paths carry over.
 
-Update the Hub and Workers, then choose an absolute directory on each computer.
-All configured Workers on the same Hub or Hub pair share a catalog across
-AgentTether spaces. Start with the computer that already has the Skills. An
-empty directory on another Worker will receive the shared Skills.
+1. Choose **设置目录** for a new Worker or **对比与设置** for an existing one. Enter an absolute directory on that Worker, for example `D:\project\skill` or `~/AgentTetherSkills/Shared`. Each child folder should contain `SKILL.md`. Choose **对比目录** to read names and file fingerprints only. No folders or links are created during the comparison. An unconfigured Worker never scans local Skills on its own.
+2. Select the Agents and Skills. Check local-only Skills to upload, Hub-only Skills to download, and review identical entries for reuse. Different versions with the same name default to keeping the local original. **另存 Hub** keeps a separate copy. **替换 Hub** publishes the local version to all spaces. Review files for private data first. Choose **下一步** and confirm the summary. If the folder or library changed, compare again.
+3. Newly assigned Skills sync both ways. A Worker can also save just the directory. In **共享技能库** create, edit or upload Markdown or a single-Skill ZIP. Use **分配** or **批量分配** to change targets, select **仅接收** or pin a version. **版本历史** compares and restores individual versions.
+
+The optional local command below suggests a path. Run it as the Worker user, then compare and confirm in **Worker 管理**.
 
 Windows PowerShell
 
@@ -885,29 +886,13 @@ macOS
 "$HOME/Library/Application Support/AgentTether/bin/agenttether-worker" skills-sync -path "$HOME/project/skills"
 ```
 
-Place each Skill directory under the configured root, for example
-`D:\project\skill\my-skill\SKILL.md`. Workers check for updates every three
-seconds and synchronize edits, additions, renames, and deletions in both
-directions. Offline edits sync on reconnect. If two Workers edit the same file,
-the Worker whose edit conflicts saves a local copy under `skill-sync` in its
-configuration directory. The Worker logs the backup location and applied revision.
+For example, edit `D:\project\skill\my-skill\SKILL.md` in the assigned writable checkout. Workers check every three seconds and retry after reconnecting. Removing a local Skill does not delete it from the library. Concurrent edits to the same file are backed up under `skill-sync` in the Worker configuration directory. Check **管理安装** before publishing a conflict copy. Pause or resume from the Worker card. Changing folders keeps the old files.
 
-With a sync directory configured, a Worker creates one directory symlink at
-`~/.agents/skills/agenttether` for the local Codex user. A directory already under
-the Codex catalog can be read directly. On macOS, the managed link hides shared
-Skill directories that have a same-named local installation. Both sets of files
-stay in place, and the entire configured directory continues to sync.
-Windows may require Developer Mode or permission to create symbolic
-links. The limits are 4 MiB per file and 16 MiB or 1024 files for the shared catalog. Workers
-skip untracked symlinks and local entries such as `.git`, `.env`, and `node_modules`.
+New managed Codex entries use the directory symlink `~/.agents/skills/agenttether`. Claude Code receives individual links under `~/.claude/skills`. Existing local directories and symlinks are preserved. Identical entries are reused and different local copies take priority. **使用 Hub 版本** can add a separate `-hub` alias when the Agent already has a same-named entry. Removing an assignment withdraws managed entries only. When a legacy Codex link points directly at the old folder, a separate `agenttether-shared` view can serve new names without replacing that link. Windows may require Developer Mode or symbolic-link privileges.
 
-In a Hub pair, update both Hubs. The primary publishes revisions and the standby
-replicates the same files and revisions. The standby forwards uploads to the
-primary. While the primary is unreachable, Workers can read the last replicated
-revision and keep editing. Local changes sync when the primary is reachable
-again. Previous per-space catalogs are imported into the shared catalog. The
-default space's copy takes precedence on a path conflict, with the other copies
-retained in their original history.
+Existing local Skill files stay intact. For a pre-existing directory explicitly selected for upload or reuse, edits to the original can publish while it shares a common version with the managed copy. Incoming changes go to the independent copy shown in **管理安装**. Edit that copy to continue syncing after the versions diverge. Use **上传本机版本** to publish a retained local version deliberately.
+
+The library allows 4 MiB per file, 16 MiB total and 1,024 files. Workers skip untracked symlinks and local metadata including `.git`, `.env`, `.env.*` and `node_modules`.
 
 ## Check and revoke devices
 

@@ -66,35 +66,40 @@ func (s *Server) listWorkflowAcceptances(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	conn, finish, err := s.readConn(r.Context(), s.reader(), "acceptances")
+	items, err := s.readWorkflowAcceptances(r.Context(), space)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
+	write(w, http.StatusOK, items)
+}
+
+func (s *Server) readWorkflowAcceptances(ctx context.Context, space string) ([]workflowAcceptanceItem, error) {
+	conn, finish, err := s.readConn(ctx, s.reader(), "acceptances")
+	if err != nil {
+		return nil, err
+	}
 	defer finish()
-	rows, err := conn.QueryContext(r.Context(), `SELECT g.id,g.title,g.candidate`+workflowAcceptable+`
+	rows, err := conn.QueryContext(ctx, `SELECT g.id,g.title,g.candidate`+workflowAcceptable+`
  AND (?='' OR g.space_id=?)
  AND NOT EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=dev.task_id AND `+workflowDecisionMatch+`)
  ORDER BY g.updated_at DESC,g.id`, space, space)
 	if err != nil {
-		internalError(w, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	items := []workflowAcceptanceItem{}
 	for rows.Next() {
 		var item workflowAcceptanceItem
 		if err := rows.Scan(&item.ID, &item.Title, &item.Candidate); err != nil {
-			internalError(w, err)
-			return
+			return nil, err
 		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		internalError(w, err)
-		return
+		return nil, err
 	}
-	write(w, http.StatusOK, items)
+	return items, nil
 }
 
 func readWorkflowAcceptance(ctx context.Context, db workflowQuery, task, candidate string) (workflowAcceptance, error) {

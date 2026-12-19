@@ -103,6 +103,7 @@ func (s *Server) EnableMobileWeb(rawOrigin string) (http.Handler, error) {
 	public.Handle("/v1/workers/", worker)
 	if s.cluster != nil {
 		public.Handle(replicaRoute, worker)
+		public.Handle(skillAdminRelay, worker)
 	}
 	public.Handle("/", mobile)
 	return public, nil

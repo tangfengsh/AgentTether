@@ -120,6 +120,7 @@ var replicaTables = []replicaSpec{
 	{name: "workflow_project_locations", workflow: true},
 	{name: "workflow_bundle_chunks", workflow: true},
 	{name: "skill_sync_contents", skill: true},
+	{name: "skill_center_revisions", skill: true},
 	{name: "skill_sync_revisions", skill: true},
 }
 

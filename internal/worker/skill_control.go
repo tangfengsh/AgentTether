@@ -26,11 +26,12 @@ func (w *taskWorker) skillCheck(status protocol.SkillStatus) (protocol.SkillComm
 	return cmd, err
 }
 
-// Only the local operator can enroll a populated directory. Remote setup
-// creates a fresh child in a dedicated location, never scans an arbitrary path.
+// Legacy setup and relocate commands cannot bypass review on this Worker.
 func (w *taskWorker) skillAction(c protocol.SkillCommand, cfg Config, home string) error {
 	pause := w.path + ".skills-paused"
 	switch c.Action {
+	case "import":
+		return w.importLocalSkill(c, cfg, home)
 	case "pause":
 		return os.WriteFile(pause, nil, 0600)
 	case "resume":
@@ -44,41 +45,6 @@ func (w *taskWorker) skillAction(c protocol.SkillCommand, cfg Config, home strin
 		if cfg.SkillDirectory == "" {
 			return fmt.Errorf("请先设置同步目录")
 		}
-	case "setup", "relocate":
-		if c.Action == "relocate" && (cfg.SkillDirectory == "" || cfg.SkillDirectory != c.Previous) {
-			return fmt.Errorf("同步目录已变化，请刷新后再试")
-		}
-		if c.Action == "setup" && cfg.SkillDirectory != "" {
-			return fmt.Errorf("已设置目录，请在电脑上更改已有路径")
-		}
-		if !filepath.IsLocal(c.Folder) || !protocol.ValidSkillFolder(c.Folder) {
-			return fmt.Errorf("请使用简单的文件夹名称")
-		}
-		base := filepath.Join(home, "AgentTetherSkills")
-		if err := os.Mkdir(base, 0700); err != nil && !os.IsExist(err) {
-			return err
-		}
-		if info, err := os.Lstat(base); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("同步根目录不可用")
-		}
-		root, err := canonicalDirectory(base)
-		if err != nil {
-			return err
-		}
-		dir := filepath.Join(root, c.Folder)
-		// An old checkpoint would interpret an empty recreated folder as a deletion.
-		if _, err := os.Lstat(skillStateDir(w.path, cfg, dir)); !os.IsNotExist(err) {
-			return fmt.Errorf("该目录曾用于同步，请使用新的文件夹名称")
-		}
-		if cfg.SkillDirectory != "" && insideSkillDir(cfg.SkillDirectory, dir) {
-			return fmt.Errorf("新目录不能位于原目录内")
-		}
-		if err := os.Mkdir(dir, 0700); os.IsExist(err) {
-			return fmt.Errorf("该文件夹已存在，请换一个名称")
-		} else if err != nil {
-			return err
-		}
-		return ConfigureSkillDirectory(w.path, dir)
 	default:
 		return fmt.Errorf("无效操作")
 	}
@@ -87,6 +53,8 @@ func (w *taskWorker) skillAction(c protocol.SkillCommand, cfg Config, home strin
 
 func (w *taskWorker) runSkillSync() {
 	var st protocol.SkillStatus
+	st.Center = true
+	st.DirectorySetup = true
 	var actionErr string
 	for w.ctx.Err() == nil {
 		cfg, err := w.loadConfig()
@@ -96,18 +64,55 @@ func (w *taskWorker) runSkillSync() {
 			err = homeErr
 		}
 		if err == nil {
+			// Only a previously confirmed request can create this local marker.
+			if pending, e := w.recoverSkillDirectory(cfg, home); pending {
+				if e == nil {
+					st.Review = nil
+					st.SetupError = ""
+					continue
+				}
+				st.SetupError = e.Error()
+				if _, statErr := os.Stat(w.path + ".skills-confirm"); !os.IsNotExist(statErr) {
+					err = e
+					loaded = false
+				}
+			}
+		}
+		if err == nil {
+			if st.Review != nil && (st.Review.Expires <= time.Now().UnixMilli() || st.Review.Previous != cfg.SkillDirectory) {
+				st.Review = nil
+			}
+			if st.Directory != cfg.SkillDirectory {
+				st.Revision, st.Conflicts, st.Installs, st.Local = 0, 0, nil, nil
+			}
+			st.Suggested = cfg.SuggestedSkillDirectory
 			st.BaseDir = filepath.Join(home, "AgentTetherSkills")
 			st.Directory = cfg.SkillDirectory
 			_, e := os.Stat(w.path + ".skills-paused")
 			st.Paused = !os.IsNotExist(e)
-			if st.Directory != "" && !st.Paused {
-				err = w.syncSkillDirectory(w.ctx, cfg, home)
-				dir := skillStateDir(w.path, cfg, st.Directory)
-				if m, e := readSkillBaseline(filepath.Join(dir, "manifest.json")); e == nil {
-					st.Revision = m.Revision
+			st.Agents = skillAgents()
+			if st.Directory == "" {
+				st.Revision = 0
+				st.Installs = nil
+				st.Local = nil
+				st.Conflicts = 0
+			} else if !st.Paused {
+				var dir string
+				dir, err = skillDirectory(w.path, cfg.SkillDirectory, home)
+				if err == nil && !sameSkillPath(cfg.SkillDirectory, dir) {
+					err = fmt.Errorf("同步目录路径已变化，请重新选择")
 				}
-				files, _ := os.ReadDir(filepath.Join(dir, "conflicts"))
-				st.Conflicts = len(files)
+				if err == nil {
+					var observation protocol.SkillStatus
+					observation, err = w.syncAssignedSkills(w.ctx, cfg, home, dir)
+					if err == nil || observation.Installs != nil {
+						st.Revision = observation.Revision
+						st.Installs = observation.Installs
+						st.Local = observation.Local
+					}
+					files, _ := os.ReadDir(filepath.Join(skillStateDir(w.path, cfg, dir), "conflicts"))
+					st.Conflicts = len(files)
+				}
 			}
 		}
 		prev := st.Error
@@ -121,8 +126,16 @@ func (w *taskWorker) runSkillSync() {
 		if cmd, e := w.skillCheck(st); e == nil && cmd.ID != "" && cmd.ID != st.Ack && homeErr == nil && loaded {
 			st.Ack = cmd.ID
 			actionErr = ""
-			if e := w.skillAction(cmd, cfg, home); e != nil {
-				actionErr = e.Error()
+			switch cmd.Action {
+			case "compare", "confirm", "dismiss":
+				st.SetupError = ""
+				if err := w.reviewAction(cmd, cfg, home, &st); err != nil {
+					st.SetupError = err.Error()
+				}
+			default:
+				if e := w.skillAction(cmd, cfg, home); e != nil {
+					actionErr = e.Error()
+				}
 			}
 			continue
 		}
@@ -132,4 +145,23 @@ func (w *taskWorker) runSkillSync() {
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+func (w *taskWorker) reviewAction(c protocol.SkillCommand, cfg Config, home string, st *protocol.SkillStatus) error {
+	switch c.Action {
+	case "compare":
+		review, _, err := w.compareSkills(c, cfg, home, nil)
+		st.Review = review
+		return err
+	case "dismiss":
+		if st.Review != nil && st.Review.ID == c.ReviewID {
+			st.Review = nil
+		}
+		return nil
+	case "confirm":
+		review := st.Review
+		st.Review = nil
+		return w.confirmSkills(c, cfg, home, review)
+	}
+	return fmt.Errorf("无效的目录操作")
 }

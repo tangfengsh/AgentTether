@@ -53,6 +53,7 @@ func (s *Server) WorkerHandler() http.Handler {
 func (s *Server) workerRoutes(mux *http.ServeMux, connection string) {
 	if s.cluster != nil {
 		mux.HandleFunc("POST "+replicaRoute, s.clusterExchange)
+		mux.HandleFunc("POST "+skillAdminRelay, s.relaySkillAdmin)
 		mux.HandleFunc("GET /v1/workers/hub-standby", s.workerStandby)
 	}
 	s.registerHubJoinPublic(mux)
@@ -73,6 +74,7 @@ func (s *Server) workerRoutes(mux *http.ServeMux, connection string) {
 	mux.HandleFunc("POST /v1/workers/session-diff/{read}", s.receiveSessionDiff)
 	mux.HandleFunc("GET /v1/workers/replies/{reply}/attachments/{attachment}", s.workerReplyAttachment)
 	mux.HandleFunc("POST "+protocol.WorkerSkillsPath+"/control", s.skillControl)
+	mux.HandleFunc("POST "+protocol.WorkerSkillsPath+"/enroll", s.enrollSkills)
 	mux.HandleFunc("GET "+protocol.WorkerSkillsPath, s.workerSkillManifest)
 	mux.HandleFunc("POST "+protocol.WorkerSkillsPath, s.pushWorkerSkills)
 	mux.HandleFunc("GET "+protocol.WorkerSkillsPath+"/{digest}", s.workerSkillContent)

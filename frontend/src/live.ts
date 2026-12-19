@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { APIError, errorMessage, type API, type TimelineEvent, type TimelinePage } from "./api";
-import { hubReadTimeoutMs, timedRequest } from "./requestTimeout";
+import { hubReadTimeoutMs, RequestTimeoutError, timedRequest } from "./requestTimeout";
+
+export type ReadSource = "sessions" | "acceptances" | "summary" | "timeline";
+export type ReadHealth = (source: ReadSource, healthy: boolean) => void;
+
+export function temporaryReadFailure(error: unknown) {
+  return error instanceof RequestTimeoutError || error instanceof TypeError ||
+    error instanceof APIError && (error.status === 408 || error.status >= 500);
+}
 
 type Status = "connecting" | "live" | "offline";
 type OrderKey = Pick<TimelineEvent, "createdAt" | "seq">;
@@ -83,6 +91,7 @@ export function useHubLive(api: API | null, active: boolean, expired: () => void
       if (current !== socket) return;
       clearTimeout(watchdog);
       current.onopen = null;
+      api.livePages.disconnect(current);
       ready = false;
       socket = null;
       current.close();
@@ -110,8 +119,10 @@ export function useHubLive(api: API | null, active: boolean, expired: () => void
               ready = true;
               delay = 450;
               status("live", frame.overview === true);
+              if (frame.pageReads === true) api.livePages.connect(current);
               if (subscription.current?.api === api) sendSubscription.current?.();
             }
+            if (ready && frame.type === "page") api.livePages.receive(current, frame);
             if (ready && frame.type === "overview" && Array.isArray(frame.changed)) overview.current?.(frame.changed);
             const selected = subscription.current;
             if (ready && frame.type === "events" && selected?.api === api &&
@@ -157,6 +168,7 @@ export function useHubLive(api: API | null, active: boolean, expired: () => void
         window.removeEventListener("focus", wake);
       }
       if (socket) {
+        api.livePages.disconnect(socket);
         socket.onopen = socket.onclose = socket.onmessage = socket.onerror = null;
         socket.close();
       }
@@ -180,7 +192,7 @@ function mergeEvents(existing: TimelineEvent[], incoming: TimelineEvent[], byTim
   return [...merged.values()].sort((a, b) => compareEvents(a, b, byTime));
 }
 
-export function useTimeline(api: API, id: string, active: boolean, expired: () => void, hubLive?: HubLive) {
+export function useTimeline(api: API, id: string, active: boolean, expired: () => void, hubLive?: HubLive, onReadHealth?: ReadHealth) {
   const manual = id.startsWith("s-");
   const snapshot = useRef<TimelinePage | null>(null);
   const [page, setPage] = useState<TimelinePage | null>(null);
@@ -279,6 +291,7 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
             });
           if (request.signal.aborted) return;
           publish(newest);
+          onReadHealth?.("timeline", true);
           setLoadFailed(false);
         }
         if (subscribe) {
@@ -310,19 +323,23 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
       } catch (error) {
         if (request.signal.aborted) return;
         if (error instanceof APIError && error.status === 401) { notifyExpired.current(); return; }
-        if (!snapshot.current) setLoadFailed(true);
+        if (!snapshot.current) {
+          setLoadFailed(true);
+          onReadHealth?.("timeline", !temporaryReadFailure(error));
+        }
         retry();
       }
     };
     void connect();
     return () => {
       request.abort();
+      onReadHealth?.("timeline", true);
       if (timer) clearTimeout(timer);
       if (watchdog) clearTimeout(watchdog);
       if (socket) { socket.onclose = null; socket.close(); }
       unsubscribe?.();
     };
-  }, [api, id, active, manual, publish, revision, subscribe]);
+  }, [api, id, active, manual, publish, revision, subscribe, onReadHealth]);
 
   const items = useMemo(() => {
     if (!page) return [];

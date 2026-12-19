@@ -629,7 +629,8 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	tx, finish, err := s.beginSQLiteWrite(ctx, "worker_sync")
+	batch := &sqliteBatchTiming{Items: len(msg.Events)}
+	tx, finish, err := s.beginSQLiteBatch(ctx, "worker_sync", batch)
 	if err != nil {
 		return response, err
 	}
@@ -651,7 +652,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 		if err != nil {
 			return response, err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE devices SET projects=? WHERE id=? AND revoked=0", string(projects), device); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE devices SET projects=?1 WHERE id=?2 AND revoked=0 AND projects<>?1", string(projects), device); err != nil {
 			return response, err
 		}
 	}
@@ -689,7 +690,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 				return response, err
 			}
 			if missing {
-				return protocol.Message{Type: "task_sync_ack", RestoreWorkflowBundle: job.TaskID}, tx.Commit()
+				return protocol.Message{Type: "task_sync_ack", RestoreWorkflowBundle: job.TaskID}, batch.commit(tx)
 			}
 		}
 	}
@@ -725,7 +726,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 		}
 	}
 	if !msg.ReplayDone {
-		return response, tx.Commit()
+		return response, batch.commit(tx)
 	}
 	if paired {
 		response.Dispatch, err = takePairDispatch(ctx, tx, device, msg)
@@ -736,7 +737,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 		return response, err
 	}
 	if msg.DrainForUpdate {
-		return response, tx.Commit()
+		return response, batch.commit(tx)
 	}
 	if paired && msg.PollReplyReceipts {
 		response.RestoreReplyIDs, err = queryIDs(ctx, tx, `SELECT r.id FROM session_replies r JOIN observed_sessions s ON s.id=r.session_id
@@ -752,7 +753,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 			if err != nil {
 				return response, err
 			}
-			return response, tx.Commit()
+			return response, batch.commit(tx)
 		}
 	}
 	if msg.PollDesktopDecision {
@@ -780,7 +781,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 			return response, err
 		}
 	}
-	return response, tx.Commit()
+	return response, batch.commit(tx)
 }
 
 func applyWorkerEvent(ctx context.Context, tx *sql.Tx, device string, e protocol.Event) error {

@@ -12,9 +12,10 @@ import { useDesktopNotifications } from "./DesktopNotifications";
 import type { ComposerDraft, ComposerFile } from "./composerDraft";
 import DictationButton from "./DictationButton";
 import { HubPasswordDialog } from "./HubPassword";
+import { HubSwitchAction } from "./HubSwitch";
 import { label, language, t, useLanguage } from "./i18n";
 import { allSpacesId, defaultSpaceId, pairURL, webPairURL, type SessionRoute } from "./links";
-import { useTimeline, type HubLive } from "./live";
+import { temporaryReadFailure, useTimeline, type HubLive, type ReadHealth } from "./live";
 import { useReplyDraft } from "./useReplyDraft";
 import { LoginSessionsDialog } from "./LoginSessions";
 import { LoadMore, useListPagination } from "./ListPagination";
@@ -78,8 +79,9 @@ function OverviewRetry({ section, fault, switchHub, switchLabel }: {
       <Text style={common.muted}>{status}</Text>
     </View>
     {retryNow && <Action compact label={t("overviewNow")} disabled={switching} onPress={retryNow} />}
-    {seconds >= 30 && switchHub && switchLabel && <Action compact label={switchLabel} disabled={switching} onPress={() => {
+    {(seconds >= 30 || attempt >= 2) && switchHub && switchLabel && <Action label={switching ? label("正在切换…") : switchLabel} disabled={switching} onPress={() => {
       setSwitching(true);
+      setSwitchError("");
       switchHub().catch((error) => setSwitchError(errorMessage(error))).finally(() => setSwitching(false));
     }} />}
     {!!switchError && <Text style={common.muted}>{switchError}</Text>}
@@ -177,7 +179,7 @@ function sessionTime(timestamp: number) {
 type DashboardProps = {
   api: API; profile: Profile; route: SessionRoute | null; onRoute: (route: SessionRoute | null) => void;
   active: boolean; onExpired: () => void; onLogout: () => Promise<void>;
-  hubLive?: HubLive; onReadHealth?: (healthy: boolean) => void;
+  hubLive?: HubLive; onReadHealth?: ReadHealth; onComposing?: (value: boolean) => void;
   onSwitchHub?: (route: SessionRoute | null) => Promise<void>;
 };
 
@@ -201,7 +203,7 @@ export default function Dashboard(props: DashboardProps) {
   </>;
 }
 
-function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, replyOutbox, spaces, openSpaces }: DashboardProps & {
+function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, onComposing, replyOutbox, spaces, openSpaces }: DashboardProps & {
   replyOutbox: ReplyOutbox; spaces: ReturnType<typeof useSpaces>; openSpaces: (panel: SpacePanel) => void;
 }) {
   const spaceId = spaces.legacy || spaces.item?.id === allSpacesId ? undefined : spaces.item?.id;
@@ -283,6 +285,10 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   const refreshSummary = useRef<(() => void) | null>(null);
   const watchOverview = hubLive?.watchOverview;
   const failures = useRef(new Map<OverviewSection, number>());
+  useEffect(() => () => {
+    onReadHealth?.("sessions", true);
+    onReadHealth?.("acceptances", true);
+  }, [onReadHealth]);
   useEffect(() => {
     if (!active && !desktopAlertsEnabled) return;
     const request = new AbortController();
@@ -291,8 +297,6 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
     const wake = new Map<string, () => void>();
     const pending = new Set<OverviewSection>();
     const dirty = new Set<OverviewSection>();
-    const updateReadHealth = () => onReadHealth?.((failures.current.get("sessions") ?? 0) < 2 &&
-      (failures.current.get("acceptances") ?? 0) < 2);
     const unsubscribe = watchOverview?.((sections) => {
       for (const section of sections) wake.get(section)?.();
       if (sections.includes("sessions")) refreshSummary.current?.();
@@ -333,7 +337,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
         apply(value);
         failures.current.delete(section);
         if (section === "sessions" || section === "acceptances") {
-          updateReadHealth();
+          onReadHealth?.(section, true);
         }
         setFaults((previous) => previous[section] ? { ...previous, [section]: undefined } : previous);
       } catch (error) {
@@ -352,8 +356,9 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
         }
         const count = (failures.current.get(section) ?? 0) + 1;
         failures.current.set(section, count);
-        if ((section === "sessions" || section === "acceptances") && count >= 2 &&
-          (error instanceof RequestTimeoutError || error instanceof APIError && error.status >= 500)) onReadHealth?.(false);
+        if (section === "sessions" || section === "acceptances") {
+          onReadHealth?.(section, !temporaryReadFailure(error));
+        }
         const fault = error instanceof Error ? error : new Error(errorMessage(error));
         pending.delete(section);
         dirty.delete(section);
@@ -385,7 +390,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       if (section === "sessions" ? pollRecent : pollAcceptances) continue;
       if (failures.current.delete(section)) {
         setFaults((previous) => ({ ...previous, [section]: undefined }));
-        updateReadHealth();
+        onReadHealth?.(section, true);
       }
     }
     if (pollRecent) void poll("sessions", (_, signal) => readRecent(undefined, signal), updateRecent);
@@ -501,7 +506,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
         const item = await timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.summary(routeId, signal));
         if (!request.signal.aborted && item.id === routeId) {
           if (failed) {
-            if (mobileDetail && failed >= 2) onReadHealth?.(true);
+            onReadHealth?.("summary", true);
             failed = 0;
             setSlowSummary(undefined);
           }
@@ -510,11 +515,15 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
         }
       } catch (error) {
         if (request.signal.aborted) return;
-        if (error instanceof RequestTimeoutError || (error instanceof APIError && error.status >= 500)) {
+        if (temporaryReadFailure(error)) {
           failed++;
           setSlowSummary(routeId);
-          if (mobileDetail && failed >= 2) onReadHealth?.(false);
+          onReadHealth?.("summary", false);
           delay = Math.min(15000, 1000 * 2 ** Math.min(failed - 1, 4));
+        } else {
+          onReadHealth?.("summary", true);
+          failed = 0;
+          setSlowSummary(undefined);
         }
         if (error instanceof APIError) {
           if (error.status === 401) { expired.current(); return; }
@@ -538,9 +547,9 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       refreshSummary.current = null;
       request.abort();
       clearTimeout(timer);
-      if (mobileDetail && failed >= 2) onReadHealth?.(true);
+      onReadHealth?.("summary", true);
     };
-  }, [api, needsSummary, routeId, sessionDeleted, watchOverview, connectedAt, mobileDetail, onReadHealth]);
+  }, [api, needsSummary, routeId, sessionDeleted, watchOverview, connectedAt, onReadHealth]);
 
   const select = (sessionId: string, approvalId?: string) => {
     setTab("sessions");
@@ -620,6 +629,10 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
     <Text style={styles.scopeValue} numberOfLines={1}>{currentSpace}</Text>
     <Text accessible={false} style={common.muted}>⌄</Text>
   </Pressable>;
+  const switchLabel = label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub");
+  const recoverySwitch = onSwitchHub && (hubStatus === "offline" || (!spaces.item && spaces.error) ||
+    (detail && slowSummary === detail.sessionId)) ?
+    <HubSwitchAction title={switchLabel} onSwitch={() => onSwitchHub(route)} /> : null;
   function sectionStatus(key: OverviewSection, hasRows: boolean) {
     const fault = faults[key];
     if (!fault || (!active && !desktopAlertsEnabled)) return null;
@@ -627,8 +640,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
     const transient = error instanceof RequestTimeoutError || (error instanceof APIError && error.status >= 500);
     if (transient && hasRows && attempt < 2) return null;
     return <OverviewRetry section={label(overviewSections[key])} fault={fault}
-      switchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
-      switchLabel={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")} />;
+      switchHub={!recoverySwitch && onSwitchHub ? () => onSwitchHub(route) : undefined} switchLabel={switchLabel} />;
   }
 
   // Keep both the inbox and the session dialog in sync until the next Hub poll.
@@ -703,6 +715,10 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       </View>}
 
       {!!feedback && <View style={styles.banner}><Notice message={feedback} /></View>}
+      {recoverySwitch && <View style={[common.row, styles.banner]}>
+        <Text style={common.muted}>{label(profile.hubPair?.node === "home" ? "主 Hub" : "备用 Hub")} · {label(hubStatus === "offline" ? "Hub 重连中" : "正在连接 Hub…")}</Text>
+        {recoverySwitch}
+      </View>}
       {!spaces.item ? <View style={styles.page}>
         <Notice message={spaces.error ? spaceError(spaces.error) : t(spaces.list ? "spaceSyncing" : "spacesLoading")} danger={!!spaces.error} />
         {!wide && !!spaces.list && switchSpace}
@@ -791,6 +807,8 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
             close={closeDetail} open={select} openAcceptance={() => setAcceptanceID(session.reference)} />
         ) : (
           <SessionDetail key={detail.sessionId} api={api} session={session} id={detail.sessionId} approvalId={detail.approvalId} devices={devices}
+            onReadHealth={onReadHealth} onComposing={onComposing} switchLabel={switchLabel}
+            switchHub={!recoverySwitch && onSwitchHub ? () => onSwitchHub(detail) : undefined}
             approvals={approvals.filter((a) => a.sessionId === detail.sessionId)} onAnswerQueued={answerQueued} active={active} onExpired={onExpired}
             hubLive={hubLive} presenceKnown={presenceKnown}
             replyOutbox={replyOutbox} onDeleted={sessionDeleted} managedFollowups={!!profile.managedFollowups}
@@ -919,9 +937,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       {panel === "desktop-link" && <CodeDialog api={api} desktop publicOrigin={profile.mobileWebOrigin} close={() => setPanel(null)} />}
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
-      {panel === "skills" && <Dialog title="技能与同步" maxWidth={760} close={() => setPanel("settings")}>
-        <Skills api={api} devices={pairedDevices} />
-      </Dialog>}
+      {panel === "skills" && <Skills api={api} close={() => setPanel("settings")} />}
       {panel === "settings" && <SettingsDialog onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
         desktopNotifications={desktopNotifications} close={() => setPanel(null)}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
@@ -1029,7 +1045,7 @@ function captureWebTimelinePosition(view: ComponentRef<typeof ScrollView>) {
   };
 }
 
-function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch }: {
+function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch, onReadHealth, onComposing, switchHub, switchLabel }: {
   api: API; session: Session | undefined; id: string; approvalId?: string; devices: Device[]; approvals: Approval[];
   onAnswerQueued: (approval: Approval) => void;
   otherApproval?: Approval; openApproval: (approval: Approval) => void;
@@ -1038,17 +1054,25 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   dispatchEnabled: boolean; onDispatch?: () => void;
   replyOutbox: ReplyOutbox; onDeleted: (id: string) => void;
   hubLive?: HubLive; presenceKnown: boolean;
+  onReadHealth?: ReadHealth; onComposing?: (value: boolean) => void; switchHub?: () => Promise<void>; switchLabel: string;
 }) {
   const peerOnline = !!session && !session.online && !!devices.find((device) => device.id === session.deviceId)?.peerOnline;
   const { width } = useWindowDimensions();
   const mobile = width < 900;
-  const timeline = useTimeline(api, id, active, onExpired, hubLive);
+  const timeline = useTimeline(api, id, active, onExpired, hubLive, onReadHealth);
   const { items: events, status: live } = timeline;
   const composer = useReplyDraft(replyOutbox.draftScope, id);
   const { text, files: draft, model, reasoningEffort } = composer.draft;
   const { setText } = composer;
   const [detailTab, setDetailTab] = useState<typeof detailTabs[number]["id"]>("chat");
   const [busy, setBusy] = useState(false);
+  // Web drafts and pending uploads belong to the current origin. Never move
+  // a reply to another Hub while the user is composing or sending it.
+  const composing = busy || !!text || draft.length > 0;
+  useEffect(() => {
+    onComposing?.(composing);
+    return () => onComposing?.(false);
+  }, [onComposing, composing]);
   const [stopConfirm, setStopConfirm] = useState("");
   const [stopSending, setStopSending] = useState(false);
   const [stopError, setStopError] = useState("");
@@ -1639,11 +1663,12 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
           </View>}
         </View>}
         {!events.length && (timeline.slowSince && !timeline.loaded
-          ? <OverviewRetry section={t("recentMessages")} fault={{ attempt: 0,
+          ? <OverviewRetry section={t("recentMessages")} switchHub={switchHub} switchLabel={switchLabel} fault={{ attempt: 0,
             progress: { started: timeline.slowSince, retryNow: timeline.retryLoad } }} />
           : timeline.loadFailed ? <View style={common.row}>
           <Empty text={label("最近消息暂未加载，正在重试")} />
           <Action label={label("重新加载消息")} onPress={timeline.retryLoad} />
+          {switchHub && <HubSwitchAction title={switchLabel} onSwitch={switchHub} />}
         </View> : <Empty text={timeline.loaded ? label("还没有会话消息。") : label("正在加载最近消息…")} />)}
         <Conversation api={api} sessionId={id} agent={session?.agent} events={groups} approvalId={approvalId} sendRecords={sendRecords} queuedLabel={queuedLabel}
           recover={(event, stage, detail) =>

@@ -116,7 +116,7 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
       {latency && <View style={styles.options}><HubLatency origin={api.origin} hubPair={profile.hubPair} /></View>}
     </View>
     <View style={styles.group}>
-      <SettingsRow title="技能与同步" value="目录设置" onPress={onSkills} />
+      <SettingsRow title="技能中心" value="Worker 目录与同步" onPress={onSkills} />
       {!!onSpaces && <SettingsRow title={t("manageSpaces")} onPress={onSpaces} />}
       {!!onSwitchHub &&
         <SettingsRow title={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")}

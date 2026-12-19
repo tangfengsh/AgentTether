@@ -61,7 +61,17 @@ self.addEventListener("message", (event) => {
     }
     if (![...urls].some((url) => url.includes("/_expo/static/") && url.endsWith(".js"))) return;
     const cache = await caches.open(launcherCache);
-    await cache.addAll([...urls].map((url) => new Request(url, { credentials: "omit", cache: "reload" })));
+    // The Expo bundle is content-addressed. Updating the offline launcher
+    // must not download it again every time a paired client reconnects.
+    const refresh = [];
+    for (const url of urls) {
+      const immutable = new URL(url).pathname.startsWith("/_expo/static/");
+      if (immutable && await cache.match(url)) continue;
+      // On first pairing the browser just loaded this content hash. Reuse
+      // its HTTP cache when filling the separate offline launcher cache.
+      refresh.push(new Request(url, { credentials: "omit", cache: immutable ? "force-cache" : "reload" }));
+    }
+    await cache.addAll(refresh);
     await cache.put(launcherKey, response);
     for (const request of await cache.keys()) {
       if (request.url !== launcherKey && !urls.has(request.url)) await cache.delete(request);

@@ -39,8 +39,9 @@ func TestSkillManagement(t *testing.T) {
 			t.Fatalf("got %d: %s", w.Code, w.Body.String())
 		}
 	}
-	restore := `{"Action":"restore","Revision":1,"Base":2}`
-	post(restore, 204)
+	post(`{"Action":"restore","Revision":1,"Base":2}`, 400)
+	restore := `{"Action":"restore","Name":"demo","Revision":1,"Base":2}`
+	post(restore, 200)
 	post(restore, 409)
 	tx, e := s.reader().BeginTx(ctx, nil)
 	if e != nil {
@@ -54,12 +55,15 @@ func TestSkillManagement(t *testing.T) {
 	s.mergeSkillReports(map[string]skillReport{"a": {Seen: time.Now().UnixMilli()}})
 	post(`{"Action":"setup","Device":"a","Folder":"../outside"}`, 400)
 	post(`{"Action":"relocate","Device":"a","Folder":"Shared","Previous":"old"}`, 409)
-	s.mergeSkillReports(map[string]skillReport{"second": {Seen: time.Now().UnixMilli(), SkillStatus: protocol.SkillStatus{Directory: "old", BaseDir: "/shared"}}})
+	post(`{"Action":"setup","Device":"a","Folder":"Shared"}`, 409)
+	s.mergeSkillReports(map[string]skillReport{"second": {Seen: time.Now().UnixMilli(), SkillStatus: protocol.SkillStatus{Directory: "old", BaseDir: "/shared", Center: true}}})
 	post(`{"Action":"relocate","Device":"second","Folder":"New","Previous":"old"}`, 200)
 	if c := s.skillReports["second"].Command; c.Action != "relocate" || c.Previous != "old" || c.Folder != "New" {
 		t.Fatal(c)
 	}
-	post(`{"Action":"pause","Device":"a"}`, 200)
+	s.mergeSkillReports(map[string]skillReport{"a": {Seen: time.Now().UnixMilli() + 1, SkillStatus: protocol.SkillStatus{Center: true}}})
+	post(`{"Action":"sync","Device":"a"}`, 409)
+	post(`{"Action":"setup","Device":"a","Folder":"Shared"}`, 200)
 	stale := s.skillReports["a"]
 	ack := stale
 	ack.Seen++

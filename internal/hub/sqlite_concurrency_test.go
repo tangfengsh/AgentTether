@@ -172,3 +172,115 @@ func TestModelRefreshSuppressesRedundantWrites(t *testing.T) {
 	}
 	save("Updated", 1)
 }
+
+func TestPassiveCheckpointDoesNotQueueBehindApplicationWriter(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "checkpoint with spaces.db"), "https://hub.example.test", protocol.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	var durability int
+	if err := s.db.QueryRow("PRAGMA synchronous").Scan(&durability); err != nil {
+		t.Fatal(err)
+	}
+	run, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); s.RunCheckpoints(run) }()
+	defer func() { stop(); <-done }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var pages int
+		if err := s.db.QueryRow("PRAGMA wal_autocheckpoint").Scan(&pages); err != nil {
+			t.Fatal(err)
+		}
+		if pages == 8192 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("maintenance did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	var after int
+	if err := s.db.QueryRow("PRAGMA synchronous").Scan(&after); err != nil || after != durability {
+		t.Fatalf("durability %v -> %v, %v", durability, after, err)
+	}
+	if _, err := s.db.Exec("CREATE TABLE checkpoint_example (n INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO checkpoint_example VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	check, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := s.checkpoint(check); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.reader().QueryRowContext(check, "SELECT COUNT(*) FROM checkpoint_example").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("read uncommitted row count %d: %v", n, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkpoint(check); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reader().QueryRowContext(check, "SELECT COUNT(*) FROM checkpoint_example").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("committed row count %d: %v", n, err)
+	}
+}
+
+func TestSQLiteWriterReconnectRetainsSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub cache #1.db")
+	s, err := New(path, "https://hub.example.test", protocol.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Drop the idle physical connection as database/sql can do on cancellation.
+	s.db.SetMaxIdleConns(0)
+	s.db.SetMaxIdleConns(1)
+	for _, check := range []struct {
+		name string
+		want int
+	}{{"cache_size", -32768}, {"busy_timeout", 5000}, {"foreign_keys", 1}, {"wal_autocheckpoint", 8192}} {
+		var got int
+		if err := s.db.QueryRow("PRAGMA " + check.name).Scan(&got); err != nil || got != check.want {
+			t.Errorf("reopened writer %s=%d, want %d: %v", check.name, got, check.want, err)
+		}
+	}
+}
+
+func TestSQLiteBatchTimingAcrossReplicaExchange(t *testing.T) {
+	office, home := newReplicaPair(t)
+	batch := &sqliteBatchTiming{Items: 7}
+	tx, finish, err := home.beginSQLiteBatch(t.Context(), "cluster_apply", batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if err := batch.commit(tx); err != nil || batch.CommitMS == nil {
+		t.Fatalf("missing commit timing: %v", err)
+	}
+	ms := int64(732)
+	batch.CommitMS = &ms
+	home.lastSlowSQLiteWrite.Store(&slowSQLiteWrite{At: 5, Operation: "cluster_apply", HeldMS: 940, WaitMS: 8, Batch: batch})
+	message, err := home.readReplicaExchange(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.SlowSQLiteWrite == nil || message.SlowSQLiteWrite.detail() != " items=7 apply_ms=208 commit_ms=732" {
+		t.Fatalf("missing phase timing in authenticated replica message: %+v", message.SlowSQLiteWrite)
+	}
+	office.logPeerSQLiteWrite(message.SlowSQLiteWrite)
+	if office.cluster.peerSQLiteWriteAt.Load() != 5 {
+		t.Fatal("peer did not accept slow batch timing")
+	}
+}

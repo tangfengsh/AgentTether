@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -30,6 +31,8 @@ type Server struct {
 	readDB                 *sql.DB
 	sessionReadDB          *sql.DB
 	overviewDB, timelineDB *sql.DB
+	checkpointDB           *sql.DB
+	storage                sqliteStorage
 	overview               overviewState
 	lastSlowRead           atomic.Pointer[slowRead]
 	activity               sync.Map
@@ -61,6 +64,7 @@ type Server struct {
 	mu                 sync.Mutex
 	skillReports       map[string]skillReport
 	online             map[string]*websocket.Conn
+	workerSeen         map[string]int64
 	workerConnections  map[string]string
 	codexServices      map[string]protocol.CodexService
 	codexRuntimes      map[string]protocol.CodexRuntime
@@ -101,7 +105,7 @@ func New(path, origin, adminToken string) (*Server, error) {
 		}
 	}
 	s := &Server{db: db, readDB: readDB, sessionReadDB: sessionReadDB, origin: origin, adminKey: sha256.Sum256([]byte(adminToken)),
-		online: make(map[string]*websocket.Conn), workerConnections: make(map[string]string), handshake: make(chan struct{}, 32),
+		online: make(map[string]*websocket.Conn), workerSeen: make(map[string]int64), workerConnections: make(map[string]string), handshake: make(chan struct{}, 32),
 		codexServices:      make(map[string]protocol.CodexService),
 		codexRuntimes:      make(map[string]protocol.CodexRuntime),
 		projectFolderReads: make(map[string]*queuedProjectFolderRead), workerLocalReports: make(map[string]reportCapabilities),
@@ -112,12 +116,16 @@ func New(path, origin, adminToken string) (*Server, error) {
 		}}
 
 	if readDB != nil {
+		s.storage.init(path)
 		if s.overviewDB, err = openReadStore(path, 2); err == nil {
 			s.timelineDB, err = openReadStore(path, 2)
 		}
+		if err == nil {
+			s.checkpointDB, err = openFilePool(path, 1, "rw")
+		}
 		if err != nil {
 			_ = s.Close()
-			return nil, fmt.Errorf("open isolated Hub readers: %w", err)
+			return nil, fmt.Errorf("open isolated Hub connections: %w", err)
 		}
 	}
 	return s, nil
@@ -140,7 +148,7 @@ func (s *Server) Close() error {
 		_ = s.primaryUpdates.root.Close()
 	}
 	var err error
-	for _, pool := range []*sql.DB{s.overviewDB, s.timelineDB} {
+	for _, pool := range []*sql.DB{s.overviewDB, s.timelineDB, s.checkpointDB} {
 		if pool != nil {
 			err = errors.Join(err, pool.Close())
 		}
@@ -195,11 +203,29 @@ func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func write(w http.ResponseWriter, status int, body any) {
+	writeJSON(w, status, w, body)
+}
+
+// Only compress successful session lists and timelines. Keep authentication,
+// handoff codes and error responses out of the compressed representation.
+func writeSessionPage(w http.ResponseWriter, r *http.Request, body any) {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !acceptsGzip(r) {
+		write(w, http.StatusOK, body)
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	out, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	defer out.Close()
+	writeJSON(w, http.StatusOK, out, body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, out io.Writer, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_ = json.NewEncoder(out).Encode(body)
 }
 
 func fail(w http.ResponseWriter, status int, message string) {
@@ -280,6 +306,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	for i := range devices {
+		if !devices[i].Revoked {
+			devices[i].LastSeen = max(devices[i].LastSeen, s.workerSeen[devices[i].ID])
+		}
 		devices[i].Online = !devices[i].Revoked && s.online[devices[i].ID] != nil
 		devices[i].Standby = !devices[i].Revoked && s.workerOnStandby(devices[i].ID)
 		devices[i].PeerOnline = !devices[i].Revoked && s.workerOnlineOnPeer(devices[i].ID)
@@ -348,6 +377,7 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	if conn := s.online[id]; conn != nil {
 		s.presenceChanged()
 		delete(s.online, id)
+		delete(s.workerSeen, id)
 		delete(s.workerConnections, id)
 		delete(s.codexServices, id)
 		delete(s.codexRuntimes, id)
@@ -412,6 +442,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 			_ = previous.CloseNow()
 		}
 		s.online[auth.DeviceID] = conn
+		delete(s.workerSeen, auth.DeviceID)
 		s.workerConnections[auth.DeviceID] = connection
 		s.workerLocalReports[auth.DeviceID] = reportCapabilities{
 			shared: auth.LocalReports, fromMessage: auth.MessageReports, lan: auth.LANReports, sessionFiles: auth.SessionFiles,
@@ -594,6 +625,13 @@ func updatePresence(ctx context.Context, db interface {
 }
 
 func (s *Server) recordHeartbeat(ctx context.Context, id string, conn *websocket.Conn, projects []byte, agents *[]string) error {
+	return s.heartbeatAt(ctx, id, conn, projects, agents, time.Now().Unix())
+}
+
+// Keep the last contact time live in memory. Persist it on a minute boundary
+// relative to the last write, on project changes and on disconnect. Worker
+// registration, capability changes and event receipts are still synchronous.
+func (s *Server) heartbeatAt(ctx context.Context, id string, conn *websocket.Conn, projects []byte, agents *[]string, now int64) error {
 	s.workerMu.Lock()
 	defer s.workerMu.Unlock()
 	s.mu.Lock()
@@ -604,12 +642,16 @@ func (s *Server) recordHeartbeat(ctx context.Context, id string, conn *websocket
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	tx, finish, err := s.beginSQLiteWrite(ctx, "worker_heartbeat")
+	batch := &sqliteBatchTiming{}
+	tx, finish, err := s.beginSQLiteBatch(ctx, "worker_heartbeat", batch)
 	if err != nil {
 		return err
 	}
 	defer finish()
-	if err := updatePresence(ctx, tx, id, projects); err != nil {
+	presence, err := tx.ExecContext(ctx, `UPDATE devices SET last_seen=?1,projects=?2
+		WHERE id=?3 AND revoked=0 AND (last_seen<=?1-60 OR last_seen>?1 OR projects<>?2)`,
+		now, string(projects), id)
+	if err != nil {
 		return err
 	}
 	if agents != nil {
@@ -617,15 +659,26 @@ func (s *Server) recordHeartbeat(ctx context.Context, id string, conn *websocket
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := batch.commit(tx); err != nil {
+		return err
+	}
+	s.storage.beats.Add(1)
+	if rows, _ := presence.RowsAffected(); rows > 0 {
+		s.storage.persisted.Add(1)
+	}
+	s.mu.Lock()
+	s.workerSeen[id] = now
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *Server) disconnect(id string, conn *websocket.Conn) {
 	s.workerMu.Lock()
-	defer s.workerMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var seen int64
 	if s.online[id] == conn {
+		seen = s.workerSeen[id]
+		delete(s.workerSeen, id)
 		s.presenceChanged()
 		delete(s.online, id)
 		delete(s.workerConnections, id)
@@ -633,5 +686,16 @@ func (s *Server) disconnect(id string, conn *websocket.Conn) {
 		delete(s.codexRuntimes, id)
 		delete(s.workerLocalReports, id)
 		delete(s.workerSessionDiffs, id)
+	}
+	s.mu.Unlock()
+	s.workerMu.Unlock()
+	if seen > 0 {
+		// A replacement can already be online. Never overwrite its newer
+		// timestamp or hold either presence lock while waiting for SQLite.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := s.db.ExecContext(ctx, "UPDATE devices SET last_seen=?1 WHERE id=?2 AND revoked=0 AND last_seen<?1", seen, id); err != nil && ctx.Err() == nil {
+			log.Printf("persist disconnected Worker presence: %v", err)
+		}
 	}
 }
