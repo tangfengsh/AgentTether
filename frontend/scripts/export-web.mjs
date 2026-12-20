@@ -23,13 +23,18 @@ for (const file of await readdir(scripts)) {
 
 const filename = "dist/index.html";
 const html = await readFile(filename, "utf8");
+// Ship the standby bootstrap with the small, parser-blocking theme script
+// so that a cold start doesn't need another round trip through the relay.
+const launch = await readFile("scripts/standby-launch.js", "utf8");
+const theme = await readFile("public/appearance.js", "utf8");
+await writeFile("dist/appearance.js", launch + "\n" + theme);
 const viewport = '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">';
 const withViewport = /<meta[^>]*name=["']viewport["'][^>]*>/i.test(html)
   ? html.replace(/<meta[^>]*name=["']viewport["'][^>]*>/i, viewport)
   : html.replace("</head>", `${viewport}</head>`);
 await writeFile(filename, withViewport
   .replace(/<html(?![^>]*\blang=)([^>]*)>/i, '<html lang="en"$1>')
-  .replace("</head>", '<meta name="theme-color" content="#f4f6f2"><script src="/appearance.js"></script><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/app.css?v=4"></head>'));
+  .replace("</head>", '<meta name="theme-color" content="#f4f6f2"><script src="/appearance.js?v=2"></script><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/app.css?v=4"></head>'));
 
 // These readers run only inside a sandboxed report, outside the app bundle.
 const { build } = await import("esbuild");

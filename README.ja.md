@@ -138,4 +138,6 @@ Hub と Worker を更新し、スマートフォンまたはデスクトップ�
 
 各 Hub は独自の SQLite データベースを持ち、セッション、添付ファイル、タスクと受領状況を同期します。新しい Hub に障害が起きた場合、既存の Hub が接続可能な Worker を引き継ぎます。
 
+Windows にネイティブ版のプライマリ Hub をインストール済みの場合は、展開したデュアル Hub パッケージのフォルダーで管理者として `.\Install-Primary-Hub.cmd -UpgradeOnly -DatabaseOnSystemDrive` を実行できます。プライマリ Hub を一時停止し、SQLite データベースだけをローカルの NTFS システムドライブ上の Program Files に移します。プログラム、設定ファイル、ログの場所は変わりません。以降の更新では `hub.env` の `AGENTTETHER_DB` が指すデータベースを使い、復元用に前のコピーを残します。
+
 登録済みの Worker は同期されます。新しい Worker の招待は、ペアリングする Hub で発行します。 [インストール手順](README.md#dual-hub-high-availability)

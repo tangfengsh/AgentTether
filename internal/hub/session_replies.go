@@ -27,6 +27,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_pending_session_reply ON session_replies(s
 	WHERE state IN ('queued','sending');
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_local_delivery ON session_replies(session_id)
 	WHERE state IN ('queued','sending','received');
+CREATE INDEX IF NOT EXISTS session_reply_receipts ON session_replies(expires_at DESC,id,session_id)
+	WHERE state IN ('sending','received','accepted','unknown');
 CREATE TABLE IF NOT EXISTS session_reply_steers (
 	reply_id TEXT PRIMARY KEY REFERENCES session_replies(id),
 	turn_id TEXT NOT NULL
@@ -353,14 +355,17 @@ func takeSessionReplyMode(ctx context.Context, tx *sql.Tx, device string, inbox,
 	if paired {
 		ready = " AND EXISTS(SELECT 1 FROM hub_pair_reply_ready WHERE reply_id=r.id)"
 	}
+	// Drive the join from the small pending index. Without the explicit
+	// predicate SQLite can walk every historical reply for the lease OR.
 	err := tx.QueryRowContext(ctx, `SELECT r.id,s.native_id,r.project_id,r.body,r.expires_at,COALESCE(m.model,''), `+observedAgent+`, st.turn_id,COALESCE(p.inbox_required,0),COALESCE(h.allowed,0)
-		FROM session_replies r JOIN observed_sessions s ON s.id=r.session_id
+		FROM session_replies r INDEXED BY one_pending_session_reply CROSS JOIN observed_sessions s ON s.id=r.session_id
 		JOIN app_sessions a ON a.id=r.issuer_id
 		LEFT JOIN session_reply_models m ON m.reply_id=r.id
 		LEFT JOIN session_reply_steers st ON st.reply_id=r.id
 		LEFT JOIN session_reply_progress p ON p.reply_id=r.id
 		LEFT JOIN claude_reply_handoffs h ON h.reply_id=r.id
-		WHERE s.device_id=? AND ((r.state='queued' AND COALESCE(p.lease_until,0)<=?3) OR (?2 AND r.state='sending' AND p.lease_until>0 AND p.lease_until<=?3)) AND s.project_id=r.project_id AND
+		WHERE r.state IN ('queued','sending') AND s.device_id=?
+		AND ((r.state='queued' AND COALESCE(p.lease_until,0)<=?3) OR (?2 AND r.state='sending' AND p.lease_until>0 AND p.lease_until<=?3)) AND s.project_id=r.project_id AND
 		(a.expires_at=0 OR a.expires_at>?) AND (? OR COALESCE(p.inbox_required,0)=0)
 		AND (r.state<>'queued' OR COALESCE(p.inbox_required,0)=0 OR st.reply_id IS NOT NULL
 			OR s.status IN ('idle','ended') OR (`+observedAgent+`='claude-code' AND `+legacyClaudeExit+`))

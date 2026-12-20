@@ -18,14 +18,33 @@ type slowSQLiteWrite struct {
 	Batch     *sqliteBatchTiming `json:"batch,omitempty"`
 }
 
-// Only counts and timings cross the pair connection. A nil CommitMS
+// Only counts, fixed phase names and timings cross the pair connection. A nil CommitMS
 // distinguishes an early rollback from a fast commit.
 type sqliteBatchTiming struct {
 	Items    int    `json:"items"`
 	CommitMS *int64 `json:"commitMs,omitempty"`
+	Slowest  string `json:"slowest,omitempty"`
+	PhaseMS  int64  `json:"phaseMs,omitempty"`
+	phase    string
+	since    time.Time
+}
+
+// Retain only the longest application phase. End it before timing the
+// commit so a blocked flush cannot be attributed to the final query.
+func (b *sqliteBatchTiming) enter(phase string) {
+	now := time.Now()
+	if b.phase != "" {
+		if elapsed := now.Sub(b.since).Milliseconds(); elapsed > b.PhaseMS {
+			b.Slowest, b.PhaseMS = b.phase, elapsed
+		}
+	}
+	b.phase, b.since = phase, now
 }
 
 func (b *sqliteBatchTiming) commit(tx *sql.Tx) error {
+	if b.phase != "" {
+		b.enter("")
+	}
 	start := time.Now()
 	err := tx.Commit()
 	elapsed := time.Since(start).Milliseconds()
@@ -37,14 +56,23 @@ func (s *slowSQLiteWrite) detail() string {
 	if s.Batch == nil || s.Batch.Items < 0 {
 		return ""
 	}
-	if s.Batch.CommitMS == nil {
-		return fmt.Sprintf(" items=%d commit=not_attempted", s.Batch.Items)
+	apply := s.HeldMS
+	detail := fmt.Sprintf(" items=%d commit=not_attempted", s.Batch.Items)
+	if s.Batch.CommitMS != nil {
+		commit := *s.Batch.CommitMS
+		if commit < 0 || commit > s.HeldMS {
+			return ""
+		}
+		apply -= commit
+		detail = fmt.Sprintf(" items=%d apply_ms=%d commit_ms=%d", s.Batch.Items, apply, commit)
 	}
-	commit := *s.Batch.CommitMS
-	if commit < 0 || commit > s.HeldMS {
-		return ""
+	if s.Operation == "worker_sync" && s.Batch.PhaseMS > 0 && s.Batch.PhaseMS <= apply {
+		switch s.Batch.Slowest {
+		case "capabilities", "receipts", "events", "reconcile", "dispatch", "poll", "reply":
+			detail += fmt.Sprintf(" slowest=%s phase_ms=%d", s.Batch.Slowest, s.Batch.PhaseMS)
+		}
 	}
-	return fmt.Sprintf(" items=%d apply_ms=%d commit_ms=%d", s.Batch.Items, s.HeldMS-commit, commit)
+	return detail
 }
 
 // Measure time waiting for the writer separately from time holding it. Neither
@@ -61,6 +89,9 @@ func (s *Server) beginSQLiteBatch(ctx context.Context, operation string, batch *
 	}
 	acquired := time.Now()
 	return tx, func() {
+		if batch != nil && batch.phase != "" {
+			batch.enter("")
+		}
 		_ = tx.Rollback()
 		wait, held := acquired.Sub(start), time.Since(acquired)
 		if held < slowSQLiteWriteThreshold && wait < slowSQLiteWriteThreshold {

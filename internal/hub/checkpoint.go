@@ -2,11 +2,14 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"agenttether/internal/protocol"
 )
 
 type sqliteStorage struct {
@@ -18,15 +21,51 @@ type sqliteStorage struct {
 // Only the Windows drive letter and aggregate counters can cross the
 // authenticated Hub pair link. Do not send a database path or share name.
 type sqliteCheckpoint struct {
-	At        int64  `json:"at"`
-	Drive     string `json:"drive,omitempty"`
-	ElapsedMS int64  `json:"elapsedMs"`
-	Frames    int    `json:"frames"`
-	Copied    int    `json:"copied"`
-	Busy      int    `json:"busy"`
-	Beats     uint64 `json:"beats"`
-	Persisted uint64 `json:"persisted"`
-	Batched   uint64 `json:"batched"`
+	At        int64               `json:"at"`
+	Drive     string              `json:"drive,omitempty"`
+	ElapsedMS int64               `json:"elapsedMs"`
+	Frames    int                 `json:"frames"`
+	Copied    int                 `json:"copied"`
+	Busy      int                 `json:"busy"`
+	Beats     uint64              `json:"beats"`
+	Persisted uint64              `json:"persisted"`
+	Batched   uint64              `json:"batched"`
+	Pressure  *checkpointPressure `json:"pressure,omitempty"`
+}
+
+// Sample the Windows host at checkpoint time even when its Worker cannot
+// connect. Only aggregate counters go to the paired Hub. Faults include
+// soft faults, so an increase alone is not evidence of disk paging.
+type checkpointPressure struct {
+	AvailableMB uint64 `json:"availableMB"`
+	MemoryPct   uint32 `json:"memoryPct"`
+	WorkingMB   uint64 `json:"workingMB"`
+	Faults      uint32 `json:"faults"`
+	CPUPct      int    `json:"cpuPct"` // -1 before the first sampling interval
+	idle, total uint64
+}
+
+func (p *checkpointPressure) cpuSince(previous *sqliteCheckpoint) {
+	p.CPUPct = -1
+	if previous == nil || previous.Pressure == nil {
+		return
+	}
+	prev := previous.Pressure
+	if prev.total == 0 || p.total <= prev.total || p.idle < prev.idle {
+		return
+	}
+	elapsed, idle := p.total-prev.total, p.idle-prev.idle
+	if idle <= elapsed {
+		p.CPUPct = int(100 * float64(elapsed-idle) / float64(elapsed))
+	}
+}
+
+func (p *checkpointPressure) detail() string {
+	if p == nil || p.MemoryPct > 100 || p.CPUPct < -1 || p.CPUPct > 100 {
+		return ""
+	}
+	return fmt.Sprintf(" available_mb=%d memory_pct=%d hub_working_mb=%d hub_faults=%d cpu_pct=%d",
+		p.AvailableMB, p.MemoryPct, p.WorkingMB, p.Faults, p.CPUPct)
 }
 
 func driveLetter(volume string) string {
@@ -53,7 +92,7 @@ func (c *hubCluster) logPeerCheckpoint(x *sqliteCheckpoint) {
 		return
 	}
 	c.peerCheckpointAt = x.At
-	log.Printf("primary Hub SQLite checkpoint: drive=%s elapsed_ms=%d frames=%d copied=%d busy=%d heartbeats=%d persisted=%d batched_acks=%d at_ms=%d", driveLetter(x.Drive+":"), x.ElapsedMS, x.Frames, x.Copied, x.Busy, x.Beats, x.Persisted, x.Batched, x.At)
+	log.Printf("primary Hub SQLite checkpoint: drive=%s elapsed_ms=%d frames=%d copied=%d busy=%d heartbeats=%d persisted=%d batched_acks=%d%s at_ms=%d", driveLetter(x.Drive+":"), x.ElapsedMS, x.Frames, x.Copied, x.Busy, x.Beats, x.Persisted, x.Batched, x.Pressure.detail(), x.At)
 }
 
 // Rewriting the same index pages every five seconds can saturate a shared
@@ -104,6 +143,9 @@ func (s *Server) checkpoint(ctx context.Context) error {
 	x.Persisted = d.persisted.Load()
 	x.Beats = d.beats.Load()
 	x.Batched = d.batched.Load()
+	if s.cluster != nil && s.cluster.options.Node == protocol.HomeHub {
+		x.Pressure = sampleCheckpointPressure(d.last.Load())
+	}
 	d.last.Store(x)
 	if x.ElapsedMS >= slowSQLiteWriteThreshold.Milliseconds() {
 		log.Printf("slow SQLite checkpoint: elapsed_ms=%d frames=%d copied=%d busy=%d", x.ElapsedMS, x.Frames, x.Copied, x.Busy)

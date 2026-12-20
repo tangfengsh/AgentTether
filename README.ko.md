@@ -138,4 +138,6 @@ Hub와 Worker를 업데이트한 후 휴대전화나 데스크톱에서 작업 �
 
 각 Hub는 별도의 SQLite 데이터베이스를 사용하며 세션, 첨부 파일, 작업 및 수신 확인을 동기화합니다. 새 Hub가 오프라인이면 기존 Hub가 연결할 수 있는 Worker를 인계받습니다.
 
+Windows 네이티브 기본 Hub가 이미 설치되어 있다면 압축을 푼 듀얼 Hub 패키지 폴더에서 관리자 권한으로 `.\Install-Primary-Hub.cmd -UpgradeOnly -DatabaseOnSystemDrive` 명령을 실행하세요. 기본 Hub가 잠시 중지되고 SQLite 데이터베이스만 로컬 NTFS 시스템 드라이브의 Program Files로 이동합니다. 프로그램, 설정 파일과 로그의 위치는 그대로 유지됩니다. 이후 업데이트는 `hub.env`의 `AGENTTETHER_DB`가 가리키는 데이터베이스를 사용하며 복구를 위해 이전 사본을 보관합니다.
+
 기존 Worker 등록 정보는 동기화됩니다. 새 Worker는 페어링하려는 Hub에서 초대를 생성합니다. [설치 방법](README.md#dual-hub-high-availability)

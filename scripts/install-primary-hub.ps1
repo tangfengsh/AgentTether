@@ -7,6 +7,7 @@ param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
     [string] $UpdaterExpectedVersion,
     [switch] $KeepExistingPath,
+    [switch] $DatabaseOnSystemDrive,
     [ValidateRange(1, 65535)]
     [int] $PublicPort = 9001,
     [string] $ExistingHubFile,
@@ -30,7 +31,7 @@ if (-not $administrator.IsInRole([Security.Principal.WindowsBuiltInRole]::Admini
     if ($UpdaterExpectedVersion) { throw 'The scheduled updater must already run as administrator.' }
     $forward = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
     foreach ($name in $PSBoundParameters.Keys) {
-        if ($name -in @('ChooseDirectory','UpgradeOnly','KeepExistingPath') -and $PSBoundParameters[$name]) { $forward += "-$name" }
+        if ($name -in @('ChooseDirectory','UpgradeOnly','KeepExistingPath','DatabaseOnSystemDrive') -and $PSBoundParameters[$name]) { $forward += "-$name" }
         if ($name -in @('InstallDir','Domain','PublicPort','ExistingHubFile','FromDockerContainer','AdminPort','ProxyPort')) {
             $value = [string] $PSBoundParameters[$name]
             if ($name -eq 'ExistingHubFile') { $value = [IO.Path]::GetFullPath($value) }
@@ -481,7 +482,8 @@ function Assert-HubStaging([string] $Path) {
     }
 }
 
-function Prepare-HubUpdater([string] $Directory) {
+function New-PrivateHubDirectory([string] $Directory) {
+    if (Test-Path -LiteralPath $Directory) { throw 'The new private Hub directory already exists.' }
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
@@ -492,6 +494,22 @@ function Prepare-HubUpdater([string] $Directory) {
     $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
     [void][IO.Directory]::CreateDirectory($Directory, $acl)
     Assert-HubLocation $Directory $true
+}
+
+# Only the protected machine directory is an allowed second database
+# location. Never follow a custom path supplied in old settings.
+function Get-ManagedDatabaseDirectory([string] $Path, [string] $Root) {
+    $directory = [IO.Path]::GetDirectoryName($Path)
+    if (-not $directory -or [IO.Path]::GetDirectoryName($directory) -ne $Root -or
+        [IO.Path]::GetFileName($directory) -cnotmatch '^database-[a-f0-9]{32}$' -or
+        $Path -ne (Join-Path $directory 'agenttether.db')) {
+        throw 'Unexpected managed primary database path.'
+    }
+    return $directory
+}
+
+function Prepare-HubUpdater([string] $Directory) {
+    New-PrivateHubDirectory $Directory
     Copy-HubFile $source (Join-Path $Directory 'agenttether-hub.exe')
     Copy-HubFile (Join-Path $adminTls 'root.crt') (Join-Path $Directory 'root.crt')
     Write-Settings (Join-Path $Directory 'updater.env') ([ordered] @{
@@ -577,6 +595,11 @@ foreach ($bookkeepingFile in @('install.lock', 'install-location.env')) {
 $lock = [IO.File]::Open((Join-Path $controlRoot 'install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 $stage = $null
 $pin = $null
+$databasePin = $null
+$previousDatabasePin = $null
+$previousDatabaseDir = $null
+$databaseDir = $null
+$copiedPair = $null
 $bootDirectory = $null
 $backup = $null
 $published = $false
@@ -721,6 +744,11 @@ try {
     if ($current) {
         $initializing = [IO.File]::Exists((Join-Path $current 'first-start.pending'))
         $previousDB = Join-Path $current 'agenttether.db'
+        if ($saved['AGENTTETHER_PRIMARY_DB_PIN']) {
+            $previousDB = $saved['AGENTTETHER_DB']
+            $previousDatabaseDir = Get-ManagedDatabaseDirectory $previousDB $controlRoot
+            Assert-HubLocation $previousDatabaseDir $true
+        }
         if ((-not $initializing -and (-not [IO.File]::Exists($previousDB) -or -not [IO.File]::Exists((Join-Path $current 'admin-tls\authority.pem')))) -or
             $pairKey -cnotmatch '^[A-Za-z0-9_-]{43}$' -or -not $adminToken) {
             throw "Existing Hub state is incomplete at $current. Restore the original files before upgrading."
@@ -729,6 +757,31 @@ try {
             ($saved['AGENTTETHER_LOCAL_ADMIN_TLS_DIR'] -and [IO.Path]::GetFullPath($saved['AGENTTETHER_LOCAL_ADMIN_TLS_DIR']) -ne (Join-Path $current 'admin-tls'))) {
             throw 'The existing Hub uses a custom database or CA directory. Inspect the original files before upgrading.'
         }
+    }
+    if ($DatabaseOnSystemDrive -or $previousDatabaseDir) {
+        if (-not $task -or $initializing -or $FromDockerContainer -or ($DatabaseOnSystemDrive -and $current -ne $state)) {
+            throw 'Database migration requires an existing native primary Hub at its recorded installation.'
+        }
+        $volume = [IO.Path]::GetPathRoot($controlRoot)
+        if ($volume -ne [IO.Path]::GetPathRoot([Environment]::SystemDirectory)) {
+            throw 'The protected Hub control directory is not on the system drive.'
+        }
+        Assert-MountedNtfsVolume $volume.TrimEnd('\')
+        $bytes = 0L
+        foreach ($suffix in @('', '-wal', '-journal')) {
+            $file = [IO.FileInfo]::new($previousDB + $suffix)
+            if ($file.Exists) { $bytes += $file.Length }
+        }
+        if ([IO.DriveInfo]::new($volume).AvailableFreeSpace -lt (2 * $bytes + 128MB)) {
+            throw 'The system drive needs enough room for the database copy and journal recovery.'
+        }
+        # Each upgrade gets a fresh private directory. Replacing hub.env
+        # selects the new copy; restoring it selects the untouched old copy.
+        $databaseDir = Join-Path $controlRoot ('database-' + [Guid]::NewGuid().ToString('N'))
+        New-PrivateHubDirectory $databaseDir
+        $databasePin = Start-HubPin $source $databaseDir
+        $database = Join-Path $databaseDir 'agenttether.db'
+        $runtimeFiles = @('admin-tls\authority.pem','admin-tls\root.crt')
     }
     if ($saved.Count -gt 0) {
         $previousStandbyWeb = $saved['AGENTTETHER_CLUSTER_STANDBY_WEB_URL']
@@ -805,6 +858,7 @@ try {
         AGENTTETHER_LOG_FILE = Join-Path $state 'hub.log'
         AGENTTETHER_WINDOWS_WORKER_ZIP = Join-Path $state 'AgentTether-Windows-x64.zip'
     }
+    if ($databasePin) { $local['AGENTTETHER_PRIMARY_DB_PIN'] = $databasePin.Identity }
     foreach ($name in $portableSettings) { if ($saved[$name]) { $local[$name] = $saved[$name] } }
     foreach ($key in $pair.Keys) { $local[$key] = $pair[$key] }
     Write-Settings (Join-Path $stage 'hub.env') $local
@@ -847,6 +901,19 @@ try {
     foreach ($port in @($ProxyPort, $AdminPort)) { Assert-PortAvailable $port }
     if ($current) {
         Set-PrimaryUpdateStep 'backup_database'
+        if ($databasePin) {
+            if ($previousDatabaseDir) {
+                $previousDatabasePin = Start-HubPin $source $previousDatabaseDir
+                if ($previousDatabasePin.Identity -cne $saved['AGENTTETHER_PRIMARY_DB_PIN']) {
+                    throw 'The managed primary database directory identity has changed.'
+                }
+            }
+            $copiedPair = & $source --copy-primary-database $previousDB $database
+            if ($LASTEXITCODE -ne 0 -or -not $copiedPair -or ($UpdaterExpectedVersion -and $copiedPair -cne $running.id)) {
+                throw 'Primary database copy, integrity or pair identity check failed.'
+            }
+            Assert-HubDatabase $database
+        }
         # Copy the cold SQLite database and any recovery files together. Executable files
         # and launch scripts from a user's profile must never become the SYSTEM action.
         [void][IO.Directory]::CreateDirectory((Join-Path $stage 'admin-tls'))
@@ -860,7 +927,7 @@ try {
         if ($current -ne $state -and [IO.File]::Exists($originalLog)) {
             Copy-HubFile $originalLog (Join-Path $stage 'hub.log')
         }
-        if (-not $initializing -or [IO.File]::Exists((Join-Path $stage 'agenttether.db'))) { Assert-HubDatabase (Join-Path $stage 'agenttether.db') }
+        if (-not $databasePin -and (-not $initializing -or [IO.File]::Exists((Join-Path $stage 'agenttether.db')))) { Assert-HubDatabase (Join-Path $stage 'agenttether.db') }
         if (-not $initializing -and -not [IO.File]::Exists((Join-Path $stage 'admin-tls\authority.pem'))) { throw 'The original admin CA is missing from the cold copy.' }
     }
     Set-PrimaryUpdateStep 'replace_files'
@@ -905,8 +972,19 @@ try {
     $action = New-ScheduledTaskAction -Execute $runBinary -Argument $runArguments -WorkingDirectory $runDirectory
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount
-    $taskSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd `
-        -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 999
+    $taskOptions = @{
+        StartWhenAvailable = $true
+        AllowStartIfOnBatteries = $true
+        DontStopIfGoingOnBatteries = $true
+        DontStopOnIdleEnd = $true
+        MultipleInstances = 'IgnoreNew'
+        ExecutionTimeLimit = [TimeSpan]::Zero
+        RestartInterval = New-TimeSpan -Minutes 1
+        RestartCount = 999
+    }
+    # The live API serves interactive reads. Task Scheduler defaults to 7
+    # (below normal), which can starve it when the computer is busy.
+    $taskSettings = New-ScheduledTaskSettingsSet @taskOptions -Priority 5
     Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Force | Out-Null
     $registered = $true
     $changedTask = $true
@@ -920,7 +998,8 @@ try {
             $reported = Invoke-RestMethod -Uri "http://$proxyAddress/v1/workers/identity" -UseBasicParsing -TimeoutSec 2
             $cluster = Invoke-RestMethod -Uri "http://$proxyAddress/v1/app/hub-pair/status" -UseBasicParsing -TimeoutSec 5
             $processIds = @(Get-HubProcessIds $runBinary -SystemSession)
-            if ($reported.hub -ceq $identity -and $cluster.node -eq 'home' -and $cluster.id -and $processIds.Count -eq 1) {
+            if ($reported.hub -ceq $identity -and $cluster.node -eq 'home' -and $cluster.id -and
+                (-not $copiedPair -or $cluster.id -ceq $copiedPair) -and $processIds.Count -eq 1) {
                 # MIB_TCP_STATE_LISTEN is 2. Bound the CIM query as well as the outer probe loop.
                 $ports = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName MSFT_NetTCPConnection -OperationTimeoutSec 12 `
                     -Filter "State=2 AND OwningProcess=$($processIds[0]) AND LocalAddress='127.0.0.1'" |
@@ -955,7 +1034,8 @@ try {
             if ($oldUpdater -and $oldUpdater.State -in @('Running','Queued')) {
                 Stop-ScheduledTask -TaskName $updaterTaskName -TaskPath '\'
             }
-            Register-ScheduledTask -TaskName $updaterTaskName -TaskPath '\' -Action $updaterAction -Trigger $trigger -Principal $principal -Settings $taskSettings -Force | Out-Null
+            $updaterSettings = New-ScheduledTaskSettingsSet @taskOptions -Priority 7
+            Register-ScheduledTask -TaskName $updaterTaskName -TaskPath '\' -Action $updaterAction -Trigger $trigger -Principal $principal -Settings $updaterSettings -Force | Out-Null
             $healthy = $true
         }
     }
@@ -1040,10 +1120,16 @@ try {
     if ($legacyLock) { $legacyLock.Dispose() }
     if ($stage -and [IO.Directory]::Exists($stage)) { Remove-Item -LiteralPath $stage -Recurse -Force }
     if ($import -and [IO.Directory]::Exists($import)) { Remove-Item -LiteralPath $import -Recurse -Force }
-    if ($pin) {
-        $pin.Process.StandardInput.Close()
-        if (-not $pin.Process.WaitForExit(3000)) { $pin.Process.Kill() }
-        $pin.Process.Dispose()
+    foreach ($held in @($previousDatabasePin, $databasePin, $pin)) {
+        if ($held) {
+            $held.Process.StandardInput.Close()
+            if (-not $held.Process.WaitForExit(3000)) { $held.Process.Kill() }
+            $held.Process.Dispose()
+        }
+    }
+    # Never delete a database that could have received new requests.
+    if ($databasePin -and -not $registered -and -not $healthy -and [IO.Directory]::Exists($databaseDir)) {
+        Remove-Item -LiteralPath $databaseDir -Recurse -Force
     }
     if ($bootDirectory -and -not $healthy -and [IO.Directory]::Exists($bootDirectory)) {
         Remove-Item -LiteralPath $bootDirectory -Recurse -Force

@@ -10,10 +10,20 @@ import (
 	"strings"
 	"unsafe"
 
+	"agenttether/internal/hub"
 	"golang.org/x/sys/windows"
 )
 
 func nativeBootCommand(args []string) func() error {
+	if len(args) == 3 && args[0] == "--copy-primary-database" {
+		return func() error {
+			id, err := hub.CopyPrimaryDatabase(args[1], args[2])
+			if err == nil {
+				fmt.Println(id)
+			}
+			return err
+		}
+	}
 	if len(args) == 2 && args[0] == "--pin-native-hub" {
 		return func() error {
 			pin, err := lockNativeHub(args[1])
@@ -44,6 +54,22 @@ func nativeBootCommand(args []string) func() error {
 		}
 	}
 	return nil
+}
+
+// A missing or replaced managed directory must never turn into an empty Hub.
+// Hold the same NTFS directory locks as for the pinned program directory.
+func guardPrimaryDatabase(path, identity string) (func(), error) {
+	pin, err := lockNativeHub(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if pin.identity != identity || filepath.Base(path) != "agenttether.db" ||
+		err != nil || !info.Mode().IsRegular() || info.Size() < 100 {
+		pin.close()
+		return nil, errors.New("managed primary Hub database missing or directory identity changed")
+	}
+	return pin.close, nil
 }
 
 type nativeHubPin struct {

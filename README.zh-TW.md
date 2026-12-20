@@ -138,4 +138,6 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 ./scripts/self-host.sh local
 
 兩台 Hub 各自保存 SQLite，並同步工作階段、附件、任務和回執。新 Hub 離線時，原有 Hub 可繼續服務連得上的 Worker。
 
+已安裝 Windows 原生主 Hub 時，可在解壓縮的雙 Hub 安裝套件目錄中以系統管理員身分執行 `.\Install-Primary-Hub.cmd -UpgradeOnly -DatabaseOnSystemDrive`。主 Hub 會短暫停止，只將 SQLite 資料庫移至本機 NTFS 系統碟的 Program Files，程式、設定檔和記錄檔仍在原處。後續升級會沿用 `hub.env` 中 `AGENTTETHER_DB` 指定的資料庫，並保留上一份副本供還原。
+
 已有 Hub 會同步已配對的 Worker。新 Worker 可在想加入的那台 Hub 產生邀請。 [雙 Hub 安裝步驟](README.md#dual-hub-high-availability)

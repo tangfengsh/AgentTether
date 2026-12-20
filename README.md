@@ -482,6 +482,8 @@ Double-click the installer to choose a directory, or pass `-InstallDir "D:\Agent
 
 For an existing native Hub on NTFS under a shared parent, pass `-UpgradeOnly -KeepExistingPath` with its existing installation path. The SYSTEM task uses an executable stored in Program Files and checks the original Hub directory identity before loading its settings. Runtime files stay at the original location. This mode checks the Hub directory and files and preserves existing ACLs. The parent directories stay open while the Hub runs, so stop the Hub before renaming the parent directory itself.
 
+**Move only the primary database.** For an existing native Windows primary, run `.\Install-Primary-Hub.cmd -UpgradeOnly -DatabaseOnSystemDrive` as administrator from the extracted dual-Hub package. Program Files must be on the local NTFS system drive. The installer briefly stops the primary, verifies the SQLite copy under `%ProgramFiles%\AgentTether Primary Hub\database-*` and keeps the previous database for rollback. The program, settings file and logs stay in place. Later upgrades use the active database identified by `AGENTTETHER_DB` in `hub.env` and retain the previous copy. Allow space for these copies.
+
 With the default ports, configure the reverse proxy on HTTPS `9001` with the Hub's certificate and
 forward all paths to `http://127.0.0.1:18081`. Forward WebSocket upgrades,
 preserve the `Host` header, and set `client_max_body_size 32m` in Nginx.

@@ -138,4 +138,6 @@ Actualiza los Hubs y Workers. En el móvil o escritorio, abre la orquestación d
 
 Cada Hub guarda su propia base de datos SQLite. Ambos sincronizan las sesiones, los archivos adjuntos, las tareas y sus confirmaciones. Si el nuevo Hub se desconecta, el Hub existente atiende a los Workers que puedan conectarse.
 
+Si ya tienes un Hub principal nativo en Windows, ejecuta `.\Install-Primary-Hub.cmd -UpgradeOnly -DatabaseOnSystemDrive` como administrador desde la carpeta del paquete de dos Hubs descomprimido. El Hub principal se detiene brevemente para trasladar solo la base de datos SQLite a Program Files en la unidad local del sistema con NTFS. El programa, la configuración y los registros permanecen en su lugar. Las siguientes actualizaciones usan la base indicada por `AGENTTETHER_DB` en `hub.env` y conservan la copia anterior para poder volver atrás.
+
 Los Hubs sincronizan los Workers registrados. Para un Worker nuevo, genera la invitación en el Hub que elijas. [Pasos de instalación](README.md#dual-hub-high-availability)

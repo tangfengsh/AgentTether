@@ -575,6 +575,27 @@ func setTaskStatus(ctx context.Context, tx *sql.Tx, id, status string) error {
 	return advanceWorkflow(ctx, tx, id)
 }
 
+// Check for pending rows in the same transaction as delivery, after applying
+// incoming events. Only negative answers skip work. The take functions still
+// check grants, leases and capabilities. Include received replies for expiry.
+type workerQueues struct {
+	replies, deletions, decisions, projects, actions bool
+}
+
+func pendingWorkerQueues(ctx context.Context, tx *sql.Tx, device string) (workerQueues, error) {
+	var q workerQueues
+	err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM session_replies r INDEXED BY one_pending_local_delivery
+			CROSS JOIN observed_sessions s ON s.id=r.session_id
+			WHERE r.state IN ('queued','sending','received') AND s.device_id=?1),
+		EXISTS(SELECT 1 FROM session_deletions WHERE state IN ('queued','sending')),
+		EXISTS(SELECT 1 FROM desktop_decisions WHERE state='queued'),
+		EXISTS(SELECT 1 FROM project_creations WHERE device_id=?1 AND state='pending'),
+		EXISTS(SELECT 1 FROM session_actions WHERE state='queued')`, device).
+		Scan(&q.replies, &q.deletions, &q.decisions, &q.projects, &q.actions)
+	return q, err
+}
+
 func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.Conn, msg protocol.Message) (result protocol.Message, syncErr error) {
 	var questionTargets bool
 	defer func() {
@@ -635,6 +656,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 		return response, err
 	}
 	defer finish()
+	batch.enter("capabilities")
 	if _, err := tx.ExecContext(ctx, `INSERT INTO device_reply_inbox(device_id,supported) VALUES(?,?)
 		ON CONFLICT(device_id) DO UPDATE SET supported=excluded.supported WHERE supported<>excluded.supported`,
 		device, msg.ReplyInbox); err != nil {
@@ -668,6 +690,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 	}
 	msg.WorkflowTasks = msg.WorkflowTasks && s.workflowsEnabled() && (s.cluster == nil || msg.HubPairCapable)
 	paired := s.cluster != nil && msg.HubPairCapable
+	batch.enter("receipts")
 	if paired {
 		var authorized bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND revoked=0)", device).Scan(&authorized); err != nil {
@@ -694,11 +717,13 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 			}
 		}
 	}
+	batch.enter("events")
 	for _, e := range msg.Events {
 		if err := acceptWorkerEventMode(ctx, tx, device, e, paired); err != nil {
 			return response, err
 		}
 	}
+	batch.enter("reconcile")
 	if paired {
 		if err := reconcileTaskReceipts(ctx, tx, device, msg.TaskReceipts); err != nil {
 			return response, err
@@ -728,6 +753,7 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 	if !msg.ReplayDone {
 		return response, batch.commit(tx)
 	}
+	batch.enter("dispatch")
 	if paired {
 		response.Dispatch, err = takePairDispatch(ctx, tx, device, msg)
 	} else {
@@ -739,15 +765,24 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 	if msg.DrainForUpdate {
 		return response, batch.commit(tx)
 	}
+	batch.enter("poll")
 	if paired && msg.PollReplyReceipts {
-		response.RestoreReplyIDs, err = queryIDs(ctx, tx, `SELECT r.id FROM session_replies r JOIN observed_sessions s ON s.id=r.session_id
+		response.RestoreReplyIDs, err = queryIDs(ctx, tx, `SELECT r.id FROM session_replies r INDEXED BY session_reply_receipts
+			CROSS JOIN observed_sessions s ON s.id=r.session_id
 			WHERE s.device_id=? AND r.state IN ('sending','received','accepted','unknown') AND r.expires_at>?
 			ORDER BY r.expires_at DESC,r.id LIMIT 20`, device, time.Now().Add(-24*time.Hour).UnixMilli())
 		if err != nil {
 			return response, err
 		}
 	}
-	if msg.SessionDeletes && msg.PollSessionDeletion {
+	if !(msg.SessionDeletes && msg.PollSessionDeletion || msg.PollDesktopDecision || msg.PollProjectCreation || msg.PollSessionAction || msg.PollReply) {
+		return response, batch.commit(tx)
+	}
+	pending, err := pendingWorkerQueues(ctx, tx, device)
+	if err != nil {
+		return response, err
+	}
+	if msg.SessionDeletes && msg.PollSessionDeletion && pending.deletions {
 		response.SessionDeletion, err = takeSessionDeletion(ctx, tx, device)
 		if err != nil || response.SessionDeletion != nil {
 			if err != nil {
@@ -756,25 +791,26 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 			return response, batch.commit(tx)
 		}
 	}
-	if msg.PollDesktopDecision {
+	if msg.PollDesktopDecision && pending.decisions {
 		response.DesktopDecision, err = takeDesktopDecision(ctx, tx, device)
 		if err != nil {
 			return response, err
 		}
 	}
-	if msg.PollProjectCreation {
+	if msg.PollProjectCreation && pending.projects {
 		response.ProjectCreation, err = s.takeProjectCreation(ctx, tx, device)
 		if err != nil {
 			return response, err
 		}
 	}
-	if msg.PollSessionAction {
+	if msg.PollSessionAction && pending.actions {
 		response.SessionAction, err = takeSessionAction(ctx, tx, device)
 		if err != nil {
 			return response, err
 		}
 	}
-	if msg.PollReply {
+	if msg.PollReply && pending.replies {
+		batch.enter("reply")
 		codexReady := msg.CodexService == "" || msg.CodexService.Ready()
 		response.Reply, err = takeSessionReplyMode(ctx, tx, device, msg.ReplyInbox, codexReady, paired, msg.ReplyEfforts)
 		if err != nil {

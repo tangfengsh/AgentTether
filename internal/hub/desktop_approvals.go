@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS desktop_decisions (
 	expires_at INTEGER NOT NULL,
 	PRIMARY KEY(session_id,approval_id)
 );
+CREATE INDEX IF NOT EXISTS desktop_decision_delivery ON desktop_decisions(expires_at,session_id)
+	WHERE state='queued';
 `
 
 func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {

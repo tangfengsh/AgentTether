@@ -473,6 +473,8 @@ GitHub 发布前，在现有 Hub 机器的源码目录生成私有安装包。�
 
 如果原生 Hub 已装在固定 NTFS 数据盘的公用目录下，可指定原路径并加 `-UpgradeOnly -KeepExistingPath` 原地升级。SYSTEM 开机任务先从 Program Files 下受保护的副本启动，再核对原目录身份并读取同一份 Hub 配置，程序安装位置和运行数据仍在原目录。安装器只检查 Hub 本身现有权限。运行时会持有路径上的目录句柄，如需重命名父目录本身，应先停止 Hub。
 
+**只迁移主 Hub 数据库。** 已安装 Windows 原生主 Hub 时，在解压的双 Hub 安装包目录中以管理员身份运行 `.\Install-Primary-Hub.cmd -UpgradeOnly -DatabaseOnSystemDrive`。Program Files 必须位于本机 NTFS 系统盘。安装器会短暂停止主 Hub，将 SQLite 数据库复制到 `%ProgramFiles%\AgentTether Primary Hub\database-*` 并校验，保留原库供回滚。程序、配置文件和日志位置不变。后续升级以 `hub.env` 中 `AGENTTETHER_DB` 指向的当前库为准，每次保留上一份副本，请预留磁盘空间。
+
 使用默认端口时，在宝塔给这一个域名配置 HTTPS `9001` 和证书，把整个站点反代到 `http://127.0.0.1:18081`。启用 WebSocket，保留原始 Host（`$http_host`），并设置 `client_max_body_size 32m;`。本机管理台是 `https://localhost:18443`。用生成的激活文件按下文激活备用 Hub。
 
 **已有主 Hub。** 先记录现有设备 ID、历史会话和 `/v1/app/hub-pair/status` 的 `id`。暂时将该域名设为维护状态。已有 Windows 原生安装时，在维护窗口从新解压的目录运行 **Install-Primary-Hub.cmd**。安装器会识别旧版直接启动 exe 的任务和通过 `start-hub.cmd` 启动的任务，停稳后迁移数据库及 SQLite 恢复文件、管理 CA、令牌和集群密钥，沿用域名与原端口。原用户目录保留，已有机器级安装则冷备份到 `previous-*`。安装器会核对原 Worker 身份、主 Hub 角色、系统会话和两个回环监听端口。新版启动失败时会恢复原安装和计划任务，并打印失败目录。已配对的 Worker 可直接重连。

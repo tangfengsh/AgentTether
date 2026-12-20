@@ -172,7 +172,15 @@ func clusterOptions() (hub.ClusterOptions, error) {
 
 func run() error {
 	adminOrigin := os.Getenv("AGENTTETHER_PUBLIC_URL")
-	s, err := hub.New(env("AGENTTETHER_DB", "agenttether.db"), adminOrigin, os.Getenv("AGENTTETHER_ADMIN_TOKEN"))
+	database := env("AGENTTETHER_DB", "agenttether.db")
+	if id := os.Getenv("AGENTTETHER_PRIMARY_DB_PIN"); id != "" {
+		release, err := guardPrimaryDatabase(database, id)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	s, err := hub.New(database, adminOrigin, os.Getenv("AGENTTETHER_ADMIN_TOKEN"))
 	if err != nil {
 		return err
 	}

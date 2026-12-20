@@ -268,3 +268,110 @@ func TestSQLiteCheckpointCadence(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerPollFiltersInactiveRepliesButPreservesReceipts(t *testing.T) {
+	_, s := newReplicaPair(t)
+	ctx := t.Context()
+	device, other := protocol.Token(), protocol.Token()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := s.db.ExecContext(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{device, other} {
+		exec("INSERT INTO devices(id,name,platform,public_key) VALUES(?,'win','windows',X'00')", id)
+		exec("INSERT INTO observed_sessions(id,device_id,native_id,project_id,status,updated_at) VALUES(?,?,?,'project','idle',1)", id, id, id)
+	}
+	now := time.Now().UnixMilli()
+	add := func(id, session, state string, expires int64) {
+		t.Helper()
+		exec("INSERT INTO session_replies(id,session_id,project_id,issuer_id,body,state,expires_at) VALUES(?,?,'project','app','test',?,?)", id, session, state, expires)
+	}
+	add("completed", device, "completed", now)
+	add("old", device, "unknown", now-25*time.Hour.Milliseconds())
+	add("recent", device, "accepted", now)
+	add("foreign", other, "sending", now-1)
+	check := func(expect workerQueues) {
+		t.Helper()
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		got, err := pendingWorkerQueues(ctx, tx, device)
+		if err != nil || got != expect {
+			t.Fatalf("pending queues = %+v (%v), want %+v", got, err, expect)
+		}
+	}
+	check(workerQueues{})
+	poll := func() protocol.Message {
+		t.Helper()
+		msg, err := s.syncTasks(ctx, device, nil, protocol.Message{
+			HubPairCapable: true, ReplayDone: true, PollReply: true, PollReplyReceipts: true, ReplyInbox: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	if m := poll(); m.Reply != nil || len(m.RestoreReplyIDs) != 1 || m.RestoreReplyIDs[0] != "recent" {
+		t.Fatalf("unexpected restore after empty poll: %+v", m.RestoreReplyIDs)
+	}
+	for _, state := range []string{"queued", "sending", "received"} {
+		add(state, device, state, now-1)
+		check(workerQueues{replies: true})
+		if m := poll(); m.Reply != nil {
+			t.Fatal("offered an expired reply")
+		}
+		check(workerQueues{})
+		var got string
+		if err := s.db.QueryRow("SELECT state FROM session_replies WHERE id=?", state).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if (state == "queued" && got != "expired") || (state != "queued" && got != "unknown") {
+			t.Fatalf("%s expired as %s", state, got)
+		}
+	}
+	var foreign string
+	if err := s.db.QueryRow("SELECT state FROM session_replies WHERE id='foreign'").Scan(&foreign); err != nil || foreign != "sending" {
+		t.Fatalf("other device reply changed: %q (%v)", foreign, err)
+	}
+	exec("INSERT INTO session_actions(id,session_id,project_id,issuer_id,kind,turn_id,state,expires_at) VALUES('a',?,'project','app','stop','turn','queued',?)", device, now)
+	exec("INSERT INTO desktop_decisions(session_id,approval_id,issuer_id,decision,state,expires_at) VALUES(?,'approval','app','approve','queued',?)", device, now)
+	exec("INSERT INTO session_deletions(id,session_id,issuer_id,session_updated_at,state,expires_at) VALUES('d',?,'app',1,'sending',?)", device, now)
+	exec("INSERT INTO project_creations(id,device_id,issuer_id,project_id,name,expires_at) VALUES('p',?,'app','demo','name',?)", device, now)
+	check(workerQueues{actions: true, decisions: true, deletions: true, projects: true})
+}
+
+func TestCheckpointPressureCounters(t *testing.T) {
+	first := &checkpointPressure{total: 100, idle: 40, AvailableMB: 100, MemoryPct: 90, Faults: 222, WorkingMB: 17}
+	first.cpuSince(nil)
+	if first.CPUPct != -1 {
+		t.Fatal("missing baseline reported as known usage")
+	}
+	prev := &sqliteCheckpoint{Pressure: first}
+	sample := &checkpointPressure{total: 200, idle: 65}
+	sample.cpuSince(prev)
+	if sample.CPUPct != 75 {
+		t.Fatalf("CPU = %d%%", sample.CPUPct)
+	}
+	for _, bad := range []*checkpointPressure{{total: 90, idle: 42}, {total: 105, idle: 49}, {total: 200, idle: 30}} {
+		bad.cpuSince(prev)
+		if bad.CPUPct != -1 {
+			t.Fatal("accepted inconsistent counters")
+		}
+	}
+	var old sqliteCheckpoint
+	if old.Pressure.detail() != "" || (&checkpointPressure{MemoryPct: 101}).detail() != "" || (&checkpointPressure{CPUPct: 101}).detail() != "" {
+		t.Fatal("logged missing or invalid counters")
+	}
+	data, err := json.Marshal(prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got sqliteCheckpoint
+	if err := json.Unmarshal(data, &got); err != nil || got.Pressure == nil || got.Pressure.total != 0 || got.Pressure.idle != 0 || got.Pressure.detail() != first.detail() {
+		t.Fatalf("unexpected paired checkpoint %s: %v", data, err)
+	}
+}

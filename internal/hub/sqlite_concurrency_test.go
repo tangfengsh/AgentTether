@@ -284,3 +284,29 @@ func TestSQLiteBatchTimingAcrossReplicaExchange(t *testing.T) {
 		t.Fatal("peer did not accept slow batch timing")
 	}
 }
+
+func TestWorkerSyncTimingSeparatesCommitAndValidatesPeerPhase(t *testing.T) {
+	batch := &sqliteBatchTiming{}
+	batch.enter("receipts")
+	batch.since = time.Now().Add(-2 * time.Second)
+	batch.enter("events")
+	batch.enter("")
+	if batch.Slowest != "receipts" || batch.PhaseMS < 2000 {
+		t.Fatalf("longest worker phase not retained: %+v", batch)
+	}
+	commit := int64(450)
+	batch.CommitMS = &commit
+	sample := &slowSQLiteWrite{Operation: "worker_sync", Batch: batch, HeldMS: batch.PhaseMS + commit}
+	if !strings.Contains(sample.detail(), " commit_ms=450 slowest=receipts phase_ms=") {
+		t.Fatal(sample.detail())
+	}
+	batch.PhaseMS++
+	if strings.Contains(sample.detail(), "slowest=") {
+		t.Fatal("impossible peer phase duration was accepted")
+	}
+	batch.PhaseMS--
+	batch.Slowest = "invalid\nphase"
+	if strings.Contains(sample.detail(), "phase") {
+		t.Fatal("unrecognized peer phase reached the log")
+	}
+}

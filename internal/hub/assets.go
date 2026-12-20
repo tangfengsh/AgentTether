@@ -26,6 +26,7 @@ func (s *Server) ServeWeb(dir string) error {
 		return errors.New("web index must be a regular file")
 	}
 	server := http.FileServerFS(files)
+	launcher := readStandbyLauncher(files)
 	s.assets = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1" {
 			http.NotFound(w, r)
@@ -35,6 +36,9 @@ func (s *Server) ServeWeb(dir string) error {
 		if name == "" {
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Accept-CH", browserDeviceHints)
+			if launcher != nil && launcher.serveIndex(s, w, r) {
+				return
+			}
 			server.ServeHTTP(w, r)
 			return
 		}
@@ -55,6 +59,9 @@ func (s *Server) ServeWeb(dir string) error {
 		}
 		if strings.HasPrefix(name, "_expo/static/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if launcher != nil && name == launcher.bundle {
+				launcher.allowStandby(s, w, r)
+			}
 			if strings.HasSuffix(name, ".js") && serveCompressedAsset(w, r, files, name, "text/javascript; charset=utf-8") {
 				return
 			}
