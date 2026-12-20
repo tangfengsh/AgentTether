@@ -118,3 +118,97 @@ func TestReplyReusesOriginalDesktopAfterWriterRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestQuestionUsesDesktopOnlyBeforeDelivery(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("requires a Unix socket fixture")
+	}
+	for _, lost := range []bool{false, true} {
+		name := "desktop owns turn"
+		if lost {
+			name = "worker receipt lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			home, err := os.MkdirTemp("/tmp", "at-q-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(home)
+			socket := filepath.Join(home, "control.sock")
+			var local, remote atomic.Int32
+			server := func(desktop bool) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					ws, err := websocket.Accept(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer ws.CloseNow()
+					for {
+						var req struct {
+							ID     int
+							Method string
+							Params struct{ ThreadID, ExpectedTurnID string }
+						}
+						if wsjson.Read(ctx, ws, &req) != nil {
+							return
+						}
+						out := map[string]any{}
+						switch req.Method {
+						case "initialize":
+						case "initialized":
+							continue
+						case "thread/read":
+							status := "active"
+							if !desktop && !lost {
+								status = "notLoaded"
+							}
+							out["thread"] = map[string]any{"id": "thread", "cwd": home, "status": map[string]string{"type": status}}
+						case "thread/turns/list":
+							out["data"] = []any{map[string]string{"id": "turn", "status": "inProgress"}}
+						case "thread/items/list":
+							out["data"] = []any{map[string]any{"turnId": "turn", "item": map[string]any{"type": "agentMessage", "id": "call", "delivery": "async", "questions": []any{map[string]string{"title": "Scope?"}}}}}
+						case "turn/steer":
+							if req.Params.ThreadID != "thread" || req.Params.ExpectedTurnID != "turn" {
+								t.Error("wrong turn")
+							}
+							if desktop {
+								remote.Add(1)
+							} else {
+								local.Add(1)
+								return
+							}
+							out["turnId"] = "turn"
+						default:
+							t.Error(req.Method)
+							return
+						}
+						if wsjson.Write(ctx, ws, map[string]any{"id": req.ID, "result": out}) != nil {
+							return
+						}
+					}
+				}
+			}
+			worker := httptest.NewServer(server(false))
+			defer worker.Close()
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			desktop := &http.Server{Handler: server(true)}
+			go desktop.Serve(listener)
+			defer desktop.Close()
+			endpoint := (&LocalAppServer{address: strings.TrimPrefix(worker.URL, "http://")}).Endpoint().WithDesktopSocket(socket)
+			d := protocol.DesktopDecision{ThreadID: "thread", TurnID: "turn", ApprovalID: QuestionID("call", 0), Answer: "A"}
+			err = AnswerDesktopQuestion(ctx, endpoint, d, func(cwd string) bool { return cwd == home })
+			if lost {
+				if err != ErrUnconfirmedReply || local.Load() != 1 || remote.Load() != 0 {
+					t.Fatal(err, local.Load(), remote.Load())
+				}
+			} else if err != nil || local.Load() != 0 || remote.Load() != 1 {
+				t.Fatal(err, local.Load(), remote.Load())
+			}
+		})
+	}
+}

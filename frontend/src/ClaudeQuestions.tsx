@@ -5,17 +5,21 @@ import { label } from "./i18n";
 import type { Question } from "./api";
 import { Action, Field, colors, common } from "./ui";
 
-type Answer = { choices: string[]; text: string };
+export type Answer = { choices: string[]; text: string };
 
-export function ClaudeQuestions({ questions, submit, disabled = false, handoff = false }: {
+export function ClaudeQuestions({ questions, submit, disabled = false, handoff = false, shared }: {
+  shared?: { drafts: Answer[]; change: (drafts: Answer[]) => void };
   questions: Question[]; submit?: (answers: string[]) => void; disabled?: boolean; handoff?: boolean;
 }) {
-  const [drafts, setDrafts] = useState<Answer[]>(() => questions.map(() => ({ choices: [], text: "" })));
+  const [local, setDrafts] = useState<Answer[]>(() => questions.map(() => ({ choices: [], text: "" })));
+  const drafts = shared?.drafts ?? local;
   const [review, setReview] = useState(false);
   const answers = drafts.map((draft) => draft.text.trim() || draft.choices.join(", "));
 
   function edit(index: number, update: (draft: Answer) => Answer) {
-    setDrafts((current) => current.map((draft, i) => i === index ? update(draft) : draft));
+    const apply = (current: Answer[]) => current.map((draft, i) => i === index ? update(draft) : draft);
+    if (shared) shared.change(apply(drafts));
+    else setDrafts(apply);
   }
 
   if (handoff && submit && review && !disabled) return <View style={styles.questions}>
@@ -47,7 +51,7 @@ export function ClaudeQuestions({ questions, submit, disabled = false, handoff =
         </View>;
         return <Pressable key={option.label} accessibilityRole={item.multiSelect ? "checkbox" : "radio"}
           accessibilityLabel={[option.label, option.description].filter(Boolean).join("，")}
-          accessibilityState={{ checked: selected, disabled }} disabled={disabled}
+          aria-checked={selected} aria-disabled={disabled} accessibilityState={{ checked: selected, disabled }} disabled={disabled}
           onPress={() => edit(index, (draft) => ({
             text: "",
             choices: item.multiSelect

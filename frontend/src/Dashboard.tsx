@@ -6,7 +6,7 @@ import QRCode from "react-native-qrcode-svg";
 import { APIError, allAgentSessionsID, codexQuestionTool, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem, type WorkflowModel } from "./api";
 import AttachmentPicker from "./AttachmentPicker";
 import { imageType, type DraftFile } from "./attachmentTypes";
-import { ClaudeQuestions } from "./ClaudeQuestions";
+import { ClaudeQuestions, type Answer } from "./ClaudeQuestions";
 import Conversation, { displaySpaces } from "./Conversation";
 import { useDesktopNotifications } from "./DesktopNotifications";
 import type { ComposerDraft, ComposerFile } from "./composerDraft";
@@ -252,6 +252,13 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   const devices = deviceInfo?.devices ?? emptyRows;
   const sessions = recentSessions ?? emptyRows;
   const approvals = pendingApprovals ?? emptyRows;
+  const closeQuestions = useCallback((sessionId: string, resolved: Set<string>) => {
+    setPendingApprovals((items) => {
+      const remaining = items?.filter((item) => item.sessionId !== sessionId ||
+        item.tool !== codexQuestionTool || !resolved.has(item.id));
+      return remaining?.length === items?.length ? items : remaining;
+    });
+  }, []);
   const [knownAgents, setKnownAgents] = useState<Record<string, Agent[]>>();
   const deviceVersions = deviceInfo?.versions ?? profile;
   const desktopNotifications = useDesktopNotifications(api, profile.replyScope, spaces.list, deviceInfo?.devices, pendingApprovals, recent.first);
@@ -610,8 +617,11 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   const waiting = useMemo(() => {
     const labels = new Map<string, string>();
     for (const item of approvals) {
-      if (item.questions?.length) labels.set(item.sessionId, "待回答");
-      else if (!labels.has(item.sessionId)) labels.set(item.sessionId, "待审批");
+      if (item.questions?.length) {
+        const current = labels.get(item.sessionId);
+        const status = questionStatus(item);
+        if (current !== "待回答" && (current !== "回答未确认" || status === "待回答")) labels.set(item.sessionId, status);
+      } else if (!labels.has(item.sessionId)) labels.set(item.sessionId, "待审批");
     }
     return labels;
   }, [approvals]);
@@ -809,7 +819,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
           <SessionDetail key={detail.sessionId} api={api} session={session} id={detail.sessionId} approvalId={detail.approvalId} devices={devices}
             onReadHealth={onReadHealth} onComposing={onComposing} switchLabel={switchLabel}
             switchHub={!recoverySwitch && onSwitchHub ? () => onSwitchHub(detail) : undefined}
-            approvals={approvals.filter((a) => a.sessionId === detail.sessionId)} onAnswerQueued={answerQueued} active={active} onExpired={onExpired}
+            approvals={approvals.filter((a) => a.sessionId === detail.sessionId)} onAnswerQueued={answerQueued} closeQuestions={closeQuestions} active={active} onExpired={onExpired}
             hubLive={hubLive} presenceKnown={presenceKnown}
             replyOutbox={replyOutbox} onDeleted={sessionDeleted} managedFollowups={!!profile.managedFollowups}
             dispatchEnabled={!!profile.linkedDispatches}
@@ -1045,8 +1055,9 @@ function captureWebTimelinePosition(view: ComponentRef<typeof ScrollView>) {
   };
 }
 
-function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch, onReadHealth, onComposing, switchHub, switchLabel }: {
+function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, closeQuestions, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch, onReadHealth, onComposing, switchHub, switchLabel }: {
   api: API; session: Session | undefined; id: string; approvalId?: string; devices: Device[]; approvals: Approval[];
+  closeQuestions: (sessionId: string, resolved: Set<string>) => void;
   onAnswerQueued: (approval: Approval) => void;
   otherApproval?: Approval; openApproval: (approval: Approval) => void;
   active: boolean; onExpired: () => void; close: () => void; control: ControlFn;
@@ -1160,9 +1171,40 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   const approvalPlace = otherApproval ? position(devices, otherApproval.deviceId, otherApproval.projectId) : null;
   const groups = useMemo(() => id.startsWith("t-") ? groupOutput(events) : events, [events, id]);
   const ordered = [...approvals].sort((a, b) => Number(b.id === approvalId) - Number(a.id === approvalId));
+  const [answerDrafts, setAnswerDrafts] = useState<Record<string, Answer[]>>({});
+  const questionReceipts = useMemo(() => {
+    const results = new Map<string, TimelineEvent>();
+    for (const event of events) {
+      if (event.tool !== codexQuestionTool || !event.approvalId) continue;
+      if (event.kind === "approval_closed" || event.kind === "local_approval_resolved" ||
+          event.kind === "desktop_approval_result") {
+        const prior = results.get(event.approvalId);
+        if (!prior || (prior.kind === "desktop_approval_result" && !prior.success)) results.set(event.approvalId, event);
+      }
+    }
+    return results;
+  }, [events]);
+  useEffect(() => {
+    const resolved = new Set<string>();
+    for (const item of approvals) {
+      if (item.tool !== codexQuestionTool) continue;
+      const receipt = questionReceipts.get(item.id);
+      if (receipt && (receipt.kind !== "desktop_approval_result" || receipt.success)) resolved.add(item.id);
+    }
+    if (resolved.size) closeQuestions(id, resolved);
+  }, [approvals, closeQuestions, id, questionReceipts]);
   const questions = ordered.filter((item) => item.questions?.length);
+  function questionCard(item: Approval, inline = false) {
+    const key = JSON.stringify([id, item.id, item.questions]);
+    const shared = item.tool === codexQuestionTool ? {
+      drafts: answerDrafts[key] ?? item.questions!.map(() => ({ choices: [], text: "" })),
+      change: (drafts: Answer[]) => setAnswerDrafts((old) => ({ ...old, [key]: drafts })),
+    } : undefined;
+    return <ApprovalCard key={key} api={api} approval={item} devices={devices} control={control}
+      inline={inline} shared={shared} deliveryError={questionReceipts.get(item.id)?.text} onAnswerQueued={onAnswerQueued} />;
+  }
   const pendingQuestion = questions[0];
-  const openQuestion = approvals.find((item) => item.id === questionId && item.questions?.length);
+  const openQuestion = questions.find((item) => item.id === questionId && item.questions?.length);
   const permissionApprovals = ordered.filter((item) => !item.questions?.length);
   const questionLink = !!approvalId && approvalId === pendingQuestion?.id;
   const hasTimelineControls = (!!approvalId && !questionLink) || permissionApprovals.length > 0 || timeline.hasOlder;
@@ -1487,7 +1529,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     Keyboard.dismiss();
     setSessionMenu(true);
   }} />;
-  const sessionInfo = !!session && <Text style={common.muted}>{location} · {agentName(session.agent)} · {label(session.source === "manual" ? "本机开启" : "远程派活")} · {label(pendingQuestion ? "待回答" : states[session.status] ?? session.status)}
+  const sessionInfo = !!session && <Text style={common.muted}>{location} · {agentName(session.agent)} · {label(session.source === "manual" ? "本机开启" : "远程派活")} · {label(pendingQuestion ? questionStatus(pendingQuestion) : states[session.status] ?? session.status)}
     {canReply && session.online && !replyNeedsUpdate && !running && (textReplyOnly || codexService === "desktop") ? ` · ${label("可接收回复")}` : ""}
     {canReply && session.online && codexService === "worker" ? ` · ${label("本机 Codex 已连接")}` : ""}
     {waitingForCodex ? ` · ${label(codexService === "checking" ? "正在连接本机 Codex" : "本机 Codex 未连接")}` : ""}</Text>;
@@ -1567,7 +1609,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
               <View style={styles.mobileSubtitle}>
                 <Text style={[styles.mobileStatus, live === "live" && styles.liveStatus]}>{liveLabel}</Text>
                 {!!queueHint && <Text numberOfLines={1} style={[styles.mobileStatus, { flexShrink: 1 }]} testID="reply-queue-hint">· {queueHint}</Text>}
-                {!!session && <Text numberOfLines={1} style={styles.mobileLocation}>· {location} · {agentName(session.agent)} · {label(pendingQuestion ? "待回答" : states[session.status] ?? session.status)}</Text>}
+                {!!session && <Text numberOfLines={1} style={styles.mobileLocation}>· {location} · {agentName(session.agent)} · {label(pendingQuestion ? questionStatus(pendingQuestion) : states[session.status] ?? session.status)}</Text>}
               </View>
             </View>
             {reviewTabs}
@@ -1671,6 +1713,8 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
           {switchHub && <HubSwitchAction title={switchLabel} onSwitch={switchHub} />}
         </View> : <Empty text={timeline.loaded ? label("还没有会话消息。") : label("正在加载最近消息…")} />)}
         <Conversation api={api} sessionId={id} agent={session?.agent} events={groups} approvalId={approvalId} sendRecords={sendRecords} queuedLabel={queuedLabel}
+          questionCards={new Map(questions.filter((q) => q.tool === codexQuestionTool && q.remoteDecision)
+            .map((q) => [q.id, questionCard(q, true)]))}
           recover={(event, stage, detail) =>
             recoveryActions(event.controlId ?? String(event.seq), event.text ?? "", stage, event.attachments ?? [], detail)} />
         {session?.agent === "codex" && <SessionSubagents api={api} sessionId={id} active={active && detailTab === "chat"}
@@ -1678,15 +1722,14 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
       </ScrollView>
       {pendingQuestion && <View style={[styles.detailApproval, mobile && styles.mobileApproval]} testID={pendingQuestion.tool === codexQuestionTool ? "pending-codex-question" : "pending-claude-question"}>
         <View style={styles.pendingBody}>
-          <Text style={styles.pendingTitle}>{label(pendingQuestion.tool === codexQuestionTool ? "Codex 等待你回答"
+          <Text style={styles.pendingTitle}>{label(pendingQuestion.tool === codexQuestionTool ? (pendingQuestion.decisionState ? questionStatus(pendingQuestion) : "Codex 等待你回答")
             : pendingQuestion.remoteDecision ? "Claude Code 等待你回答" : "Claude Code 的问题")}{questions.length > 1 ? ` · ${questions.length}` : ""}</Text>
           <Text numberOfLines={1} style={common.muted}>{pendingQuestion.questions?.[0]?.question}</Text>
         </View>
         <Action label={label("查看问题")} onPress={() => setQuestionId(pendingQuestion.id)} />
       </View>}
       {openQuestion && <Dialog title={label(openQuestion.tool === codexQuestionTool ? "Codex 的问题" : "Claude Code 的问题")} close={() => setQuestionId(undefined)}>
-        {questions.filter((item) => item.tool === openQuestion.tool).map((item) =>
-          <ApprovalCard key={item.id} api={api} approval={item} devices={devices} control={control} onAnswerQueued={onAnswerQueued} />)}
+        {questions.filter((item) => item.tool === openQuestion.tool).map((item) => questionCard(item))}
       </Dialog>}
       {((stoppable && !queueHint) || !!stopError || (!!stopReceipt && !stopReceipt.success)) && (
         <View style={[styles.runBar, mobile && styles.mobileRunBar]} testID="session-run-bar">
@@ -1837,7 +1880,16 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   );
 }
 
-function ApprovalCard({ api, approval, devices, open, highlighted, control, onAnswerQueued }: {
+function questionStatus(item: Approval) {
+  if (item.tool !== codexQuestionTool) return "待回答";
+  if (item.decisionState === "failed") return "回答未确认";
+  return item.decisionState ? "待确认" : "待回答";
+}
+
+function ApprovalCard({ api, approval, devices, open, highlighted, control, onAnswerQueued, inline, shared, deliveryError }: {
+  deliveryError?: string;
+  inline?: boolean;
+  shared?: React.ComponentProps<typeof ClaudeQuestions>["shared"];
   api: API; approval: Approval; devices: Device[]; open?: () => void; highlighted?: boolean; control: ControlFn;
   onAnswerQueued: (approval: Approval) => void;
 }) {
@@ -1870,24 +1922,24 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
           setQueued(await control(taskId, { kind: "answer", approvalId: approval.id, answers }));
         }
       } catch (error) {
-        setFailure(manualClaude && error instanceof APIError && error.status === 409
+        setFailure((manualClaude || codex) && error instanceof APIError && error.status === 409
           ? label("问题已处理、已过期或回答方式有变，请重新核对原会话。") : errorMessage(error));
       } finally {
         setBusy(false);
       }
     };
-    return <View style={common.card} testID={codex ? "codex-question-card" : "claude-question-card"}>
+    return <View style={common.card} testID={inline ? "inline-question" : codex ? "codex-question-card" : "claude-question-card"}>
       <View style={[common.row, { justifyContent: "space-between" }]}>
-        <Text style={[common.label, { flexShrink: 1 }]}>{place.device} / {place.project}</Text>
-        <Chip tone={sending ? "info" : "warn"}>{label(sending ? "待确认" : canAnswer ? (handoffTurn ? "需接管" : "待回答")
+        <Text style={[common.label, { flexShrink: 1 }]}>{inline ? label("Codex 提问") : place.device + " / " + place.project}</Text>
+        <Chip tone={sending ? "info" : "warn"}>{label(sending ? "待确认" : codex && failed ? "回答未确认" : canAnswer ? (handoffTurn ? "需接管" : "待回答")
           : codex ? "请在 Codex 中回答" : "仅供查看")}</Chip>
       </View>
       {manualClaude && !canAnswer && !sending && <Notice message={label("这个问题暂时只能在原终端回答。下次可通过「派活」启动 Claude Code，在这里回答。")} />}
-      <ClaudeQuestions key={JSON.stringify([canAnswer, handoffTurn, approval.questions])} questions={approval.questions}
+      <ClaudeQuestions shared={shared} key={JSON.stringify([canAnswer, handoffTurn, approval.questions])} questions={approval.questions}
         handoff={!!handoffTurn} submit={canAnswer ? (answers) => void answer(answers) : undefined}
         disabled={busy || sending} />
       {!!failure && <Notice message={failure} danger />}
-      {failed && !failure && !busy && <Notice message={label(codex ? "Codex 未确认回答，请检查原回合或稍后重试"
+      {failed && !failure && !busy && <Notice message={label(codex ? deliveryError || "Codex 未确认回答，请检查原回合或稍后重试"
         : "Claude Code 未确认回答，请检查原会话后再试。")} danger />}
       {sending && <Text style={common.muted}>{label("已提交，等待原会话接收")}</Text>}
       {open && <View style={common.row}><Action label={label("打开对应会话")} onPress={open} /></View>}

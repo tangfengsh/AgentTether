@@ -176,6 +176,15 @@ func (w *taskWorker) sendDesktopDecision(decision protocol.DesktopDecision) erro
 		if err := codex.AnswerDesktopQuestion(ctx, endpoint, decision, func(cwd string) bool {
 			return decision.ProjectID != "" && projectForCWD(cfg, cwd) == decision.ProjectID
 		}); err != nil {
+			// Keep native errors and user input out of the public receipt.
+			switch err {
+			case codex.ErrQuestionNotLoaded, codex.ErrQuestionNotFound, codex.ErrQuestionRead, codex.ErrQuestionRejected:
+				return err
+			case codex.ErrReplyTurnEnded:
+				return codex.ErrQuestionNotLoaded
+			case codex.ErrDesktopUnavailable:
+				return codex.ErrQuestionRead
+			}
 			return errors.New("Codex 未确认回答，请检查原回合或稍后重试")
 		}
 		return nil

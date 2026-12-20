@@ -285,6 +285,8 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 AGENTTETHER_SETUP_ADMIN_PORT=19443 ./i
 
 在手机或桌面打开 **待审批**，也可以在原会话点 **查看问题**。选择选项或输入自定义回答，然后点 **提交回答**。每道问题单独提交。Worker 会检查原会话是否允许远程回复、问题是否仍在等待回答。回答只发给原回合，不会开启新回合或批准命令。
 
+也可以直接在原会话的问题卡片上回答。Codex 确认收到后，卡片会显示 **已回答**。
+
 ### 回答 Claude Code 的问题
 
 更新 Hub 和 Worker 后，在手机点 **查看问题**。通过 **派活** 启动的任务可以直接作答。手动启动的终端可按[原生问答配置](README.md#answer-claude-code-questions)启用 `claude-hooks`，在原回合接收回答。

@@ -30,6 +30,8 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 휴대폰이나 데스크톱에서 **승인 대기** 를 열거나 원래 대화에서 **질문 보기** 를 선택하세요. 선택지를 고르거나 답변을 직접 입력한 다음 질문마다 **답변 제출** 을 누르세요. Worker는 원격 답변 권한과 미응답 여부를 확인하고 원래 턴에만 답변을 보냅니다. 새 턴을 시작하거나 명령을 승인하지 않습니다.
 
+원래 대화의 질문 카드에서도 바로 답할 수 있습니다. Codex가 수신을 확인하면 카드에 답변 완료로 표시됩니다.
+
 ## Claude Code 질문에 답하기
 
 Hub와 Worker를 업데이트한 뒤 휴대폰에서 **질문 보기** 를 선택하세요. AgentTether에서 시작한 작업에는 바로 답할 수 있습니다. 직접 여는 터미널에서는 [설정 안내](README.md#answer-claude-code-questions)에 따라 `claude-hooks` 를 활성화하면 원래 턴으로 답변이 전달됩니다.

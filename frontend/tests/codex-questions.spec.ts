@@ -12,7 +12,7 @@ for (const mobile of [true, false]) {
       title: "评估任务", status: "running", updatedAt: Date.now(), online: true };
     const approvals = ["选择范围", "补充说明"].map((question, index) => ({
       id: "question-" + index, sessionId: id, source: "manual", deviceId: "pc", projectId: "project",
-      tool: "request_user_input_async", expiresAt: Date.now() + 600000, remoteDecision: true, canApprove: false,
+      tool: "request_user_input_async", expiresAt: Date.now() + 600000, remoteDecision: true, canApprove: false, decisionState: index ? "" : "failed",
       questions: [{ question, options: index ? [] : [{ label: "当前项目" }], multiSelect: false }],
     }));
     const events = approvals.map(({ id, tool, questions }, i) =>
@@ -29,10 +29,19 @@ for (const mobile of [true, false]) {
       const { pathname } = new URL(route.request().url());
       if (pathname.endsWith("/decision")) {
         submissions.push([pathname, route.request().postDataJSON()]);
+        approvals.find((a) => pathname.endsWith("/" + a.id + "/decision"))!.decisionState = "queued";
         return route.fulfill({ status: 202, json: { queued: true } });
       }
       if (pathname.startsWith("/v1/")) return route.fulfill({ json: data[pathname] ?? [] });
       return route.fulfill({ path: resolve("dist", pathname === "/" ? "index.html" : pathname.slice(1)) });
+    });
+    let receipt: ((items: unknown[]) => void) | undefined;
+    await page.routeWebSocket("wss://questions.example.test/v1/app/live", (socket) => {
+      socket.onMessage((payload) => {
+        const { app, subscription, sessionId } = JSON.parse(payload.toString());
+        if (app) socket.send(JSON.stringify({ type: "ready", overview: true }));
+        if (sessionId === id) receipt = (items) => socket.send(JSON.stringify({ type: "events", subscription, events: items }));
+      });
     });
     await page.goto(origin);
     const row = page.getByRole("button", { name: "打开会话 评估任务" });
@@ -41,19 +50,29 @@ for (const mobile of [true, false]) {
     await inbox.click({ timeout: 5000 });
     const cards = page.getByTestId("codex-question-card");
     await expect(cards).toHaveCount(2);
-    await expect(cards.first()).toContainText("待回答");
+    await expect(cards.first()).toContainText("回答未确认");
     await expect(cards.getByRole("button", { name: /批准|拒绝/ })).toHaveCount(0);
     await cards.first().getByText("打开对应会话").click();
     const banner = page.getByTestId("pending-codex-question");
-    await expect(banner).toContainText("Codex 等待你回答");
+    await expect(banner).toContainText("回答未确认");
     await expect(page.getByTestId("codex-question-history")).toHaveCount(2);
     await expect(page.getByRole("dialog")).toContainText("Codex 的问题");
     await page.getByRole("button", { name: "关闭", exact: true }).click();
+    const inline = page.getByTestId("codex-question-history").first();
+    const choice = inline.getByRole("radio", { name: "当前项目" });
+    await choice.click();
+    await expect(choice).toBeChecked();
+    expect(submissions).toHaveLength(0);
     await banner.getByText("查看问题").click();
     await expect(cards).toHaveCount(2);
     await expect(cards.last()).toContainText("补充说明");
-    await cards.first().getByRole("radio", { name: "当前项目" }).click();
-    await cards.first().getByText("提交回答").click();
+    await expect(cards.first().getByRole("radio", { name: "当前项目" })).toBeChecked();
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await inline.getByText("提交回答").click();
+    await expect(inline).toContainText("待确认");
+    await expect(choice).toBeDisabled();
+    await expect(banner).toContainText("待确认");
+    await banner.getByText("查看问题").click();
     await expect(cards.first()).toContainText("已提交，等待原会话接收");
     await cards.last().getByRole("textbox").fill("先核对范围");
     await cards.last().getByText("提交回答").click();
@@ -62,5 +81,19 @@ for (const mobile of [true, false]) {
       [path + "/approvals/question-0/decision", { decision: "answer", answer: "当前项目" }],
       [path + "/approvals/question-1/decision", { decision: "answer", answer: "先核对范围" }],
     ]);
+    await expect.poll(() => !!receipt).toBeTruthy();
+    const tool = "request_user_input_async";
+    // The timeline can arrive before the inbox catches up.
+    receipt!([
+      { seq: 3, tool, approvalId: "question-0", kind: "desktop_approval_result", success: false },
+      { seq: 4, tool, approvalId: "question-0", kind: "local_approval_resolved", success: true },
+      { seq: 5, tool, approvalId: "question-1", kind: "desktop_approval_result", success: true },
+    ]);
+    await expect(banner).toHaveCount(0);
+    if (!mobile) await expect(page.getByText("待审批", { exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByTestId("session-timeline").getByText("已回答", { exact: true })).toHaveCount(2);
+    await expect(page.getByText(/Codex 未确认回答/)).toHaveCount(0);
+    await expect(page.getByTestId("inline-question")).toHaveCount(0);
   });
 }

@@ -30,6 +30,8 @@ Solo puedes acceder a `https://localhost:19443` desde este equipo. Inicia sesió
 
 En el teléfono o el ordenador, abre **Approvals** o elige **View question** en la conversación original. Selecciona una opción o escribe tu respuesta y pulsa **Submit answer** para cada pregunta. El Worker comprueba que la conversación admita respuestas remotas y que la pregunta siga pendiente. La respuesta se envía solo al turno original, sin iniciar otro turno ni aprobar comandos.
 
+También puedes responder en la tarjeta de la conversación original. La pregunta se marca como respondida cuando Codex confirma la recepción.
+
 ## Responder a las preguntas de Claude Code
 
 Actualiza el Hub y el Worker y pulsa **View question** en el móvil. Las tareas iniciadas desde AgentTether permiten responder directamente. Para recibir respuestas en el turno original de una terminal que abras manualmente, configura `claude-hooks` según la [guía técnica](README.md#answer-claude-code-questions).

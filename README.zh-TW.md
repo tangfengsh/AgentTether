@@ -30,6 +30,8 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 在手機或桌面開啟 **待審批**，或在原對話點選 **檢視問題**。選擇選項或輸入自訂回答，再點選 **送出回答**。每個問題分開提交。Worker 會確認原對話允許遠端回覆，且問題仍待回答。回答只會傳給原回合，不會開啟新回合或核准命令。
 
+也可以直接在原對話的問題卡片上回答。Codex 確認收到後，卡片會顯示 **已回答**。
+
 ## 回答 Claude Code 的問題
 
 更新 Hub 和 Worker 後，在手機點選 **檢視問題**。透過派送任務啟動的 Claude Code 可直接作答。手動開啟的終端機可依[原生問答設定](README.md#answer-claude-code-questions)啟用 `claude-hooks`，在原回合接收回答。

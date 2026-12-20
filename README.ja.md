@@ -30,6 +30,8 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 スマートフォンまたはデスクトップで **承認待ち** を開くか、元の会話で **質問を表示** を選びます。選択肢を選ぶか回答を入力し、質問ごとに **回答を送信** を押します。Worker はリモート返信の許可と質問が未回答であることを確認し、元のターンにだけ回答を送ります。新しいターンの開始やコマンドの承認は行いません。
 
+元の会話の質問カードからも直接回答できます。Codex が受信を確認すると、カードに回答済みと表示されます。
+
 ## Claude Code の質問に回答する
 
 Hub と Worker を更新し、スマートフォンで **質問を表示** を選びます。AgentTether から開始したタスクはそのまま回答できます。手動で開く端末では、[設定手順](README.md#answer-claude-code-questions)に従って `claude-hooks` を有効にすると、元のターンに回答が届きます。

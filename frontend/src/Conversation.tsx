@@ -277,10 +277,11 @@ function SendStatus({ stage, detail, queuedLabel }: { stage: ReplyStage; detail?
   </View>;
 }
 
-export default function Conversation({ api, sessionId, agent, events, approvalId, sendRecords, recover, queuedLabel }: {
+export default function Conversation({ api, sessionId, agent, events, approvalId, sendRecords, recover, queuedLabel, questionCards }: {
   api: API; sessionId: string; agent?: Agent; events: TimelineEvent[]; approvalId?: string; sendRecords: ReplyRecord[];
   recover: (event: TimelineEvent, stage: ReplyStage, detail?: string) => React.ReactNode;
   queuedLabel?: string;
+  questionCards?: Map<string, React.ReactNode>;
 }) {
   const entries = useMemo(() => {
     if (agent !== "claude-code") return conversationEntries(events);
@@ -299,7 +300,7 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
       // A handoff can close the terminal prompt as cancelled even when the resumed
       // session accepted the answer. The two receipts can arrive in either order.
       if (event.kind === "approval_closed" || event.kind === "local_approval_resolved" ||
-          (event.tool === "AskUserQuestion" && event.kind === "desktop_approval_result" && event.success)) {
+          (event.kind === "desktop_approval_result" && event.success)) {
         results.set(event.approvalId, !!event.success || results.get(event.approvalId) === true);
       }
     }
@@ -334,6 +335,9 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
     if ("tools" in entry) return <ToolActivity key={entry.seq} events={entry.tools} />;
     if (entry.questions?.length) {
       const resolved = entry.approvalId ? questionResults.get(entry.approvalId) : undefined;
+      const card = resolved === undefined && entry.tool === codexQuestionTool && entry.approvalId
+        ? questionCards?.get(entry.approvalId) : null;
+      if (card) return <View key={entry.seq} testID="codex-question-history">{card}</View>;
       return <View key={entry.seq} style={common.card} testID={entry.tool === codexQuestionTool ? "codex-question-history" : "claude-question-history"}>
         <View style={common.row}>
           <Text style={common.label}>{label(entry.tool === codexQuestionTool ? "Codex 提问" : "Claude Code 提问")}</Text>
@@ -344,7 +348,8 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
     }
     if ((entry.tool === "AskUserQuestion" || entry.tool === codexQuestionTool) && (entry.kind === "approval_closed" || entry.kind === "local_approval_resolved")) return null;
     if (entry.tool === codexQuestionTool && entry.kind === "desktop_approval_result") {
-      return <Text key={entry.seq} style={common.muted}>{label("Codex 未确认回答，请检查原回合或稍后重试")}</Text>;
+      if (entry.success || (entry.approvalId && (questionResults.has(entry.approvalId) || questionCards?.has(entry.approvalId)))) return null;
+      return <Text key={entry.seq} style={common.muted}>{label(entry.text || "Codex 未确认回答，请检查原回合或稍后重试")}</Text>;
     }
     if (entry.tool === "AskUserQuestion" && entry.kind === "desktop_approval_result") {
       return entry.success ? null : <Text key={entry.seq} style={[common.muted, styles.failureTitle]} selectable>

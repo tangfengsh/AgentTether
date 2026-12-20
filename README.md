@@ -858,6 +858,8 @@ controls based on the capabilities advertised by the Worker.
 
 On your phone or desktop, open **Approvals** or choose **View question** in the original conversation. Select an option or type a custom answer, then choose **Submit answer**. Each question is sent separately to the active Codex turn. The Worker checks that remote replies are enabled and the question is still open. An answer never starts a new turn or grants command approval.
 
+You can also answer directly on the question card in the original conversation. It shows **Answered** once Codex confirms receipt.
+
 ### Answer Claude Code questions
 
 Update the Hub and Worker, then choose **View question** on your phone or desktop. For a task started from **New task**, select the options or enter custom answers and choose **Submit answer**.
