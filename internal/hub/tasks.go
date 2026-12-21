@@ -116,6 +116,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	a, shared := ctx.Value(memberKey{}).(assignment)
+	if protocol.MemberTask(input.ID) != shared {
+		fail(w, 400, "reserved task ID")
+		return
+	}
 	if input.ThreadID != "" && ctx.Value(appSessionKey{}) != nil {
 		fail(w, http.StatusBadRequest, "native dispatch origin requires the admin endpoint")
 		return
@@ -262,6 +267,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		queued.Tool, queued.ToolTarget, queued.Text = "taskFollowup", input.ContinueFrom, input.Prompt
 		t.Prompt = prompt
+	}
+	if shared {
+		if err := storeAssignment(ctx, tx, input.ID, a); err != nil {
+			internalError(w, err)
+			return
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO tasks("+taskColumns+") VALUES(?,?,?,?,?,?,?)", t.ID, t.DeviceID, t.ProjectID, t.Prompt, t.Status, now, now); err != nil {
 		internalError(w, err)
@@ -971,6 +982,9 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 		// A replica may have received the task before its model selection.
 		ready = " AND EXISTS(SELECT 1 FROM task_execution WHERE task_id=tasks.id) AND EXISTS(SELECT 1" + queuedEvent + ")"
 	}
+	if paired && !worker.SharedTasks {
+		ready += " AND NOT (length(id)=50 AND substr(id,1,7)='member-')"
+	}
 	if paired || !workflows {
 		// Also exclude reserved IDs while a workflow_steps row is in transit.
 		ready += " AND (length(tasks.id)<>46 OR substr(tasks.id,1,3)<>'wf-'"
@@ -1010,6 +1024,10 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 		allowed, detail = false, errWorkflowWorker.Error()
 	} else {
 		allowed, err = deviceCanDispatch(ctx, tx, device, msg.Agent)
+	}
+	if protocol.MemberTask(msg.TaskID) && (!worker.SharedTasks || !loadAssignment(ctx, tx, &msg)) {
+		allowed = false
+		detail = "Worker 版本不支持共享或授权已变更"
 	}
 	if err == nil && allowed && model.Model != "" {
 		err = checkWorkflowModel(ctx, tx, device, msg.Agent, model)

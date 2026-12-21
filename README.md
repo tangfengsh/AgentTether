@@ -114,6 +114,17 @@ HarmonyOS release asset. If you only need mobile access, use a phone browser.
 | [Windows desktop](cmd/agenttether-desktop) | Connects to a Hub through a dedicated WebView2 window. |
 | [macOS and Linux desktop](desktop) | Opens the console with WKWebView or WebKitGTK. |
 
+## Hub sharing
+
+Open **Settings → My Hubs** to add, rename or switch connections. The native app keeps the most recent connection as the startup default in secure storage. A primary and standby form one entry. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
+
+Under **Settings → Sharing and users**, invite a trusted member to the whole Hub (including future Workers) or selected Workers. Choose registered projects, Agent permissions, Git operations and Skills. Per-Worker restrictions can narrow these permissions. Invitations expire after ten minutes and work once. The member needs only the client. Existing owner sessions and Worker pairing stay in place.
+
+- Upgrade the Worker and both nodes of a pair before enabling sharing. Manage members and submit tasks on the primary. The standby checks the primary before serving member data and refuses access if it cannot verify the grant. Owner failover continues independently. Editing permissions invalidates existing assignments and requests that unfinished jobs stop. Workers recheck every 15 seconds during execution and before managed Git operations. Completed external actions cannot be undone by revocation.
+- Members see their own managed tasks by default. Each task clones committed Git content into a separate directory under `shared-tasks` next to the Worker configuration. Select remote fetch to start from the default branch of origin. Changes remain on the Worker. The owner confirms the member’s author and committer name and email. Local Git authentication is the default. Personal HTTPS tokens are held in primary memory for up to eight hours for a matching origin, with no fallback. Only new task branches can be pushed. Draft PRs require GitHub and `gh`.
+- Enable Agent API configuration reuse to load the Codex API key or Claude Code provider settings into the task environment. Personal OAuth sessions are excluded. Allow named local Skills, installed Hub Skills or member Markdown Skills separately. Member Skills and task history are stored on the Hub and replicated to its peer. Hub and Worker administrators are trusted.
+- An independent checkout and task home do not sandbox processes running under the same OS account. Project code, Agent tools and Skills may access resources available to that account. For untrusted workloads use a dedicated restricted account or isolated Worker. Avoid granting reusable credentials to untrusted code.
+
 ## Windows desktop console
 
 The portable desktop app embeds the Hub console using Microsoft WebView2

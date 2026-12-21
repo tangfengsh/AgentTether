@@ -20,6 +20,7 @@ import (
 )
 
 type Options struct {
+	Env           []string
 	Binary        string
 	Root          string
 	Task          protocol.Dispatch
@@ -114,7 +115,11 @@ func run(ctx context.Context, options Options, controls <-chan protocol.Control,
 	}
 	cmd := exec.Command(bin, "app-server", "--listen", "stdio://")
 	cmd.Dir = options.Root
-	cmd.Env = append(os.Environ(), "AGENTTETHER_MANAGED_CODEX=1")
+	env := options.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	cmd.Env = append(env, "AGENTTETHER_MANAGED_CODEX=1")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return "failed", "could not open Codex input"

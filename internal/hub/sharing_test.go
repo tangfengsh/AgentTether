@@ -1,0 +1,305 @@
+package hub
+
+import (
+	"agenttether/internal/protocol"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestShareMemberBoundaryAndMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	secret := protocol.Token()
+	const origin = "https://local.test"
+	h, err := New(path, origin, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, auth string, body any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, origin+"/v1/app/"+path, bytes.NewReader(b))
+		req.Header.Set("Origin", origin)
+		if strings.HasPrefix(auth, "cookie:") {
+			req.AddCookie(&http.Cookie{Name: appCookie, Value: strings.TrimPrefix(auth, "cookie:")})
+		} else if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		res := httptest.NewRecorder()
+		h.Handler().ServeHTTP(res, req)
+		if res.Code != status {
+			t.Fatalf("%s %s expected %d got %d: %s", method, path, status, res.Code, res.Body)
+		}
+		return res
+	}
+	login := do("POST", "login", "", map[string]string{"token": secret}, 201)
+	owner := "cookie:" + login.Result().Cookies()[0].Value
+	d, extra := protocol.Token(), protocol.Token()
+	for _, id := range []string{d, extra} {
+		_, err = h.db.Exec(`INSERT INTO devices(id,name,platform,public_key,projects) VALUES(?,?,'darwin',?,?)`, id, "Test", make([]byte, 32), `[{"id":"repo","name":"Repo","location":"private-path"},{"id":"hidden","name":"hidden"}]`)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate the original store and a pending owner pairing before migration.
+	pair := do("POST", "link-codes", owner, nil, 201)
+	var old struct{ Code string }
+	json.Unmarshal(pair.Body.Bytes(), &old)
+	if _, err = h.db.Exec("DROP TABLE share_members;DROP TABLE share_logins; DROP TABLE share_audit;DROP TABLE share_tasks;DROP TABLE share_skills"); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	h, err = New(path, origin, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	do("GET", "me", owner, nil, 200)
+	do("POST", "pair", "", map[string]string{"client": "ios", "code": old.Code}, 201)
+	m := member{Name: "Jane", Author: "Jane Doe", Email: "jane@example.com", Grant: grant{Devices: []string{d}, Projects: []string{d + "/repo"}, Rights: []string{"create", "codex", "reply", "privateSkills"}, Git: "local"}}
+	invite := func(m member) string {
+		t.Helper()
+		v := do("POST", "sharing", owner, map[string]any{"Action": "invite", "Member": m}, 200)
+		var grant struct{ Code string }
+		if json.Unmarshal(v.Body.Bytes(), &grant) != nil || !validSecret(grant.Code) {
+			t.Fatal("missing invite")
+		}
+		in := map[string]string{"client": "ios", "code": grant.Code}
+		var auth struct{ Token string }
+		if json.Unmarshal(do("POST", "pair", "", in, 201).Body.Bytes(), &auth) != nil || !validSecret(auth.Token) {
+			t.Fatal("missing session")
+		}
+		do("POST", "pair", "", in, 401)
+		return auth.Token
+	}
+	a, b := invite(m), invite(m)
+	personal := m
+	personal.Grant.Git = "personal"
+	personal.Grant.Rights = []string{"codex", "create", "pull"}
+	personalLogin := invite(personal)
+	checkPersonal := func() {
+		t.Helper()
+		const repo = "https://example.test/org/repo.git"
+		credential := protocol.Token()
+		do("POST", "shared", personalLogin, sharedOptions{Action: "credentials", Token: credential, Repository: repo}, 204)
+		create := sharedOptions{Action: "create", Device: d, Project: "repo", Agent: "codex", Prompt: "fetch", Pull: true}
+		do("POST", "shared", personalLogin, create, 403)
+		create.PersonalGit = true
+		var job protocol.Task
+		if err := json.Unmarshal(do("POST", "shared", personalLogin, create, 201).Body.Bytes(), &job); err != nil {
+			t.Fatal(err)
+		}
+		pub, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = h.db.Exec("UPDATE devices SET public_key=?", []byte(pub)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = h.db.Exec("UPDATE tasks SET status='running' WHERE id=?", job.ID); err != nil {
+			t.Fatal(err)
+		}
+		lease := func(device, repository string, want int) {
+			t.Helper()
+			path := "/v1/workers/member-tasks/" + job.ID + "?action=pull&repository=" + memberDigest(repository)
+			req := httptest.NewRequest("GET", origin+path, nil)
+			stamp := strconv.FormatInt(time.Now().Unix(), 10)
+			req.Header.Set("X-AgentTether-Device", device)
+			req.Header.Set("X-AgentTether-Time", stamp)
+			req.Header.Set("X-AgentTether-Signature", protocol.Encode(ed25519.Sign(key, protocol.WorkerRequestProof("member-task", origin, device, "GET", path, stamp, ""))))
+			res := httptest.NewRecorder()
+			h.Handler().ServeHTTP(res, req)
+			if res.Code != want || strings.Contains(res.Body.String(), credential) != (want == 200) {
+				t.Fatalf("credential scope: got %d, want %d", res.Code, want)
+			}
+		}
+		lease(extra, repo, 403)
+		lease(d, repo+"-other", 403)
+		lease(d, repo, 200)
+		if strings.Contains(do("GET", "sharing", owner, nil, 200).Body.String(), credential) {
+			t.Fatal("credential in audit")
+		}
+		var options string
+		if err = h.db.QueryRow("SELECT options FROM share_tasks WHERE task=?", job.ID).Scan(&options); err != nil || strings.Contains(options, credential) {
+			t.Fatal("credential persisted in assignment")
+		}
+		do("POST", "shared", personalLogin, sharedOptions{Action: "credentials"}, 204)
+		lease(d, repo, 403)
+	}
+	var info struct{ Members []member }
+	json.Unmarshal(do("GET", "sharing", owner, nil, 200).Body.Bytes(), &info)
+	m = info.Members[0]
+	if m.Revision == "" || m.Deadline != 0 {
+		t.Fatal("bad revision")
+	}
+	do("GET", "me", a, nil, 200)
+	if err = h.ConfigurePush(PushOptions{Expo: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{a, b} {
+		do("POST", "notifications", token, registration{Provider: "expo", Address: "ExpoPushToken[" + token + "]"}, 204)
+	}
+	for _, p := range []string{"devices", "sharing", "login-sessions", "skills", "spaces", "sessions", "approvals"} {
+		do("GET", p, a, nil, 403)
+	}
+	for _, p := range []string{"worker-codes", "tasks", "skills", "live-ticket", "link-codes", "sharing"} {
+		do("POST", p, a, nil, 403)
+	}
+	view := do("GET", "shared", a, nil, 200).Body.String()
+	if strings.Contains(view, extra) || strings.Contains(view, "private-path") || strings.Contains(view, "hidden") || !strings.Contains(view, "Repo") {
+		t.Fatal(view)
+	}
+	o := sharedOptions{Action: "create", Device: d, Project: "hidden", Agent: "codex", Prompt: "test"}
+	do("POST", "shared", a, o, 403)
+	o.Project = "repo"
+	o.Push = true
+	do("POST", "shared", a, o, 403)
+	o.Push = false
+	do("POST", "shared", a, sharedOptions{Action: "skills", Skills: map[string]string{"private": "# skill"}}, 204)
+	var job protocol.Task
+	if json.Unmarshal(do("POST", "shared", a, o, 201).Body.Bytes(), &job) != nil || !protocol.MemberTask(job.ID) {
+		t.Fatal("member task")
+	}
+	do("GET", "shared/"+job.ID, b, nil, 403)
+	do("GET", "shared/"+job.ID, a, nil, 200)
+	if _, err = h.db.Exec("UPDATE devices SET projects='[]' WHERE id=?", d); err != nil {
+		t.Fatal(err)
+	}
+	do("GET", "shared/"+job.ID, a, nil, 403)
+	if strings.Contains(do("GET", "shared", a, nil, 200).Body.String(), job.ID) {
+		t.Fatal("removed project leaked task")
+	}
+	if _, err = h.db.Exec(`UPDATE devices SET projects='[{"id":"repo","name":"Repo"}]' WHERE id=?`, d); err != nil {
+		t.Fatal(err)
+	}
+	do("POST", "shared", b, sharedOptions{Action: "control", ID: job.ID, Control: protocol.Control{Kind: "stop", ID: "ctl"}}, 403)
+	tx, err := h.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := takeDispatchMode(t.Context(), tx, d, true, false, protocol.Message{SharedTasks: true})
+	tx.Rollback()
+	if err != nil || msg == nil || msg.Shared == nil || msg.Shared.Author != m.Author || msg.Shared.PersonalSkills["private"] != "# skill" {
+		t.Fatalf("dispatch %v %v", msg, err)
+	}
+	tx, err = h.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = enqueuePush(t.Context(), tx, protocol.Event{TaskID: job.ID, Kind: "completed", CreatedAt: time.Now().UnixMilli()}, protocol.ManagedSessionID(job.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	var digest string
+	if err = h.db.QueryRow("SELECT COUNT(*),p.digest FROM share_queue q JOIN share_push p ON p.id=q.registration").Scan(&count, &digest); err != nil || count != 1 || digest != memberDigest(a) {
+		t.Fatalf("notification crossed member boundary: %d %v", count, err)
+	}
+	m.Disabled = true
+	do("POST", "sharing", owner, map[string]any{"Action": "edit", "Member": m}, 200)
+	do("GET", "me", a, nil, 401)
+	if err = h.db.QueryRow("SELECT COUNT(*) FROM share_queue").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("revoked queued notification: %v %d", err, count)
+	}
+	var status string
+	if err = h.db.QueryRow("SELECT status FROM tasks WHERE id=?", job.ID).Scan(&status); err != nil || status != "stopped" {
+		t.Fatalf("queued task remained active %s %v", status, err)
+	}
+	do("GET", "me", b, nil, 200)
+	checkPersonal()
+	tx, _ = h.db.Begin()
+	defer tx.Rollback()
+	if loadAssignment(t.Context(), tx, &protocol.Dispatch{TaskID: job.ID}) {
+		t.Fatal("revoked task dispatched")
+	}
+}
+
+func TestShareReplicaNegotiation(t *testing.T) {
+	office, home := newReplicaPair(t)
+	sync := func(src, dst *Server) {
+		t.Helper()
+		x, err := src.readReplicaExchange(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = dst.applyReplicaExchange(t.Context(), x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if home.sharingPrimary() {
+		t.Fatal("old peer must not enable sharing")
+	}
+	sync(office, home)
+	sync(home, office)
+	if !home.sharingPrimary() || office.sharingPrimary() {
+		t.Fatal("sharing authority")
+	}
+	if _, err := home.db.Exec("INSERT INTO share_members(id,policy,revision) VALUES('alice','{}','1')"); err != nil {
+		t.Fatal(err)
+	}
+	token := protocol.Token()
+	if _, err := home.db.Exec("INSERT INTO share_logins VALUES(?,?,?,?)", memberDigest(token), "alice", "ios", time.Now().Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	sync(home, office)
+	peer := httptest.NewTLSServer(home.WorkerHandler())
+	defer peer.Close()
+	office.cluster.options.HomeWorker = peer.URL
+	office.cluster.client = peer.Client()
+	checkAccess := func(status int) {
+		t.Helper()
+		req := httptest.NewRequest("GET", office.origin+"/v1/app/me", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		office.Handler().ServeHTTP(res, req)
+		if res.Code != status {
+			t.Fatalf("standby access got %d want %d: %s", res.Code, status, res.Body)
+		}
+	}
+	checkAccess(200)
+	check := func(ctx context.Context) error {
+		var rev string
+		return office.db.QueryRowContext(ctx, "SELECT revision FROM share_members WHERE id='alice'").Scan(&rev)
+	}
+	if err := check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := home.db.Exec("DELETE FROM share_members"); err != nil {
+		t.Fatal(err)
+	}
+	// Standby still has the old login but the primary has already revoked it.
+	checkAccess(503)
+	sync(home, office)
+	checkAccess(401)
+	if err := check(t.Context()); err != sql.ErrNoRows {
+		t.Fatalf("replicated removal: %v", err)
+	}
+}
+
+func TestShareDeviceLimits(t *testing.T) {
+	g := grant{All: true, AllProjects: true, AllSkills: true, Git: "choice", Rights: []string{"commit", "pull", "push", "pr", "privateSkills", "approve", "reuseAgent"}, Blocked: map[string][]string{"a": {"localGit", "push", "approve", "localSkills", "reuseAgent"}}}
+	a := g.on("a")
+	if a.Git != "personal" || a.has("push") || a.has("approve") || a.has("reuseAgent") || a.AllSkills || !a.has("commit") {
+		t.Fatal(a)
+	}
+	b := g.on("b")
+	if b.Git != "choice" || !b.has("push") || !b.has("approve") || !b.AllSkills || !b.has("reuseAgent") {
+		t.Fatal(b)
+	}
+	g.Git = "local"
+	a = g.on("a")
+	if a.has("pull") || a.has("push") || a.has("pr") || !a.has("commit") {
+		t.Fatal(a)
+	}
+}

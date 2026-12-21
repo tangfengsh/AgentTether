@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS hub_pair_browser_ready (
 	session_id TEXT PRIMARY KEY REFERENCES app_sessions(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS hub_cluster_workflows (id INTEGER PRIMARY KEY CHECK(id=1));
+CREATE TABLE IF NOT EXISTS hub_cluster_members (id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS hub_cluster_skills (id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS workflow_bundle_chunks (
  run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
@@ -68,6 +69,7 @@ type replicaSpec struct {
 	space    bool
 	workflow bool
 	skill    bool
+	member   bool
 }
 
 var replicaTables = []replicaSpec{
@@ -84,6 +86,11 @@ var replicaTables = []replicaSpec{
 	{name: "app_session_names"},
 	{name: "app_session_browser_devices"},
 	{name: "hub_pair_browser_ready"},
+	{name: "share_members", member: true},
+	{name: "share_logins", member: true},
+	{name: "share_audit", member: true},
+	{name: "share_tasks", member: true},
+	{name: "share_skills", member: true},
 	{name: "tasks"},
 	{name: "task_execution"},
 	{name: "hub_pair_dispatches"},
@@ -305,6 +312,9 @@ func buildReplicaTriggers(ctx context.Context, tx *sql.Tx, t replicaTable, spec 
 	if spec.space {
 		guard += " AND EXISTS(SELECT 1 FROM hub_cluster_spaces WHERE id=1)"
 	}
+	if spec.member {
+		guard += " AND EXISTS(SELECT 1 FROM hub_cluster_members WHERE id=1)"
+	}
 	if spec.skill {
 		guard += " AND EXISTS(SELECT 1 FROM hub_cluster_skills WHERE id=1)"
 	}
@@ -401,7 +411,7 @@ func openReplica(ctx context.Context, db *sql.DB, id, node string) (map[string]r
 			return nil, fmt.Errorf("inspect %s: %w", spec.name, err)
 		}
 		tables[spec.name] = t
-		if seed && !spec.space && !spec.workflow && !spec.skill {
+		if seed && !spec.space && !spec.workflow && !spec.skill && !spec.member {
 			if spec.event {
 				if _, err = tx.ExecContext(ctx, "UPDATE OR IGNORE "+quoteColumn(t.name)+" SET hub_cluster_key="+eventReplicaKey(t.name, "")+" WHERE hub_cluster_key IS NULL"); err != nil {
 					return nil, err

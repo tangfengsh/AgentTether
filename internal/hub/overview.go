@@ -14,10 +14,10 @@ import (
 // Only the first conversation page is shared. Never cache searches, cursors,
 // credentials, or complete transcripts. Mutating endpoints recheck permissions.
 type overviewState struct {
-	sessions, devices, approvals, acceptances atomic.Uint64
-	mu                                        sync.Mutex
-	pages                                     map[string]overviewPage
-	loading                                   map[string]chan struct{}
+	sessions, devices, approvals, acceptances, spaces atomic.Uint64
+	mu                                                sync.Mutex
+	pages                                             map[string]overviewPage
+	loading                                           map[string]chan struct{}
 }
 type overviewPage struct {
 	generation uint64

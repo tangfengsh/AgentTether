@@ -44,6 +44,12 @@ Actualiza ambos Hubs y todos los Workers. En el móvil o el escritorio, abre **�
 
 Elige los agentes, las Skills locales que vas a subir, las que vas a descargar del Hub y las idénticas que quieres reutilizar. Si hay diferencias, se conserva la versión local por defecto. Revisa los datos privados antes de confirmar. Las nuevas asignaciones se sincronizan en ambas direcciones. Se conservan archivos y enlaces simbólicos originales. **管理安装** muestra la ruta de la copia independiente. Cambia las asignaciones y los modos en **共享技能库** y restaura versiones en **版本历史**. [Guía completa](README.md#sync-codex-skills-across-workers)
 
+## Varios Hubs y acceso compartido
+
+Añade o cambia de Hub en Ajustes. El principal y su réplica forman una entrada. En el navegador usa nombres de host distintos para Hubs independientes. Actualiza ambos nodos y el Worker. Desde el Hub principal invita a personas de confianza a todo el Hub o a Workers concretos y configura proyectos, tareas, Git y Skills. La invitación sirve una vez durante diez minutos. Cada miembro solo necesita el cliente. Se conservan las sesiones y los emparejamientos existentes.
+
+Cada tarea usa una copia de Git independiente. Por defecto usa las credenciales del Worker y el nombre y correo del miembro confirmados por el propietario. Puedes reutilizar la configuración de API del agente sin copiar sesiones personales de OAuth. La réplica deniega el acceso si no puede verificar los permisos con el principal. Las carpetas separadas bajo una misma cuenta del sistema no aíslan código no confiable. Usa una cuenta restringida o un Worker dedicado. [Más detalles](README.md#hub-sharing)
+
 ## Consola de escritorio para Windows
 
 Extrae `AgentTether-Windows-BUILD.zip` en la carpeta que prefieras. Abre `AgentTether.exe` en equipos Intel o AMD x64 y `AgentTether-arm64.exe` en equipos ARM64. Mantén `hub-url.txt` junto al ejecutable y escribe en él la dirección HTTPS de tu Hub. Tras iniciar sesión, selecciona el nombre del espacio en la parte superior derecha para cambiarlo o administrarlo. Conserva `hub-url.txt` al actualizar. [Cómo compilar el paquete (en inglés)](README.md#windows-desktop-console)

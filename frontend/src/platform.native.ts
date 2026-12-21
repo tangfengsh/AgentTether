@@ -125,11 +125,18 @@ export async function notificationRegistration(_profile: Profile): Promise<Regis
   return { provider: "expo", address: (await Notifications.getExpoPushTokenAsync({ projectId })).data };
 }
 
-export async function readNotificationPreference() {
-  return (await SecureStore.getItemAsync(enabledKey)) === "1";
+export async function readNotificationPreference(scope?: string) {
+  if (!scope || !isSecret(scope)) return (await SecureStore.getItemAsync(enabledKey)) === "1";
+  return (await SecureStore.getItemAsync(enabledKey + "." + scope)) === "1";
+}
+export async function migrateNotificationPreference(scope: string) {
+  if (!isSecret(scope) || (await SecureStore.getItemAsync(enabledKey)) !== "1") return;
+  await saveNotificationPreference(true, scope);
+  await SecureStore.deleteItemAsync(enabledKey);
 }
 
-export async function saveNotificationPreference(enabled: boolean) {
-  if (enabled) await SecureStore.setItemAsync(enabledKey, "1");
-  else await SecureStore.deleteItemAsync(enabledKey);
+export async function saveNotificationPreference(enabled: boolean, scope?: string) {
+  const key = scope && isSecret(scope) ? enabledKey + "." + scope : enabledKey;
+  if (enabled) await SecureStore.setItemAsync(key, "1");
+  else await SecureStore.deleteItemAsync(key);
 }

@@ -18,6 +18,7 @@ export function useSpaces(api: API, login: string, active: boolean, onExpired: (
   const [listing, setListing] = useState<{ api: API; key: string; data: SpaceList; legacy?: boolean }>();
   const [error, setError] = useState<unknown>();
   const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const currentList = listing?.api === api && listing.key === key ? listing : undefined;
   const selectedId = selected?.key === key ? selected.id : allSpacesId;
   const item = currentList && (selectedId === allSpacesId ? allSpaces : currentList.data.items.find((space) => space.id === selectedId));
@@ -92,6 +93,6 @@ export function useSpaces(api: API, login: string, active: boolean, onExpired: (
 
   return {
     item, selectedId, list: currentList?.data, legacy: currentList?.legacy, error, select, revision,
-    refresh: () => setRevision((value) => value + 1),
+    refresh,
   };
 }

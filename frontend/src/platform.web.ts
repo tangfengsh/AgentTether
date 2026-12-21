@@ -344,11 +344,13 @@ export async function notificationRegistration(profile: Profile): Promise<Regist
   return { provider: "web", address: data.endpoint, key: data.keys.p256dh, auth: data.keys.auth };
 }
 
-export async function readNotificationPreference() {
+export async function migrateNotificationPreference(_scope: string) {}
+
+export async function readNotificationPreference(_scope?: string) {
   try { return localStorage.getItem(notificationPreference) === "1"; } catch { return false; }
 }
 
-export async function saveNotificationPreference(enabled: boolean) {
+export async function saveNotificationPreference(enabled: boolean, _scope?: string) {
   try {
     if (enabled) localStorage.setItem(notificationPreference, "1");
     else localStorage.removeItem(notificationPreference);

@@ -43,3 +43,9 @@ test("desktop pairing accepts one copied code for the connected HTTPS Hub only",
   assert.equal(desktopPairCode(`${origin}/?pair=${code}`, origin), null);
   assert.equal(desktopPairCode(`https://user@hub.example.test:8443/#pair=${code}`, origin), null);
 });
+test("a scoped notification cannot fall back to the active Hub when its scope is invalid", () => {
+  const data = { sessionId: "t-member-" + "x".repeat(43), hubScope: "z".repeat(43) };
+  assert.deepEqual(sessionRoute(data), data);
+  assert.equal(sessionRoute({ ...data, hubScope: "https://untrusted.example.test" }), null);
+  assert.equal(routeQuery(data).includes(data.hubScope), false);
+});

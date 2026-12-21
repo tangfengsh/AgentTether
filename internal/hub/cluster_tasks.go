@@ -169,6 +169,14 @@ func takePairDispatch(ctx context.Context, tx *sql.Tx, device string, msg protoc
 				return nil, err
 			}
 		}
+		if protocol.MemberTask(job.TaskID) {
+			if !msg.SharedTasks {
+				return nil, nil
+			}
+			if !loadAssignment(ctx, tx, &job) {
+				return nil, markTaskUnknown(ctx, tx, job.TaskID, "成员授权已变更，停止重放")
+			}
+		}
 		if job.Model != "" && !msg.TaskModels {
 			return nil, nil
 		}

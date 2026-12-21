@@ -24,8 +24,9 @@ function SettingsRow({ title, value, onPress, disabled = false, expanded, naviga
   </Pressable>;
 }
 
-export function SettingsDialog({ api, profile, provider, desktopNotifications, close, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
+export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotifications, close, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
   api: API; profile: Profile; provider: ReturnType<typeof supportedProvider>; desktopNotifications: DesktopNotificationSettings; close: () => void;
+  hubMenu?: React.ReactNode;
   onHubJoin?: () => void;
   onSkills: () => void; onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
   onLogout: () => Promise<void>; onSwitchHub?: () => Promise<void>;
@@ -50,7 +51,7 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
   const [switchError, setSwitchError] = useState("");
   useEffect(() => {
     let active = true;
-    void readNotificationPreference().then((value) => { if (active) setEnabled(value); }).catch(() => {});
+    void readNotificationPreference(profile.replyScope).then((value) => { if (active) setEnabled(value); }).catch(() => {});
     return () => { active = false; };
   }, []);
 
@@ -64,13 +65,13 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
   }
   const enable = () => run(async () => {
     await api.register(await notificationRegistration(profile));
-    await saveNotificationPreference(true);
+    await saveNotificationPreference(true, profile.replyScope);
     setEnabled(true);
     setStatus("本设备的通知订阅已登记");
   });
   const disable = (notificationProvider: NonNullable<typeof provider>) => run(async () => {
     await api.removePush(notificationProvider);
-    await saveNotificationPreference(false);
+    await saveNotificationPreference(false, profile.replyScope);
     setEnabled(false);
     setStatus("本设备已停止接收通知");
   });
@@ -112,6 +113,7 @@ export function SettingsDialog({ api, profile, provider, desktopNotifications, c
     </View>
     {showAddress && <Notice message={label("长按选择并复制原文。")} />}
     <View style={styles.group}>
+      {hubMenu}
       <SettingsRow title={label("测试 Hub 延迟")} expanded={latency} onPress={() => setLatency((open) => !open)} />
       {latency && <View style={styles.options}><HubLatency origin={api.origin} hubPair={profile.hubPair} /></View>}
     </View>

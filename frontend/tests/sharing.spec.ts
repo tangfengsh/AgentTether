@@ -1,0 +1,64 @@
+import { expect, test } from "@playwright/test";
+test("owner invites a member without replacing the original login", async ({ page, browser }) => {
+  const admin = process.env.AGENTTETHER_UI_ADMIN;
+  if (!admin || process.env.AGENTTETHER_UI_WRITE !== "1") throw Error("Test fixture required");
+  await page.goto("/");
+  await page.getByLabel("Hub 密码或管理员令牌").fill(admin);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "共享与用户" }).click();
+  await page.getByRole("button", { name: "共享 Hub" }).click();
+  await page.getByLabel("成员名称").fill("Share test");
+  await page.getByLabel("确认 Git 提交姓名").fill("Member");
+  await page.getByLabel("确认 Git 提交邮箱").fill("member@example.test");
+  await page.getByRole("button", { name: "生成邀请" }).click();
+  const link = await page.getByText(/^https:.*#pair=/).textContent();
+  const guest = await browser.newPage({ ignoreHTTPSErrors: true, locale: "zh-CN" });
+  await guest.goto(link!);
+  await guest.getByRole("button", { name: "确认登录" }).click();
+  await expect(guest.getByText(/Share test ·/)).toBeVisible();
+  await expect(guest.getByRole("button", { name: "共享与用户" })).toHaveCount(0);
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await page.getByRole("button", { name: "停用", exact: true }).click();
+  await expect(guest.getByText(/登录已过期/)).toBeVisible({ timeout: 12000 });
+  await guest.close();
+  await page.reload();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("button", { name: "共享与用户" })).toBeVisible();
+});
+
+test("Hub bookmarks retain the owner session and never store a pairing secret", async ({ page }) => {
+  const admin = process.env.AGENTTETHER_UI_ADMIN;
+  if (!admin || process.env.AGENTTETHER_UI_WRITE !== "1") throw Error("Test fixture required");
+  await page.goto("/");
+  await page.getByLabel("Hub 密码或管理员令牌").fill(admin);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "我的 Hub", exact: true }).click();
+  await page.getByRole("button", { name: "重命名", exact: true }).click();
+  await page.getByLabel("显示名称", { exact: true }).fill("Hub one");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByText(/Hub one ·/)).toBeVisible();
+  const entry = page.getByLabel("HTTPS 地址或邀请链接");
+  await entry.fill("http://other.invalid/");
+  await page.getByRole("button", { name: "添加 Hub" }).click();
+  await expect(page.getByText(/Hub 地址必须是 HTTPS/)).toBeVisible();
+  const secret = "Q".repeat(43);
+  await page.route("https://second.example.test/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/html", body: "second" }),
+  );
+  await entry.fill("https://second.example.test/#pair=" + secret);
+  await page.getByRole("button", { name: "添加 Hub" }).click();
+  await page.waitForURL("https://second.example.test/#pair=" + secret);
+  await page.goto("/");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "我的 Hub", exact: true }).click();
+  await expect(page.getByText(/Hub one ·/)).toBeVisible();
+  await expect(page.getByText(/second.example.test ·/)).toBeVisible();
+  const saved = await page.evaluate(() => localStorage.getItem("agenttether.hubs.v2"));
+  expect(saved).toBeTruthy();
+  expect(saved).not.toContain(secret);
+  expect(saved).not.toContain(admin);
+  await page.getByRole("button", { name: "移除", exact: true }).click();
+  await expect(page.getByText(/second.example.test ·/)).toHaveCount(0);
+});

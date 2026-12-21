@@ -440,6 +440,14 @@ func (w *taskWorker) execute(job protocol.Dispatch, controls <-chan protocol.Con
 		emit(protocol.Event{Kind: "failed", Text: "执行电脑上的工作目录已不可用"})
 		return
 	}
+	if job.Shared != nil || protocol.MemberTask(job.TaskID) {
+		if job.Shared == nil {
+			emit(protocol.Event{Kind: "failed", Text: "共享授权缺失"})
+			return
+		}
+		w.executeShared(ctx, cfg, root, job, controls, emit)
+		return
+	}
 	if job.Workflow != nil {
 		w.runWorkflowTask(ctx, cfg, root, job, controls, emit)
 		return

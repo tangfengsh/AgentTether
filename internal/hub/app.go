@@ -97,6 +97,7 @@ func (s *Server) appRoutes(mux *http.ServeMux) {
 
 func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 	s.workflowRoutes(mux)
+	s.sharingRoutes(mux)
 	mux.HandleFunc("GET /v1/app/latency", func(w http.ResponseWriter, r *http.Request) {
 		if s.allowHubProbe(w, r) {
 			w.WriteHeader(http.StatusNoContent)
@@ -212,6 +213,10 @@ func (s *Server) operator(next http.HandlerFunc) http.HandlerFunc {
 			}()
 		}
 		session, err := s.sessionByToken(r.Context(), token)
+		if errors.Is(err, sql.ErrNoRows) && validSecret(token) {
+			s.memberRequest(w, r, token, bearer)
+			return
+		}
 		publicSession := session.Client == mobileWebClient || (session.native() && strings.HasPrefix(session.ID, mobileNativeSessionPrefix))
 		validEntrance := publicSession == isMobileWeb(r)
 		if s.cluster != nil && session.native() && isMobileWeb(r) {
@@ -408,7 +413,8 @@ func (s *Server) appPair(w http.ResponseWriter, r *http.Request) {
 		_, err = useAppGrant(ctx, tx, hash, mobileAppLinkGrant, "")
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		fail(w, http.StatusUnauthorized, "invalid or expired link code")
+		tx.Rollback()
+		s.pairMember(w, r, hash, client)
 		return
 	}
 	if err != nil {
@@ -556,12 +562,13 @@ func (s *Server) appMe(w http.ResponseWriter, r *http.Request) {
 		LANPhoneOrigin     string                            `json:"lanPhoneOrigin,omitempty"`
 		MacWorkerVersions  []protocol.PublishedWorkerVersion `json:"macWorkerVersions,omitempty"`
 		HubPair            *protocol.HubProfile              `json:"hubPair,omitempty"`
+		Sharing            bool                              `json:"sharing,omitempty"`
 		LinkedDispatches   bool                              `json:"linkedDispatches,omitempty"`
 		ManagedFollowups   bool                              `json:"managedFollowups,omitempty"`
 		PersistentLive     bool                              `json:"persistentLive"`
 		Workflows          bool                              `json:"workflows,omitempty"`
 		WorkflowAcceptance bool                              `json:"workflowAcceptance,omitempty"`
-	}{appSession: session, deviceVersions: s.deviceVersions(latestWorkerVersion),
+	}{Sharing: s.sharingPrimary(), appSession: session, deviceVersions: s.deviceVersions(latestWorkerVersion),
 		ReplyScope: protocol.Encode(replyScope[:]), PushProviders: s.push.providers(), WebPushKey: s.push.webPublic,
 		HubPair: pair, LinkedDispatches: true, ManagedFollowups: true, PersistentLive: true, Workflows: s.workflowsEnabled(),
 		WorkflowAcceptance: s.workflowsEnabled()}

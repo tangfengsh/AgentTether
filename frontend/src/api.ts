@@ -24,7 +24,13 @@ type DeviceVersions = {
   windowsWorkerPackage?: boolean;
   windowsWorkerVersion?: string;
 };
+export type Member = { ID:string; Name:string; Author:string; Email:string; Revision:string; Deadline:number; Disabled:boolean; Until:number;
+ Grant:{Blocked?:Record<string,string[]>;All:boolean; Devices:string[]; Projects:string[]; AllProjects:boolean; Rights:string[]; Git:string; Skills:string[]; AllSkills:boolean} };
+export type SharedHome = {devices:Device[]; member:Member; tasks:(Task & {Creator:string})[]; skills:Record<string,string>};
+export type ShareInfo = {members:Member[]; devices:Device[]; audit:{Actor:string;Target:string;Action:string;Stamp:number}[]};
 export type Profile = DeviceVersions & {
+  member?:Member;
+  sharing?:boolean;
   client: "web" | "mobile-web" | NativeClient;
   expiresAt: number;
   pushProviders: Provider[];
@@ -190,6 +196,11 @@ export function apiFor(connection: Connection) {
     livePages,
     origin: connection.origin,
     storageOrigin: connection.storageOrigin ?? connection.origin,
+    sharing: () => request<ShareInfo>("/sharing"),
+    manageMember: (Action:string, Member:Member) => post<LinkCode>("/sharing",{Action,Member}),
+    memberHome: () => request<SharedHome>("/shared"),
+    memberEvents: (id:string) => request<(TimelineEvent & {canApprove?:boolean})[]>("/shared/"+encodeURIComponent(id)),
+    memberAction: (body:object) => post<{id:string}|undefined>("/shared",body),
     me: (signal?: AbortSignal) => request<Profile>("/me", { signal }),
     login: (credential: string) => post<Profile>("/login", { token: credential }),
     pair: (code: string, client: "web" | NativeClient) => post<Profile & { token?: string }>("/pair", { code, client }),

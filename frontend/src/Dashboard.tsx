@@ -180,6 +180,7 @@ type DashboardProps = {
   api: API; profile: Profile; route: SessionRoute | null; onRoute: (route: SessionRoute | null) => void;
   active: boolean; onExpired: () => void; onLogout: () => Promise<void>;
   hubLive?: HubLive; onReadHealth?: ReadHealth; onComposing?: (value: boolean) => void;
+  hubMenu?: React.ReactNode;
   onSwitchHub?: (route: SessionRoute | null) => Promise<void>;
 };
 
@@ -203,7 +204,7 @@ export default function Dashboard(props: DashboardProps) {
   </>;
 }
 
-function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, onComposing, replyOutbox, spaces, openSpaces }: DashboardProps & {
+function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, onComposing, replyOutbox, spaces, openSpaces }: DashboardProps & {
   replyOutbox: ReplyOutbox; spaces: ReturnType<typeof useSpaces>; openSpaces: (panel: SpacePanel) => void;
 }) {
   const spaceId = spaces.legacy || spaces.item?.id === allSpacesId ? undefined : spaces.item?.id;
@@ -291,6 +292,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
   const pollAcceptances = active && profile.workflowAcceptance && !mobileDetail;
   const refreshSummary = useRef<(() => void) | null>(null);
   const watchOverview = hubLive?.watchOverview;
+  const refreshSpaces = spaces.refresh;
   const failures = useRef(new Map<OverviewSection, number>());
   useEffect(() => () => {
     onReadHealth?.("sessions", true);
@@ -305,6 +307,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
     const pending = new Set<OverviewSection>();
     const dirty = new Set<OverviewSection>();
     const unsubscribe = watchOverview?.((sections) => {
+      if (sections.includes("spaces")) refreshSpaces();
       for (const section of sections) wake.get(section)?.();
       if (sections.includes("sessions")) refreshSummary.current?.();
     });
@@ -413,7 +416,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       request.abort();
       Object.values(timers).forEach(clearTimeout);
     };
-  }, [api, spaceId, active, desktopAlertsEnabled, connectedAt, viewingSession, spaces.revision, refreshRevision, pollRecent, pollAcceptances, readRecent, updateRecent, watchOverview, onReadHealth]);
+  }, [api, spaceId, active, desktopAlertsEnabled, connectedAt, viewingSession, spaces.revision, refreshSpaces, refreshRevision, pollRecent, pollAcceptances, readRecent, updateRecent, watchOverview, onReadHealth]);
 
   const usesAgentCatalog = (browsingHistory && !sidebarHidden && tab === "sessions") || panel === "dispatch";
   useEffect(() => {
@@ -948,7 +951,7 @@ function SpaceDashboard({ api, profile, route, onRoute, active, onExpired, onLog
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
       {panel === "skills" && <Skills api={api} close={() => setPanel("settings")} />}
-      {panel === "settings" && <SettingsDialog onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
+      {panel === "settings" && <SettingsDialog hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
         desktopNotifications={desktopNotifications} close={() => setPanel(null)}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
         onSwitchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
@@ -1068,7 +1071,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   onReadHealth?: ReadHealth; onComposing?: (value: boolean) => void; switchHub?: () => Promise<void>; switchLabel: string;
 }) {
   const peerOnline = !!session && !session.online && !!devices.find((device) => device.id === session.deviceId)?.peerOnline;
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const mobile = width < 900;
   const timeline = useTimeline(api, id, active, onExpired, hubLive, onReadHealth);
   const { items: events, status: live } = timeline;
@@ -1586,7 +1589,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
 
   return (
     <View style={[styles.detail, !mobile && styles.desktopDetail]}>
-      <View style={[styles.detailHeader, mobile && styles.mobileDetailHeader]}>
+      <View style={[styles.detailHeader, mobile && styles.mobileDetailHeader, mobile && height <= 600 && styles.shortDetailHeader]}>
         {mobile ? <>
           <View style={styles.mobileTitleRow}>
             <Action label={label(reviewing ? "返回对话" : session?.originSessionId ? "返回原会话" : "返回会话")} glyph="‹" kind="quiet"
@@ -2295,6 +2298,7 @@ const styles = StyleSheet.create({
   detail: { flex: 1, minWidth: 0, minHeight: 0 },
   detailHeader: { gap: 5, paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1, borderColor: colors.line },
   mobileDetailHeader: { paddingHorizontal: 6, paddingVertical: 4, backgroundColor: colors.panel },
+  shortDetailHeader: { paddingVertical: 1 },
   mobileTitleRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   mobileTitleBody: { flex: 1, minWidth: 0, gap: 2 },
   mobileReviewNav: { flexDirection: "row", gap: 2, alignSelf: "flex-start", marginLeft: 6, marginBottom: 3, padding: 1,

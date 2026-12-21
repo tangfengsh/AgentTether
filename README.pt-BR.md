@@ -44,6 +44,12 @@ Atualize os dois Hubs e todos os Workers. No celular ou computador, abra **设�
 
 Selecione os agentes, as Skills locais para enviar, as do Hub para baixar e as idênticas para reutilizar. Em caso de diferença, a versão local tem prioridade por padrão. Confira os dados privados antes de confirmar. As novas atribuições passam a sincronizar nos dois sentidos. Arquivos e links simbólicos originais são preservados. **管理安装** mostra onde fica a cópia independente. Ajuste atribuições e modos em **共享技能库** e restaure versões em **版本历史**. [Guia completo](README.md#sync-codex-skills-across-workers)
 
+## Vários Hubs e acesso compartilhado
+
+Adicione ou alterne Hubs em Configurações. O primário e o reserva aparecem como uma entrada. No navegador, use nomes de host distintos para Hubs independentes. Atualize os dois nós e o Worker. No Hub primário, convide pessoas de confiança para todo o Hub ou para Workers específicos e configure projetos, tarefas, Git e Skills. O convite vale por dez minutos e permite um uso. Cada membro só precisa do cliente. Os logins e pareamentos existentes são mantidos.
+
+Cada tarefa usa uma cópia separada do Git. Por padrão, usa as credenciais do Worker e o nome e e-mail do membro confirmados pelo proprietário. É possível reutilizar as configurações de API do agente sem copiar sessões pessoais de OAuth. O reserva recusa o acesso se não puder confirmar a autorização com o primário. Pastas separadas na mesma conta do sistema não isolam código não confiável. Use uma conta restrita ou um Worker dedicado. [Mais detalhes](README.md#hub-sharing)
+
 ## Console de desktop para Windows
 
 Extraia `AgentTether-Windows-BUILD.zip` na pasta de sua preferência. Abra `AgentTether.exe` em computadores Intel ou AMD x64 e `AgentTether-arm64.exe` em computadores ARM64. Mantenha `hub-url.txt` ao lado do executável e informe nele o endereço HTTPS do Hub. Após entrar, selecione o nome do espaço no canto superior direito para alternar ou gerenciar espaços. Preserve `hub-url.txt` nas atualizações. [Como gerar o pacote (em inglês)](README.md#windows-desktop-console)

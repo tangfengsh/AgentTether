@@ -183,6 +183,8 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request) {
 		err = moveSpaceDevices(ctx, tx, input.ID, input.DeviceIDs)
 	}
 	if spaceResult(w, tx, err) {
+		s.overview.spaces.Add(1)
+		s.presenceChanged()
 		write(w, http.StatusCreated, item)
 	}
 }
@@ -211,6 +213,8 @@ func (s *Server) renameSpace(w http.ResponseWriter, r *http.Request) {
 			ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE spaces.name<>excluded.name`, id, input.Name)
 	}
 	if spaceResult(w, tx, err) {
+		s.overview.spaces.Add(1)
+		s.presenceChanged()
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -238,6 +242,8 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request) {
 		_, err = tx.ExecContext(ctx, "UPDATE spaces SET deleted=1 WHERE id=? AND deleted=0", id)
 	}
 	if spaceResult(w, tx, err) {
+		s.overview.spaces.Add(1)
+		s.presenceChanged()
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -292,6 +298,8 @@ func (s *Server) assignSpaceDevices(w http.ResponseWriter, r *http.Request) {
 		err = moveSpaceDevices(ctx, tx, id, input.DeviceIDs)
 	}
 	if spaceResult(w, tx, err) {
+		s.overview.spaces.Add(1)
+		s.presenceChanged()
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

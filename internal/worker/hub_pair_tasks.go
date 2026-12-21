@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -34,7 +35,7 @@ func (b *outbox) stagePairTask(ctx context.Context, owner string, job protocol.D
 	if err := json.Unmarshal(saved, &previous); err != nil {
 		return false, err
 	}
-	if job.ProjectID != previous.ProjectID || job.Agent != previous.Agent || job.Prompt != previous.Prompt ||
+	if !reflect.DeepEqual(job.Shared, previous.Shared) || job.ProjectID != previous.ProjectID || job.Agent != previous.Agent || job.Prompt != previous.Prompt ||
 		job.Model != previous.Model || job.ReasoningEffort != previous.ReasoningEffort {
 		return false, errors.New("dispatched task ID was reused with different input")
 	}

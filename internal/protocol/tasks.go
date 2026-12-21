@@ -40,6 +40,7 @@ type Control struct {
 }
 
 type Dispatch struct {
+	Shared          *SharedTask   `json:"shared,omitempty"`
 	TaskID          string        `json:"taskId"`
 	ProjectID       string        `json:"projectId,omitempty"`
 	Agent           string        `json:"agent,omitempty"`

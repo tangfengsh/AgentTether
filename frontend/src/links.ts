@@ -1,4 +1,4 @@
-export type SessionRoute = { sessionId: string; approvalId?: string };
+export type SessionRoute = { hubScope?: string; sessionId: string; approvalId?: string };
 export type PairLink = { origin: string; code: string };
 
 const id = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -71,7 +71,9 @@ export function sessionRoute(data: unknown): SessionRoute | null {
     return null;
   }
   const approval = "approvalId" in data ? data.approvalId : undefined;
-  return { sessionId: s, ...(typeof approval === "string" && id.test(approval) ? { approvalId: approval } : {}) };
+  const hubScope = "hubScope" in data ? data.hubScope : undefined;
+  if (hubScope !== undefined && (typeof hubScope !== "string" || !isSecret(hubScope))) return null;
+  return { sessionId: s, ...(hubScope ? {hubScope} : {}), ...(typeof approval === "string" && id.test(approval) ? { approvalId: approval } : {}) };
 }
 
 export function routeQuery(route: SessionRoute): string {

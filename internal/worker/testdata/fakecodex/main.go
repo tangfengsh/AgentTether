@@ -83,6 +83,14 @@ func main() {
 			if !sameRoot || p.ApprovalPolicy != "on-request" || p.SandboxPolicy.Type != "workspaceWrite" || p.SandboxPolicy.NetworkAccess {
 				os.Exit(2)
 			}
+			if len(p.Input) == 1 && p.Input[0].Text == "Edit shared checkout fixture" {
+				if filepath.Base(root) != "checkout" || filepath.Base(os.Getenv("CODEX_HOME")) != ".codex" || os.WriteFile("shared.txt", []byte("done"), 0600) != nil {
+					os.Exit(17)
+				}
+				response(m.ID, map[string]any{"turn": turn("inProgress")})
+				event("turn/completed", map[string]any{"turn": turn("completed")})
+				continue
+			}
 			if len(p.Input) == 1 && p.Input[0].Text == "Check dispatch model" {
 				if thread.Model != "fixture" || p.Effort != "high" {
 					os.Exit(10)

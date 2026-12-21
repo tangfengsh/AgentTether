@@ -100,6 +100,12 @@ Hub 目前不会预下载 GitHub 上的鸿蒙安装包。发布者需要在 Rele
 curl -fsS --max-time 6 -w '\nHTTP %{http_code} TLS %{time_appconnect}s 首字节 %{time_starttransfer}s 总耗时 %{time_total}s\n' https://hub.example.com/v1/app/ping
 ```
 
+## 多 Hub 与成员共享
+
+在「设置 → 我的 Hub」添加和切换连接，一组主备只占一项。浏览器请为独立 Hub 使用不同主机名。升级主备和 Worker 后，在主 Hub 的「设置 → 共享与用户」邀请可信成员使用整个 Hub 或指定 Worker，按项目配置任务、Git 和 Skills 权限。邀请十分钟内有效且只能用一次。成员只需客户端，原有登录和配对保留。
+
+任务使用独立 Git 副本，默认使用 Worker 本机认证，提交姓名和邮箱由所有者按成员确认。可选择复用 Agent 的 API 配置，不复制个人 OAuth 会话。备节点无法核实主节点授权时会拒绝成员访问。同一系统账号下的独立目录无法隔离不可信代码，请为此类任务使用受限账号或独立 Worker。[完整说明](README.md#hub-sharing)
+
 ## Windows 桌面版
 
 桌面版在应用窗口内使用 Microsoft WebView2 Runtime 打开已有 Hub。Hub 登录保存在桌面版自己的应用数据目录里。

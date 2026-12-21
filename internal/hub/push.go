@@ -215,6 +215,10 @@ func (s *Server) registerNotification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM share_push WHERE provider=? AND address=?", input.Provider, input.Address); err != nil {
+		internalError(w, err)
+		return
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM app_push_registrations
 		WHERE provider=? AND ((session_id=? AND address<>?) OR (address=? AND session_id<>?))`,
 		input.Provider, session.ID, input.Address, input.Address, session.ID); err != nil {
@@ -250,6 +254,7 @@ type pushMessage struct {
 }
 
 type pushRoute struct {
+	HubScope   string `json:"hubScope,omitempty"`
 	SessionID  string `json:"sessionId"`
 	ApprovalID string `json:"approvalId,omitempty"`
 }
@@ -283,6 +288,13 @@ func enqueuePush(ctx context.Context, tx *sql.Tx, e protocol.Event, sessionID st
 	if err != nil {
 		return err
 	}
+	if protocol.MemberTask(e.TaskID) {
+		_, err = tx.ExecContext(ctx, `INSERT INTO share_queue(registration,payload,due,expires)
+ SELECT p.id,?,?,? FROM share_push p JOIN share_logins l ON l.digest=p.digest JOIN share_tasks a ON a.member=l.member JOIN share_members m ON m.id=a.member AND m.revision=a.revision WHERE a.task=? AND l.expires>?`, string(body), now.UnixMilli(), expires, e.TaskID, now.UnixMilli())
+		if err != nil {
+			return err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO app_push_queue(registration_id,payload,due_at,expires_at)
 		SELECT r.id,?,?,? FROM app_push_registrations r JOIN app_sessions s ON s.id=r.session_id
 		WHERE s.expires_at=0 OR s.expires_at>?`, string(body), now.UnixMilli(), expires, now.UnixMilli())
@@ -300,7 +312,20 @@ func (s *Server) RunPush(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.sharingPrimary() {
+				now := time.Now().UnixMilli()
+				if _, err := s.db.ExecContext(ctx, "DELETE FROM share_queue WHERE expires<=? OR registration IN (SELECT p.id FROM share_push p JOIN share_logins l ON l.digest=p.digest WHERE l.expires<=?)", now, now); err != nil && ctx.Err() == nil {
+					log.Printf("member notification cleanup: %v", err)
+				}
+			}
 			for range 20 {
+				memberFound, err := s.deliverMemberPush(ctx)
+				if err != nil {
+					if ctx.Err() == nil {
+						log.Printf("member notifications: %v", err)
+					}
+					break
+				}
 				found, err := s.deliverPush(ctx)
 				if err != nil {
 					if ctx.Err() == nil {
@@ -308,7 +333,7 @@ func (s *Server) RunPush(ctx context.Context) {
 					}
 					break
 				}
-				if !found {
+				if !found && !memberFound {
 					break
 				}
 			}
@@ -368,6 +393,10 @@ func (s *Server) deliverPush(ctx context.Context) (bool, error) {
 	}
 	result := pushDrop
 	if s.push.enabled(r.Provider) {
+		if r.Provider == "expo" {
+			scope := sha256.Sum256([]byte("reply-outbox\x00" + loginID))
+			msg.Data.HubScope = protocol.Encode(scope[:])
+		}
 		result = s.push.send(ctx, r, msg)
 	}
 	switch {

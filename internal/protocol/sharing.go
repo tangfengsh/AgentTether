@@ -1,0 +1,23 @@
+package protocol
+
+import (
+	"net/mail"
+	"strings"
+)
+
+type SharedTask struct {
+	Member, Author, Email               string
+	Skills                              []string
+	AllSkills, HubSkills, ReuseAgent    bool
+	PersonalSkills                      map[string]string
+	Commit, Push, PersonalGit, Pull, PR bool
+}
+
+func ValidGitIdentity(name, email string) bool {
+	if !ValidName(name) || strings.ContainsAny(name, "<>") || len(email) > 254 {
+		return false
+	}
+	a, e := mail.ParseAddress(email)
+	return e == nil && a.Address == email && !strings.ContainsAny(email, "<>\r\n")
+}
+func MemberTask(id string) bool { return len(id) == 50 && strings.HasPrefix(id, "member-") }

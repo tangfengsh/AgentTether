@@ -44,6 +44,12 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 選擇 Agent、要上傳的本機 Skill、要下載的 Hub Skill 或可重用的相同項目。遇到同名差異時預設保留本機。確認前請檢查私人資料。確認後新分配的項目會自動雙向同步。既有檔案和軟連結會保留，獨立副本路徑見 **管理安装**。使用 **共享技能库** 調整分配或同步模式，於 **版本历史** 還原版本。[完整操作說明](README.md#sync-codex-skills-across-workers)
 
+## 多 Hub 與成員共享
+
+在「設定 → 我的 Hub」新增及切換連線，每組主備只佔一項。瀏覽器請為各 Hub 使用不同主機名稱。升級兩個節點和 Worker 後，在主 Hub 的「共享與使用者」邀請可信任的成員使用整個 Hub 或指定 Worker，依專案設定任務、Git 和 Skills 權限。邀請限用一次，十分鐘後失效。成員只需要用戶端，原有登入和配對會保留。
+
+任務使用獨立 Git 副本，預設採用 Worker 本機認證，由擁有者確認成員的提交姓名與信箱。可選擇沿用 Agent 的 API 設定，不複製個人 OAuth 工作階段。備援節點無法向主節點確認授權時會拒絕成員存取。同一系統帳號下的目錄無法隔離不可信任的程式碼，請使用受限帳號或獨立 Worker。[完整說明](README.md#hub-sharing)
+
 ## Windows 桌面版
 
 將 `AgentTether-Windows-BUILD.zip` 解壓縮到自選資料夾。Intel 或 AMD x64 電腦開啟 `AgentTether.exe`，ARM64 電腦開啟 `AgentTether-arm64.exe`。將 `hub-url.txt` 放在程式旁邊，並填入可連線的 Hub HTTPS 位址。登入後，點選右上角的空間名稱即可切換或管理空間。更新時保留原有的 `hub-url.txt`。[打包方式](README.md#windows-desktop-console)

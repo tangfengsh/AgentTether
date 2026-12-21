@@ -145,8 +145,8 @@ func (s *Server) appLive(w http.ResponseWriter, r *http.Request) {
 	if !s.appSessionAlive(ctx, session) {
 		return
 	}
-	snapshot := func() [4]uint64 {
-		return [4]uint64{s.overview.sessions.Load(), s.overview.devices.Load(), s.overview.approvals.Load(), s.overview.acceptances.Load()}
+	snapshot := func() [5]uint64 {
+		return [5]uint64{s.overview.sessions.Load(), s.overview.devices.Load(), s.overview.approvals.Load(), s.overview.acceptances.Load(), s.overview.spaces.Load()}
 	}
 	previous := snapshot()
 	var updatesDue <-chan time.Time
@@ -182,7 +182,7 @@ func (s *Server) appLive(w http.ResponseWriter, r *http.Request) {
 			current := snapshot()
 			if current != previous {
 				changed := []string{}
-				for i, name := range []string{"sessions", "devices", "approvals", "acceptances"} {
+				for i, name := range []string{"sessions", "devices", "approvals", "acceptances", "spaces"} {
 					if previous[i] != current[i] {
 						changed = append(changed, name)
 					}

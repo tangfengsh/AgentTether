@@ -53,6 +53,9 @@ func (a claudeTaskApproval) closed(id string, success bool) protocol.Event {
 // runClaudeTaskWithModel speaks the native Claude Code stream JSON protocol. Managed
 // sessions are ephemeral, just like Worker-managed Codex tasks.
 func runClaudeTaskWithModel(parent context.Context, binary, root, prompt, model string, controls <-chan protocol.Control, emit func(protocol.Event), assistantText func(string)) (string, string) {
+	return runClaudeWithEnv(parent, binary, root, prompt, model, controls, emit, assistantText, nil)
+}
+func runClaudeWithEnv(parent context.Context, binary, root, prompt, model string, controls <-chan protocol.Control, emit func(protocol.Event), assistantText func(string), env []string) (string, string) {
 	if binary == "" {
 		return "failed", "执行电脑上未找到 Claude Code CLI"
 	}
@@ -65,6 +68,7 @@ func runClaudeTaskWithModel(parent context.Context, binary, root, prompt, model 
 		args = append(args, "--model", model)
 	}
 	cmd := exec.Command(binary, args...)
+	cmd.Env = env
 	cmd.Dir, cmd.Stderr = root, io.Discard
 	input, err := cmd.StdinPipe()
 	if err != nil {

@@ -4,6 +4,9 @@ import { label } from "./i18n";
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from "react-native-safe-area-context";
 
 import { APIError, apiFor, errorMessage, type API, type Connection, type Profile } from "./api";
+import { HubMenu } from "./HubMenu";
+import { MemberDashboard } from "./Sharing";
+import { rememberHub, forgetHub, hubs, storedLogin, type SavedHub } from "./hubDirectory";
 import Dashboard from "./Dashboard";
 import { HubSwitchAction, ManualHubSwitch, type ManualHubTarget } from "./HubSwitch";
 import { browserHubReady, loadPairedNativeHub, peerOrigin, trustedHubPair, waitForBrowserHub } from "./hubPair";
@@ -117,7 +120,12 @@ function Entry() {
       setError(code ? "" : label("链接无效或地址不匹配。请在「配对桌面版」选择 {origin}，重新生成链接。", { origin: window.location.origin }));
       return;
     }
-    try { setPending(parsePairURL(url)); setError(""); }
+    try {
+      const origin = new URL(url.trim()).origin;
+      const code = desktopPairCode(url, origin);
+      setPending(code ? { origin, code } : parsePairURL(url));
+      setError("");
+    }
     catch (error) { setError(errorMessage(error)); }
   }, []);
 
@@ -129,7 +137,35 @@ function Entry() {
     if (onHome) return suppressHomeSwipe();
   }, [onHome]);
   useEffect(() => { if (profile && !webCode && !pending) prepareRoute(); }, [profile, webCode, pending]);
-  useEffect(() => listenNotifications(acceptRoute), [acceptRoute]);
+  useEffect(() => {
+    if (connection && profile) void rememberHub(connection, profile).catch(() => {});
+  }, [connection, profile]);
+
+  const chooseHub = useCallback(async (item: SavedHub, target?: SessionRoute) => {
+    if (Platform.OS === "web") {
+      if (item.origin !== window.location.origin) window.location.assign(item.origin);
+      return;
+    }
+    const login = await storedLogin(item);
+    await saveConnection(login);
+    setManualTarget(null);
+    setPending(null);
+    setRoute(target ?? null);
+    setConnection(login);
+    setProfile(null);
+    setRestoring(true);
+    setError("");
+  }, []);
+  useEffect(() => {
+    if (startup) return;
+    return listenNotifications((next) => {
+      if (!next.hubScope || profile?.replyScope === next.hubScope) return acceptRoute(next);
+      void hubs().then((all) => {
+        const item = all.find((h) => h.scope === next.hubScope);
+        if (item) return chooseHub(item, next);
+      }).catch(() => {});
+    });
+  }, [acceptRoute, chooseHub, profile?.replyScope, startup]);
   useEffect(() => listenPairLinks(receiveURL), [receiveURL]);
   useEffect(() => listenActivity(setActive), []);
 
@@ -377,11 +413,14 @@ function Entry() {
         const result = await apiFor({ origin: pending.origin }).pair(pending.code, client);
         if (!result.token) throw new Error(label("Hub 未返回 App 会话"));
         const next = { origin: pending.origin, token: result.token };
+        if (connection && profile) await rememberHub(connection, profile);
         await saveConnection(next);
+        setRoute(null);
         setConnection(next);
         setProfile(null);
         setPending(null);
-        setProfile(await apiFor(next).me());
+        try { acceptProfile(await apiFor(next).me()); }
+        catch (failure) { profileUnavailable(failure); return; }
       }
       setRestoring(false);
     } catch (error) { setError(errorMessage(error)); }
@@ -391,7 +430,8 @@ function Entry() {
   async function logout() {
     if (!api) return;
     await api.logout();
-    await saveNotificationPreference(false);
+    await forgetHub(api.origin, profile?.replyScope).catch(() => {});
+    await saveNotificationPreference(false,profile?.replyScope);
     await saveConnection(null);
     setRestoring(false);
     setProfile(null);
@@ -457,9 +497,11 @@ function Entry() {
   if (startup || browserHandoff) return <View style={styles.center}><ActivityIndicator color={colors.accent} /></View>;
   const manualSwitch = manualTarget && manualTarget.origin === other &&
     <ManualHubSwitch target={manualTarget} close={() => setManualTarget(null)} />;
+  const hubMenu = <HubMenu api={api} profile={profile} choose={chooseHub} receive={receiveURL} />;
   if (api && profile && !webCode && !pending) {
+    if (profile.member) return <>{hubMenu}<MemberDashboard profile={profile} key={profile.replyScope} api={api} logout={logout} expire={expire} initial={route?.sessionId.slice(2)} /></>;
     return <>
-      <Dashboard api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
+      <Dashboard hubMenu={hubMenu} key={profile.replyScope} api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
         onComposing={setComposing} onRoute={setRoute} onExpired={expire} onLogout={logout} onSwitchHub={other ? switchPairedHub : undefined} />
       {manualSwitch}
     </>;
@@ -492,6 +534,7 @@ function Entry() {
         {retrySwitch}
       </View>
     </View>}
+    {Platform.OS !== "web" && !pending && hubMenu}
     <LogIn pending={pending} pendingWeb={!!webCode} mobileWeb={qrOnly} busy={loading} error={error}
       onURL={receiveURL} onPair={() => void pair()} onLogin={(credential) => void signIn(credential)}
       onCancel={() => { setPending(null); setWebCode(null); setError(""); }} />

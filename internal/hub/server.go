@@ -27,6 +27,7 @@ import (
 const pairingTTL = 5 * time.Minute
 
 type Server struct {
+	memberTokens           sync.Map
 	db                     *sql.DB
 	readDB                 *sql.DB
 	sessionReadDB          *sql.DB
@@ -499,6 +500,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 			heartbeat.HubPairCapable = ready.HubPair != nil
 			heartbeat.WorkflowTasks = ready.WorkflowTasks
 			heartbeat.TeamWorkflows = ready.TeamWorkflows
+			heartbeat.SharedTasks = auth.SharedTasks && (s.cluster == nil || s.sharingPrimary())
 			heartbeat.TaskModels = auth.TaskModels
 			response, err = s.syncTasks(r.Context(), auth.DeviceID, conn, heartbeat)
 			if err != nil {

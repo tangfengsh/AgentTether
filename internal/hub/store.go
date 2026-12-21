@@ -64,7 +64,7 @@ func openStore(path string) (*sql.DB, error) {
 			init = append(init, "PRAGMA "+pragma)
 		}
 	}
-	for _, statement := range append(init, schema, taskSchema, dispatchAgentSchema, sessionSchema, desktopApprovalSchema, sessionReplySchema, sessionActionSchema, sessionDeletionSchema, appSchema, spaceSchema, projectCreationSchema, pushSchema, attachmentSchema, modelSchema, workerUpdateSchema, workflowSchema, skillSchema) {
+	for _, statement := range append(init, schema, taskSchema, dispatchAgentSchema, sessionSchema, desktopApprovalSchema, sessionReplySchema, sessionActionSchema, sessionDeletionSchema, appSchema, sharingSchema, spaceSchema, projectCreationSchema, pushSchema, attachmentSchema, modelSchema, workerUpdateSchema, workflowSchema, skillSchema) {
 		if _, err := db.Exec(statement); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("initialize database: %w", err)
