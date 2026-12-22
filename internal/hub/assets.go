@@ -73,6 +73,11 @@ func (s *Server) ServeWeb(dir string) error {
 			hash, err := hex.DecodeString(digest)
 			signedBinary := err == nil && len(hash) == 32 && (suffix == "bin" || suffix == "bin.gz")
 			repairTool := filename == "AgentTether-Upgrade.exe"
+			if filename == "AgentTether-Windows.zip" {
+				// The first manual install downloads both architectures over the public relay.
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Minute))
+				w.Header().Set("Content-Disposition", "attachment; filename=AgentTether-Windows.zip")
+			}
 			if signedBinary || repairTool || filename == "AgentTether-Upgrade.exe.gz" {
 				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 				if (suffix == "bin" || repairTool) && serveCompressedAsset(w, r, files, name, "application/octet-stream") {

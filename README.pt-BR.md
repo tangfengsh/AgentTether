@@ -62,6 +62,8 @@ Cada tarefa usa uma cópia separada do Git. Por padrão, usa as credenciais do W
 
 Extraia `AgentTether-Windows-BUILD.zip` na pasta de sua preferência. Abra `AgentTether.exe` em computadores Intel ou AMD x64 e `AgentTether-arm64.exe` em computadores ARM64. Mantenha `hub-url.txt` ao lado do executável e informe nele o endereço HTTPS do Hub. Após entrar, selecione o nome do espaço no canto superior direito para alternar ou gerenciar espaços. Preserve `hub-url.txt` nas atualizações. [Como gerar o pacote (em inglês)](README.md#windows-desktop-console)
 
+O proprietário e os membros podem atualizar o cliente Windows em **Configurações → Aplicativo para desktop**. Se não houver um canal configurado, baixe o pacote do Hub, feche o aplicativo e substitua apenas o executável. Mantenha `hub-url.txt` e o certificado. [Publicação automática no Hub](README.md#rolling-beta)
+
 Em Settings → Pair the desktop app, selecione o endereço exibido no Windows, gere o link de uso único e copie-o. Se houver um endereço público, ele será selecionado por padrão. A senha só funciona no endereço de administração.
 
 ## Escolha a forma de acesso

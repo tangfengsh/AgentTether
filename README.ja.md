@@ -62,6 +62,8 @@ Hub の所有者はその Hub の全会話を閲覧でき、メンバー別の�
 
 `AgentTether-Windows-BUILD.zip` を任意のフォルダーに展開します。Intel または AMD の x64 PC では `AgentTether.exe`、ARM64 PC では `AgentTether-arm64.exe` を開きます。実行ファイルと同じフォルダーの `hub-url.txt` に Hub の HTTPS アドレスを設定します。ログイン後、右上のスペース名から切り替えや管理ができます。更新時は既存の `hub-url.txt` を残してください。[ビルド方法（英語）](README.md#windows-desktop-console)
 
+所有者も共有メンバーも「設定 → デスクトップ版」から Windows アプリを更新できます。更新チャネルが未設定の場合は Hub からパッケージをダウンロードし、アプリを終了して実行ファイルだけを置き換えます。`hub-url.txt` と証明書は残してください。[Hub への自動配信](README.md#rolling-beta)
+
 「設定 → デスクトップアプリをペアリング」で Windows と同じ接続先を選び、ワンタイムリンクを作成してコピーします。公開アドレスが設定されていれば初期選択されます。パスワードは管理用アドレスでのみ使えます。
 
 ## 接続方式を選ぶ

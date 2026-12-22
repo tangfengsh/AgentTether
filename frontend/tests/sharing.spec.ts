@@ -50,7 +50,8 @@ test("owner invites a member without replacing the original login", async ({ pag
   await page.getByLabel("确认 Git 提交邮箱").fill("member@example.test");
   await page.getByRole("button", { name: "生成邀请" }).click();
   const link = await page.getByText(/^https:.*#pair=/).textContent();
-  const guest = await browser.newPage({ ignoreHTTPSErrors: true, locale: "zh-CN" });
+  const guestContext = await browser.newContext({ ignoreHTTPSErrors: true, locale: "zh-CN" });
+  const guest = await guestContext.newPage();
   const denied: string[] = [];
   guest.on("response", (response) => {
     if (response.status() === 403) denied.push(new URL(response.url()).pathname);
@@ -60,6 +61,40 @@ test("owner invites a member without replacing the original login", async ({ pag
   await expect(guest.getByText(/Share test ·/)).toBeVisible();
   await expect(guest.getByRole("button", { name: "共享与用户" })).toHaveCount(0);
   const button = (name: string) => guest.getByRole("button", { name, exact: true });
+  await button("设置").click();
+  await expect(button("桌面版")).toHaveCount(0);
+  await button("关闭").click();
+
+  const desktop = await guest.context().newPage();
+  await desktop.addInitScript(() => {
+    window.AgentTetherDesktopVersion = "0.1.4";
+    const bridge = new EventTarget();
+    Reflect.set(bridge, "postMessage", ({ kind }: { kind: string }) => {
+      const status = kind === "desktop-update-state" ? "current" : kind === "desktop-check-update" ? "available"
+        : kind === "desktop-install-update" ? "restarting" : "";
+      if (status) bridge.dispatchEvent(new MessageEvent("message", {
+        data: { kind: "desktop-update", status, latest: "0.1.139" },
+      }));
+    });
+    Reflect.set(window.chrome ??= {}, "webview", bridge);
+  });
+  await desktop.goto(new URL("/?desktop=windows", guest.url()).href);
+  const action = (name: string) => desktop.getByRole("button", { name, exact: true });
+  await action("设置").click();
+  await expect(action("Worker 更新")).toHaveCount(0);
+  await expect(action("共享与用户")).toHaveCount(0);
+  await action("桌面版").click();
+  await action("检查桌面版更新").click();
+  await expect(desktop.getByText("最新版本 v0.1.139")).toBeVisible();
+  await action("安装并重启桌面版").click();
+  await expect(desktop.getByText("正在重启桌面版…")).toBeVisible();
+  await desktop.evaluate(() => {
+    const bridge = window.chrome!.webview as unknown as EventTarget;
+    bridge.dispatchEvent(new MessageEvent("message", { data: { kind: "desktop-update", status: "unconfigured" } }));
+  });
+  await expect(action("下载桌面版安装包")).toBeVisible();
+  await desktop.close();
+
   await expect(button("历史记录")).toBeVisible();
   await expect(guest.getByRole("button", { name: /^打开会话 / })).toHaveCount(0);
   const devices = await guest.evaluate(async () => (await fetch("/v1/app/workspace/devices")).json());
@@ -97,7 +132,7 @@ test("owner invites a member without replacing the original login", async ({ pag
   await page.getByRole("button", { name: "完成", exact: true }).click();
   await page.getByRole("button", { name: "停用", exact: true }).click();
   await expect(guest.getByText(/登录已过期/)).toBeVisible({ timeout: 12000 });
-  await guest.close();
+  await guestContext.close();
   await page.reload();
   await page.getByRole("button", { name: "成员任务", exact: true }).click();
   await page.getByRole("button", { name: "Share test", exact: true }).click();

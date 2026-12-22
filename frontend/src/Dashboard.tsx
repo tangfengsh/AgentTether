@@ -36,7 +36,7 @@ import { SessionProjects } from "./SessionProjects";
 import { SessionChanges, SessionReports } from "./SessionReview";
 import { SessionSubagents } from "./SessionSubagents";
 import { HubJoinDialog } from "./HubJoinDialog";
-import { SettingsDialog } from "./SettingsDialog";
+import { DesktopUpdateSettings, SettingsDialog } from "./SettingsDialog";
 import { spaceError, spaceName, SpaceDialog, type SpacePanel } from "./Spaces";
 import { Action, Chip, colors, common, Dialog, Empty, Field, Notice } from "./ui";
 import { useSpaces } from "./useSpaces";
@@ -954,6 +954,7 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
       {profile.member && (panel === "dispatch" || panel === "settings") && <Dialog title={label(panel === "dispatch" ? "派活" : "设置")} close={() => setPanel(null)}>
         {panel === "settings" && <>
           {hubMenu}
+          <DesktopUpdateSettings />
           <Action label="管理空间" onPress={() => { setPanel(null); openSpaces({ kind: "manage" }); }} />
           {onSwitchHub && <Action label={switchLabel} onPress={() => void onSwitchHub(route)} />}
         </>}

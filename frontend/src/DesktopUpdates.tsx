@@ -47,15 +47,16 @@ export function DesktopUpdates() {
   const current = window.AgentTetherDesktopVersion;
   if (!bridge || !current) return <Notice message={label("旧版未编号，请先安装最新版桌面程序")} />;
 
-  async function openRepair() {
+  const manual = update.status === "unconfigured";
+  async function downloadPackage() {
     setRepair("checking");
-    const url = "/desktop-releases/AgentTether-Upgrade.exe";
+    const url = manual ? "/desktop-releases/AgentTether-Windows.zip" : "/desktop-releases/AgentTether-Upgrade.exe";
     try {
       const response = await fetch(url, { method: "HEAD", cache: "no-store" });
       if (!response.ok) throw new Error("Desktop repair tool is unavailable");
       const link = document.createElement("a");
       link.href = url;
-      link.download = "AgentTether-Upgrade.exe";
+      link.download = url.split("/").pop()!;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -88,11 +89,13 @@ export function DesktopUpdates() {
       label("桌面版更新在「{step}」阶段失败", { step: progress }) : label(messages[update.status])}
       danger={update.status === "unavailable" || update.status === "failed"} />}
     {!busy && <View style={common.row}>
-      {offerUpdate && needsRepair ? <Action label={label("修复自动更新")} kind="primary" disabled={repair === "checking"}
-        onPress={() => void openRepair()} /> : offerUpdate ? <Action label={label("安装并重启桌面版")} kind="primary"
+      {manual || (offerUpdate && needsRepair) ? <Action label={label(manual ? "下载桌面版安装包" : "修复自动更新")} kind="primary" disabled={repair === "checking"}
+        onPress={() => void downloadPackage()} /> : offerUpdate ? <Action label={label("安装并重启桌面版")} kind="primary"
         onPress={() => bridge.postMessage({ kind: "desktop-install-update" })} /> :
         <Action label={label("检查桌面版更新")} onPress={() => bridge.postMessage({ kind: "desktop-check-update" })} />}
     </View>}
+    {manual && <Notice message={label(repair === "failed" ? "此 Hub 暂未提供桌面版安装包。" :
+      "首次更新请退出桌面版，解压后只替换原程序，保留 hub-url.txt 和证书。以后可在此直接升级。")} danger={repair === "failed"} />}
     {offerUpdate && needsRepair && <Notice message={label(repair === "ready" ?
       "请打开下载的修复工具，并按提示选择旧版程序。" : repair === "failed" ?
       "这个 Hub 暂未提供自动更新修复工具。" : "此版本需修复一次，之后可在应用内自动安装更新。")} danger={repair === "failed"} />}

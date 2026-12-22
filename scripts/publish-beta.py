@@ -2,6 +2,7 @@
 """Build from the committed tree. With --publish, update the single beta prerelease."""
 import argparse
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import plistlib
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
@@ -147,7 +149,54 @@ def package_mobile(work, dest, code):
     return [apk, ipa]
 
 
-def build(work, dest, revision, code):
+HUB_HOME = Path.home() / "Library/Application Support/AgentTetherHub"
+DESKTOP_DIR = Path("frontend/public/desktop-releases")
+
+
+def desktop_channel():
+    key = Path(os.environ.get("AGENTTETHER_DESKTOP_RELEASE_KEY", HUB_HOME / "release-signing/desktop-release.key"))
+    public = output("go", "run", "./cmd/agenttether-hub", "desktop-release", "public-key", "-key", key.resolve())
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", public):
+        raise ValueError("Invalid desktop release public key")
+    return key.resolve(), public
+
+
+def sign_desktops(src, package, code, key):
+    # Sign exactly the two executables shipped in the public ZIP.
+    directory = src / DESKTOP_DIR
+    directory.mkdir()
+    with ZipFile(package) as bundle, tempfile.TemporaryDirectory() as tmp:
+        for exe in ("AgentTether.exe", "AgentTether-arm64.exe"):
+            binary = bundle.extract("AgentTether-Windows-Desktop/" + exe, tmp)
+            subprocess.run(["go", "run", "./cmd/agenttether-hub", "desktop-release", "publish",
+                            "-key", key, "-version", f"0.1.{code}", "-binary", binary, "-dir", directory],
+                           cwd=src, check=True)
+    for arch in ("amd64", "arm64"):
+        manifest = json.loads((directory / f"windows-{arch}.json").read_text())
+        binary = directory / (manifest["sha256"] + ".bin")
+        if manifest["arch"] != arch or manifest["version"] != f"0.1.{code}" or digest(binary) != manifest["sha256"]:
+            raise ValueError("Desktop update does not match its manifest")
+    shutil.copyfile(src / "dist/AgentTether-Upgrade.exe", directory / "AgentTether-Upgrade.exe")
+    shutil.copyfile(package, directory / "AgentTether-Windows.zip")
+    for path in list(directory.glob("*.bin")) + [directory / "AgentTether-Upgrade.exe"]:
+        path.with_suffix(path.suffix + ".gz").write_bytes(gzip.compress(path.read_bytes(), mtime=0))
+    directory.chmod(0o755)
+    for path in directory.iterdir():
+        path.chmod(0o644)
+
+
+def refresh_desktops(source, target):
+    # A running Hub can mount this directory read-only. Publish the manifests
+    # last and retain previous digests for downloads already in progress.
+    target.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        for path in sorted(source.iterdir(), key=lambda item: item.suffix == ".json"):
+            staged = Path(tmp) / path.name
+            shutil.copy(path, staged)
+            staged.replace(target / path.name)
+
+
+def build(work, dest, revision, code, channel):
     mobile = package_mobile(work, dest, code)
     src = work / "source"
     src.mkdir()
@@ -178,10 +227,17 @@ def build(work, dest, revision, code):
                 or actual["bundleName"] != app["app"]["bundleName"]):
             raise ValueError("HAP metadata does not match this build")
 
+    key, public = channel
+    subprocess.run(["bash", "scripts/package-desktops.sh", str(code), dest], cwd=src, check=True,
+                   env=dict(os.environ, AGENTTETHER_DESKTOP_RELEASE_PUBLIC_KEY=public))
+    sign_desktops(src, dest / f"AgentTether-Windows-{code}.zip", code, key)
+
     # Ship the tracked Docker build inputs so installation needs no private registry.
     context = work / "context.tar"
     subprocess.run(["git", "archive", "-o", context, revision, "Dockerfile", ".dockerignore",
                     "go.mod", "go.sum", "cmd", "internal", "frontend", "scripts/Enable-Agent-Sessions.cmd"], check=True)
+    with tarfile.open(context, "a") as archive:
+        archive.add(src / DESKTOP_DIR, arcname=str(DESKTOP_DIR))
     hub = f"0.3.{code}"
     image = f"agenttether-beta-build:{code}"
     subprocess.run(["docker", "build", "--build-arg", f"AGENTTETHER_BUILD_VERSION={hub}", "-t", image, "."],
@@ -189,7 +245,11 @@ def build(work, dest, revision, code):
     subprocess.run(["bash", "scripts/package-release.sh", image], cwd=src, check=True,
                    env=dict(os.environ, AGENTTETHER_BUILD_VERSION=hub, AGENTTETHER_BETA_CONTEXT=str(context)))
     shutil.move(src / "dist" / SETUP, dest / SETUP)
-    subprocess.run(["bash", "scripts/package-desktops.sh", str(code), dest], cwd=src, check=True)
+    with ZipFile(dest / SETUP) as setup:
+        for path in (src / DESKTOP_DIR).iterdir():
+            for folder in (str(DESKTOP_DIR), "hub-native/web/desktop-releases"):
+                if setup.read(f"AgentTether-Setup/{folder}/{path.name}") != path.read_bytes():
+                    raise ValueError(f"Missing or stale desktop update: {path.name}")
     desktops = [dest / f"AgentTether-{platform}-{code}.{ext}"
                 for platform, ext in [("Windows", "zip"), ("macOS", "zip"), ("Linux", "deb")]]
     launcher = dest / f"AgentTether-Start-{code}.cmd"
@@ -317,11 +377,15 @@ def main():
         code = next_build(rows, json.loads((ROOT / APP).read_text())["app"]["versionCode"])
         dest = dist / f"beta-{code}"
         dest.mkdir(exist_ok=True)
+        channel = desktop_channel()
         mobile_build(Path(work), revision, code, args.mobile_run)
-        files = build(Path(work), dest, revision, code)
+        files = build(Path(work), dest, revision, code, channel)
         print(dest)
         if args.publish:
             publish(revision, code, files)
+            target = Path(os.environ.get("AGENTTETHER_DESKTOP_RELEASES", HUB_HOME / "desktop-releases"))
+            refresh_desktops(Path(work) / "source" / DESKTOP_DIR, target)
+            print(f"Windows desktop updates published to {target}")
 
 
 if __name__ == "__main__":

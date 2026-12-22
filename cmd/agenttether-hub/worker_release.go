@@ -19,7 +19,7 @@ import (
 
 func binaryReleaseCommand(command string, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: agenttether-hub %s <keygen|publish>", command)
+		return fmt.Errorf("usage: agenttether-hub %s <keygen|public-key|publish>", command)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	keyPath := flags.String("key", "", "private release signing key file")
@@ -45,6 +45,19 @@ func binaryReleaseCommand(command string, args []string) error {
 		}
 		fmt.Println(protocol.Encode(pub))
 		return nil
+	case "public-key":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *keyPath == "" || flags.NArg() != 0 {
+			return errors.New("specify -key for the release signing key")
+		}
+		private, err := readReleaseKey(*keyPath)
+		if err != nil {
+			return err
+		}
+		fmt.Println(protocol.Encode(private.Public().(ed25519.PublicKey)))
+		return nil
 	case "publish":
 		version := flags.String("version", "", "version compiled into the executable")
 		binary := flags.String("binary", "", "built executable")
@@ -57,18 +70,26 @@ func binaryReleaseCommand(command string, args []string) error {
 		}
 		return publishBinaryRelease(*keyPath, *version, *binary, *directory, command == "desktop-release")
 	default:
-		return fmt.Errorf("usage: agenttether-hub %s <keygen|publish>", command)
+		return fmt.Errorf("usage: agenttether-hub %s <keygen|public-key|publish>", command)
 	}
 }
 
-func publishBinaryRelease(keyPath, version, binaryPath, directory string, desktop bool) error {
+func readReleaseKey(keyPath string) (ed25519.PrivateKey, error) {
 	data, err := os.ReadFile(keyPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	seed, err := protocol.Decode(strings.TrimSpace(string(data)))
 	if err != nil || len(seed) != ed25519.SeedSize {
-		return errors.New("invalid Worker release signing key")
+		return nil, errors.New("invalid Worker release signing key")
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+func publishBinaryRelease(keyPath, version, binaryPath, directory string, desktop bool) error {
+	private, err := readReleaseKey(keyPath)
+	if err != nil {
+		return err
 	}
 	build, err := buildinfo.ReadFile(binaryPath)
 	if err != nil {
@@ -113,7 +134,6 @@ func publishBinaryRelease(keyPath, version, binaryPath, directory string, deskto
 		return err
 	}
 	release.Digest = hex.EncodeToString(hash.Sum(nil))
-	private := ed25519.NewKeyFromSeed(seed)
 	var metadata any
 	if desktop {
 		item := protocol.DesktopRelease(release)

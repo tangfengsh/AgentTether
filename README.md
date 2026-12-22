@@ -135,9 +135,12 @@ Under **Settings → Sharing and users**, invite a trusted member to the whole H
 
 The portable desktop app embeds the Hub console using Microsoft WebView2
 Runtime. It stores its Hub login in the app's own WebView2 data directory.
-Open **Settings → Desktop updates** to see the installed version and the latest
-signed version offered by the connected Hub pair. The app checks at startup.
-Install and restart applies the signed update when you are ready.
+Owners and shared members can open **Settings → Desktop app** to check for
+updates from their Hub. Choose **Install and restart** to install a verified
+update. This affects only your Windows client. If the app has no update channel,
+choose **Download desktop package**, exit the app and replace only the executable
+for your architecture. Keep `hub-url.txt` and your certificate. Subsequent updates
+can be installed in the app.
 
 **Settings → Desktop notifications** is off by default. Enable it to receive
 Windows notifications while the app is in the background or minimized.
@@ -639,6 +642,21 @@ Set `AGENTTETHER_ANDROID_KEYSTORE` to an absolute path to the persistent beta
 keystore (alias `agenttether`) and `AGENTTETHER_ANDROID_PASSWORD_FILE` to
 the private file containing its key and store password. Keep both outside the
 repository and back them up separately. Run one publisher at a time.
+
+The publisher uses a persistent Windows desktop signing key at
+`~/Library/Application Support/AgentTetherHub/release-signing/desktop-release.key`
+or `AGENTTETHER_DESKTOP_RELEASE_KEY`. For a new channel, create the key once with
+`go run ./cmd/agenttether-hub desktop-release keygen -key /private/path/desktop-release.key`.
+Keep the key outside the repository and web directory. Reuse it for all subsequent
+builds so previously installed clients can verify the updates.
+
+The Windows ZIP and the Hub packages include the same x64 and ARM64 executables.
+After a successful publication the script also refreshes
+`~/Library/Application Support/AgentTetherHub/desktop-releases` or
+`AGENTTETHER_DESKTOP_RELEASES`. Mount this directory read-only at
+`/usr/share/agenttether/web/desktop-releases` in a running Docker Hub on the
+publisher host to serve updates without restarting. Remote Hubs receive the files
+when deployed from the new Setup package.
 
 ```sh
 python3 scripts/publish-beta.py --publish

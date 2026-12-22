@@ -1,4 +1,7 @@
+import gzip
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import plistlib
 import tempfile
@@ -100,6 +103,56 @@ class BetaTests(unittest.TestCase):
                 with patch.dict(run, change), self.assertRaises(ValueError):
                     publisher.mobile_build(Path("work"), "new", 111, 1)
             cmd.assert_not_called()
+
+    def test_desktop_channel_uses_zip_payload_and_refreshes_manifests_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, target = root / "src", root / "hub"
+            (src / publisher.DESKTOP_DIR).parent.mkdir(parents=True)
+            (src / "dist").mkdir()
+            (src / "dist/AgentTether-Upgrade.exe").write_bytes(b"repair")
+            key = root / "desktop.key"
+            key.write_bytes(b"never serve this")
+            package = root / "client.zip"
+            with ZipFile(package, "w") as archive:
+                archive.writestr("AgentTether-Windows-Desktop/AgentTether.exe", b"amd64")
+                archive.writestr("AgentTether-Windows-Desktop/AgentTether-arm64.exe", b"arm64")
+
+            def sign(args, cwd, check):
+                self.assertTrue(check)
+                self.assertEqual(cwd, src)
+                self.assertEqual(args[args.index("-key") + 1], key)
+                data = Path(args[args.index("-binary") + 1]).read_bytes()
+                directory = args[args.index("-dir") + 1]
+                digest = hashlib.sha256(data).hexdigest()
+                (directory / (digest + ".bin")).write_bytes(data)
+                (directory / f"windows-{data.decode()}.json").write_text(json.dumps(dict(
+                    version=args[args.index("-version") + 1], arch=data.decode(), sha256=digest)))
+
+            with patch.object(publisher.subprocess, "run", side_effect=sign):
+                publisher.sign_desktops(src, package, 140, key)
+            source = src / publisher.DESKTOP_DIR
+            target.mkdir()
+            (target / "old.bin").write_bytes(b"active download")
+            (target / "windows-amd64.json").write_text("previous")
+            replace = Path.replace
+
+            def install(staged, destination):
+                if destination.suffix == ".json":
+                    for item in source.iterdir():
+                        if item.suffix != ".json":
+                            self.assertEqual((target / item.name).read_bytes(), item.read_bytes())
+                return replace(staged, destination)
+
+            with patch.object(Path, "replace", install):
+                publisher.refresh_desktops(source, target)
+            self.assertEqual((target / "old.bin").read_bytes(), b"active download")
+            self.assertEqual((target / "AgentTether-Windows.zip").read_bytes(), package.read_bytes())
+            self.assertFalse((target / key.name).exists())
+            for arch in ("amd64", "arm64"):
+                item = json.loads((target / f"windows-{arch}.json").read_text())
+                self.assertEqual(item["version"], "0.1.140")
+                self.assertEqual(gzip.decompress((target / (item["sha256"] + ".bin.gz")).read_bytes()), arch.encode())
 
     def test_rollover_reuses_release_and_preserves_unrelated_assets(self):
         calls = []

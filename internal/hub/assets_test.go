@@ -25,7 +25,7 @@ func TestDesktopDownloadCompressionKeepsSignedBytes(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(web, "desktop-releases"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for file, data := range map[string][]byte{"index.html": {}, name: body, name + ".gz": compressed.Bytes()} {
+	for file, data := range map[string][]byte{"index.html": {}, name: body, name + ".gz": compressed.Bytes(), "desktop-releases/AgentTether-Windows.zip": body} {
 		if err := os.WriteFile(filepath.Join(web, file), data, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -33,6 +33,14 @@ func TestDesktopDownloadCompressionKeepsSignedBytes(t *testing.T) {
 	s := &Server{}
 	if err := s.ServeWeb(web); err != nil {
 		t.Fatal(err)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := httptest.NewRecorder()
+		s.assets.ServeHTTP(w, httptest.NewRequest(method, "/desktop-releases/AgentTether-Windows.zip", nil))
+		if w.Code != http.StatusOK || w.Header().Get("Content-Disposition") != "attachment; filename=AgentTether-Windows.zip" ||
+			(method == http.MethodGet && !bytes.Equal(w.Body.Bytes(), body)) {
+			t.Fatalf("desktop package %s: %d %v", method, w.Code, w.Header())
+		}
 	}
 	for _, fixture := range []struct {
 		encoding, acceptRange string

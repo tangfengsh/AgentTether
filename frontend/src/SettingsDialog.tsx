@@ -24,6 +24,16 @@ function SettingsRow({ title, value, onPress, disabled = false, expanded, naviga
   </Pressable>;
 }
 
+export function DesktopUpdateSettings() {
+  const [expanded, setExpanded] = useState(false);
+  if (Platform.OS !== "web" || !windowsDesktop) return null;
+  return <>
+    <SettingsRow title={label("桌面版")} value={window.AgentTetherDesktopVersion ? `v${window.AgentTetherDesktopVersion}` : undefined}
+      expanded={expanded} onPress={() => setExpanded((open) => !open)} />
+    {expanded && <View style={styles.options}><DesktopUpdates /></View>}
+  </>;
+}
+
 export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotifications, close, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
   api: API; profile: Profile; provider: ReturnType<typeof supportedProvider>; desktopNotifications: DesktopNotificationSettings; close: () => void;
   hubMenu?: React.ReactNode;
@@ -36,7 +46,6 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
   const { width } = useWindowDimensions();
   const [languageOpen, setLanguageOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const [desktopUpdates, setDesktopUpdates] = useState(false);
   const [primaryUpdate, setPrimaryUpdate] = useState(false);
   const canManagePrimary = profile.client === "web" && profile.hubPair?.node === "office";
   const [notificationDetails, setNotificationDetails] = useState(false);
@@ -144,11 +153,7 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
               selected={mode === appearance.preference} onPress={() => setAppearancePreference(mode)} />)}
           </View>}
         </>}
-        {Platform.OS === "web" && windowsDesktop && <>
-          <SettingsRow title={label("桌面版")} value={window.AgentTetherDesktopVersion ? `v${window.AgentTetherDesktopVersion}` : undefined}
-            expanded={desktopUpdates} onPress={() => setDesktopUpdates((open) => !open)} />
-          {desktopUpdates && <View style={styles.options}><DesktopUpdates /></View>}
-        </>}
+        <DesktopUpdateSettings />
         {openAppSettings && <SettingsRow title={t("appSettings")} onPress={openAppSettings} />}
         <SettingsRow title={t("language")} value={currentLanguage} expanded={languageOpen} onPress={() => setLanguageOpen((open) => !open)} />
         {languageOpen && <View style={styles.options}><LanguageOptions /></View>}

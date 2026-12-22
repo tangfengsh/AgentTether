@@ -116,7 +116,9 @@ Hub 所有者可以查看本 Hub 的全部会话，在「成员任务」查看�
 
 桌面版在应用窗口内使用 Microsoft WebView2 Runtime 打开已有 Hub。Hub 登录保存在桌面版自己的应用数据目录里。
 
-在「设置 → 桌面版」查看当前版本和 Hub 提供的最新签名版本。桌面版启动时自动检查。有新版时，点「安装并重启桌面版」，应用会自动下载、校验、安装并重启，并显示各阶段的进度。
+所有者和共享成员都可以在「设置 → 桌面版」查看当前版本和 Hub 提供的最新签名版本。桌面版启动时自动检查。有新版时，点「安装并重启桌面版」，应用会自动下载、校验、安装并重启，并显示各阶段的进度。
+
+如果提示未配置更新渠道，点「下载桌面版安装包」。退出桌面版，解压后只替换对应架构的程序，保留 `hub-url.txt` 和证书。之后可在应用内升级。升级只影响当前 Windows 客户端。
 
 v0.1.1 需要修复一次自动更新。点「修复自动更新」后，退出旧版、打开下载的修复工具并选择原来的程序文件。工具会识别原程序的架构，验证签名后原地安装并启动新版，保留 Hub 配置和登录。
 
@@ -131,6 +133,8 @@ v0.1.1 需要修复一次自动更新。点「修复自动更新」后，退出�
 ```bash
 ./scripts/package-windows-desktop.sh https://hub.example.com:8443
 ```
+
+滚动预发布会将桌面更新包放入 Hub 安装包，并自动刷新发布机的更新目录。[签名密钥与目录挂载](README.md#rolling-beta)
 
 自建更新源可用 Hub CLI 的 `desktop-release keygen` 和 `desktop-release publish`。为桌面版使用独立的签名密钥，打包时通过 `AGENTTETHER_DESKTOP_RELEASE_PUBLIC_KEY` 传入公钥，并用 `AGENTTETHER_DESKTOP_VERSION` 指定版本。将生成的清单、二进制文件和打包产生的 `AgentTether-Upgrade.exe` 放到 Hub 网页目录的 `desktop-releases/` 下。双 Hub 使用同一份文件，私钥只保留在发布机器上。
 
