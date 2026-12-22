@@ -10,6 +10,8 @@ O AgentTether conecta um Hub auto-hospedado a Workers instalados no Windows, no 
 
 ## Iniciar o Hub e o Worker no mesmo computador
 
+Por padrão, cada novo Worker pareado sincroniza as sessões locais anteriores e novas do agente. Somente o proprietário do Hub pode vê-las. Para desativar a sincronização, desmarque a opção em **Dispositivos → Adicionar computador** ou use `-observe-agents=false` com `install` ou `pair`.
+
 Escolha o pacote de inicialização na [página de downloads da versão beta](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta). Substitua `BUILD` pelo número da compilação e confira o arquivo com o `SHA256SUMS-BUILD.txt` da mesma compilação. Se já tiver um Hub, use um cliente para se conectar ou abra “Dispositivos → Adicionar computador” para adicionar apenas o Worker.
 
 **Windows**. Como usuário comum, clique duas vezes em `AgentTether-Start-BUILD.cmd`. O inicializador seleciona x64 ou ARM64, baixa e verifica o pacote e abre o console. Entre na conta e cole no inicializador o comando de uso único de “Dispositivos → Adicionar computador” para parear o Worker. Mantenha a janela do Hub aberta. Os dados ficam em `%LOCALAPPDATA%\AgentTetherQuickStart\data`. Não é preciso instalar Git, Docker ou WSL.
@@ -24,7 +26,7 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 Entre no ambiente gráfico como usuário comum, desbloqueie o chaveiro do GNOME e abra **AgentTether Local** no menu de aplicativos. O pareamento do Worker é automático. Os dados ficam em `~/.local/share/AgentTetherQuickStart`. O pacote não instala serviços do sistema. Em servidores sem ambiente gráfico, use o [Hub nativo](README.md#native-single-hub).
 
-Só é possível acessar `https://localhost:19443` neste computador. Entre com o token de administrador do arquivo `hub.env` no caminho indicado pelo terminal. O certificado da autoridade local fica em `admin-tls/root.crt`. No macOS e no Ubuntu, mantenha o terminal aberto. Pressione Ctrl+C para parar os dois processos. Os dados são preservados ao reiniciar e o compartilhamento de sessões fica desativado por padrão.
+Só é possível acessar `https://localhost:19443` neste computador. Entre com o token de administrador do arquivo `hub.env` no caminho indicado pelo terminal. O certificado da autoridade local fica em `admin-tls/root.crt`. No macOS e no Ubuntu, mantenha o terminal aberto. Pressione Ctrl+C para parar os dois processos. Os dados são preservados ao reiniciar.
 
 ## Responder às perguntas do Codex
 

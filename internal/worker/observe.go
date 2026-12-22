@@ -20,6 +20,7 @@ import (
 
 	"agenttether/internal/codex"
 	"agenttether/internal/protocol"
+	"github.com/klauspost/compress/zstd"
 )
 
 const maxRolloutRecord = (protocol.MaxReplyBytes / 3 * 4) + (1 << 20)
@@ -181,7 +182,7 @@ func (w *taskWorker) scanRollouts(cfg Config, discovery *rolloutDiscovery) error
 			if w.ctx.Err() != nil {
 				return w.ctx.Err()
 			}
-			if !strings.HasPrefix(entry.Name(), "rollout-") || !strings.HasSuffix(entry.Name(), ".jsonl") || !entry.Type().IsRegular() {
+			if !isCodexRollout(entry.Name()) || !entry.Type().IsRegular() {
 				continue
 			}
 			paths[filepath.Join(filepath.FromSlash(day), entry.Name())] = true
@@ -199,7 +200,7 @@ func (w *taskWorker) scanRollouts(cfg Config, discovery *rolloutDiscovery) error
 				}
 				return err
 			}
-			if entry.IsDir() || !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), "rollout-") || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			if entry.IsDir() || !entry.Type().IsRegular() || !isCodexRollout(entry.Name()) {
 				return nil
 			}
 			local := filepath.FromSlash(path)
@@ -241,6 +242,10 @@ func (w *taskWorker) scanRollouts(cfg Config, discovery *rolloutDiscovery) error
 	return firstError
 }
 
+func isCodexRollout(name string) bool {
+	return strings.HasPrefix(name, "rollout-") && strings.HasSuffix(strings.TrimSuffix(name, ".zst"), ".jsonl")
+}
+
 func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff int64, scope string, names map[string]string) error {
 	file, err := root.Open(path)
 	if err != nil {
@@ -256,14 +261,30 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 	}
 	// A changed grant must reconsider records that a previous scan skipped.
 	key := filepath.Join(root.Name(), path) + "\x00" + scope
+	// Codex compresses older transcripts. Offsets and event IDs still refer to
+	// uncompressed bytes. A completed archive is immutable for this size and mtime.
+	const archiveComplete = -1
+	compressed := strings.HasSuffix(path, ".zst")
+	if compressed {
+		key += fmt.Sprintf(":%d:%d", info.Size(), info.ModTime().UnixNano())
+	}
 	c, err := w.outbox.cursor(w.ctx, key)
 	if err != nil {
 		return err
 	}
-	if c.Offset == info.Size() && c.CodexMetadata {
+	if compressed && c.Offset == archiveComplete || !compressed && c.Offset == info.Size() && c.CodexMetadata {
 		return nil
 	}
-	reader := bufio.NewReaderSize(file, 64<<10)
+	var source io.Reader = file
+	if compressed {
+		decoder, err := zstd.NewReader(file, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
+		if err != nil {
+			return err
+		}
+		defer decoder.Close()
+		source = decoder
+	}
+	reader := bufio.NewReaderSize(source, 64<<10)
 	first, size, err := rolloutLine(reader)
 	if errors.Is(err, io.EOF) {
 		return nil
@@ -280,7 +301,7 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 	if !child && strings.EqualFold(meta.Payload.Originator, "agenttether") && meta.Payload.ThreadSource != "user" {
 		return nil
 	}
-	if c.NativeID != meta.Payload.ID || c.Offset < size || c.Offset > info.Size() {
+	if c.NativeID != meta.Payload.ID || c.Offset < size || (!compressed && c.Offset > info.Size()) {
 		c = observationCursor{Path: key, NativeID: meta.Payload.ID, CWD: meta.Payload.CWD}
 	}
 	project := projectForCWD(cfg, c.CWD)
@@ -349,6 +370,10 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 				c.Offset += n
 			}
 		}
+	} else if compressed {
+		if _, err := io.CopyN(io.Discard, reader, c.Offset-size); err != nil {
+			return err
+		}
 	} else {
 		if _, err := file.Seek(c.Offset, io.SeekStart); err != nil {
 			return err
@@ -357,9 +382,23 @@ func (w *taskWorker) readRollout(root *os.Root, path string, cfg Config, cutoff 
 	}
 	oldOffset := c.Offset
 	var mediaError error
-	for range 256 {
+	for n := 0; ; n++ {
+		if n > 0 && n%256 == 0 {
+			if !compressed {
+				break
+			}
+			// Checkpoint in batches without decoding the entire prefix again.
+			if err := w.outbox.checkpoint(w.ctx, c, events); err != nil {
+				return err
+			}
+			w.notify()
+			events = nil
+		}
 		line, size, err := rolloutLine(reader)
 		if errors.Is(err, io.EOF) {
+			if compressed && size == 0 {
+				c.Offset = archiveComplete
+			}
 			break
 		}
 		if err != nil {

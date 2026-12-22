@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/coder/websocket v1.8.15
+	github.com/klauspost/compress v1.18.6
 	github.com/wailsapp/go-webview2 v1.0.23
 	github.com/yuin/goldmark v1.8.7
 	github.com/zalando/go-keyring v0.2.8

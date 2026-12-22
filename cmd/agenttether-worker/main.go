@@ -63,7 +63,7 @@ func run(ctx context.Context, args []string) error {
 		certificatePath := flags.String("tls-cert", "", "optional trusted Hub certificate in PEM format")
 		project := flags.String("project", "", "optional allowed project directory for install")
 		projectID := flags.String("project-id", "", "project ID required with -project")
-		observe := flags.Bool("observe-agents", false, "share local Agent sessions with this Hub")
+		observe := flags.Bool("observe-agents", true, "share past and new local Agent sessions with the Hub owner")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -113,10 +113,8 @@ func run(ctx context.Context, args []string) error {
 				return err
 			}
 		}
-		if *observe {
-			if err := saveAgentObservation(*config); err != nil {
-				return err
-			}
+		if err := saveAgentObservation(*config, *observe); err != nil {
+			return err
 		}
 		if args[0] == "install" {
 			if err := worker.Install(ctx); err != nil {
@@ -369,12 +367,17 @@ func enableAgentObservation(cfg *worker.Config) {
 	cfg.ObserveAllAgentSessions = true
 }
 
-func saveAgentObservation(path string) error {
+func saveAgentObservation(path string, enabled bool) error {
 	cfg, err := worker.Load(path)
 	if err != nil {
 		return err
 	}
-	enableAgentObservation(&cfg)
+	if enabled {
+		enableAgentObservation(&cfg)
+	} else {
+		cfg.ObserveSince = 0
+		cfg.ObserveAllAgentSessions = false
+	}
 	return worker.Save(path, cfg)
 }
 

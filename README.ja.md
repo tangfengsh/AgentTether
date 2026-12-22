@@ -10,6 +10,8 @@ AgentTether は、自分で運用する Hub と Windows・macOS・Ubuntu デス�
 
 ## ローカルで Hub と Worker を起動する
 
+新しくペアリングした Worker は、既存および新規のローカル Agent セッションを既定で同期します。閲覧できるのは Hub 所有者のみです。無効にするには「デバイス → コンピューターを追加」で同期をオフにするか、`install` または `pair` に `-observe-agents=false` を指定します。
+
 [ベータ版のダウンロードページ](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)で環境に合う起動用パッケージを選びます。`BUILD` をビルド番号に置き換え、同じビルドの `SHA256SUMS-BUILD.txt` でファイルを検証してください。既存の Hub に接続する場合はクライアントを使います。Worker だけを追加するには「デバイス → コンピューターを追加」を開きます。
 
 **Windows**　一般ユーザーで `AgentTether-Start-BUILD.cmd` をダブルクリックします。ランチャーが x64 または ARM64 を自動で選び、パッケージをダウンロードして検証し、管理画面を開きます。ログイン後、「デバイス → コンピューターを追加」の使い切りコマンドをランチャーに貼り付けてペアリングします。Hub のウィンドウは開いたままにしてください。データは `%LOCALAPPDATA%\AgentTetherQuickStart\data` に保存されます。Git、Docker、WSL は不要です。
@@ -24,7 +26,7 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 一般ユーザーでデスクトップにログインし、GNOME キーリングのロックを解除して、アプリ一覧から **AgentTether Local** を開きます。Worker は自動でペアリングされます。保存先は `~/.local/share/AgentTetherQuickStart` です。システムサービスはインストールされません。GUI のないサーバーには[ネイティブ Hub](README.md#native-single-hub) を使います。
 
-管理画面 `https://localhost:19443` にはこのコンピューターからのみアクセスできます。端末に表示されたパスの `hub.env` にある管理者トークンでログインします。ローカル CA は `admin-tls/root.crt` です。macOS と Ubuntu では端末を開いたままにしてください。Ctrl+C で両方を停止できます。再起動時もデータは保持され、初期設定ではセッションは共有されません。
+管理画面 `https://localhost:19443` にはこのコンピューターからのみアクセスできます。端末に表示されたパスの `hub.env` にある管理者トークンでログインします。ローカル CA は `admin-tls/root.crt` です。macOS と Ubuntu では端末を開いたままにしてください。Ctrl+C で両方を停止できます。再起動時もデータは保持されます。
 
 ## Codex の質問に回答する
 

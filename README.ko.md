@@ -10,6 +10,8 @@ AgentTether는 직접 운영하는 Hub와 Windows, macOS, Ubuntu 데스크톱의
 
 ## 로컬 Hub와 Worker 시작하기
 
+새로 페어링한 Worker는 기본적으로 기존 및 새 로컬 Agent 세션을 동기화합니다. Hub 소유자만 볼 수 있으며 공유 멤버에게는 표시되지 않습니다. 끄려면 기기 → 컴퓨터 추가에서 동기화를 해제하거나 `install` 또는 `pair`에 `-observe-agents=false`를 지정하세요.
+
 [베타 다운로드 페이지](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)에서 운영체제에 맞는 시작 패키지를 선택하세요. `BUILD`를 빌드 번호로 바꾸고 같은 빌드의 `SHA256SUMS-BUILD.txt`로 파일을 검증하세요. 기존 Hub에 연결하려면 클라이언트를 사용하세요. Worker만 추가하려면 ‘기기 → 컴퓨터 추가’를 여세요.
 
 **Windows**　일반 사용자로 `AgentTether-Start-BUILD.cmd`를 두 번 클릭하세요. 실행기가 x64 또는 ARM64를 자동으로 선택하고 패키지를 다운로드해 검증한 뒤 관리 화면을 엽니다. 로그인 후 ‘기기 → 컴퓨터 추가’의 일회용 명령을 실행기에 붙여 넣어 페어링하세요. Hub 창은 열어 두세요. 데이터는 `%LOCALAPPDATA%\AgentTetherQuickStart\data`에 저장됩니다. Git, Docker, WSL은 필요 없습니다.
@@ -24,7 +26,7 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 일반 사용자로 데스크톱에 로그인하고 GNOME 키 모음의 잠금을 해제한 뒤 앱 메뉴에서 **AgentTether Local**을 여세요. Worker는 자동으로 페어링됩니다. 데이터는 `~/.local/share/AgentTetherQuickStart`에 저장됩니다. 시스템 서비스는 설치되지 않습니다. 데스크톱 환경이 없는 서버는 [네이티브 Hub](README.md#native-single-hub)를 사용하세요.
 
-관리 화면 `https://localhost:19443`은 이 컴퓨터에서만 열 수 있습니다. 터미널에 표시된 경로의 `hub.env`에 있는 관리자 토큰으로 로그인하세요. 로컬 CA 파일은 `admin-tls/root.crt`입니다. macOS와 Ubuntu에서는 터미널을 열어 두세요. Ctrl+C로 두 프로세스를 모두 중지할 수 있습니다. 다시 시작해도 기존 데이터가 유지되며 기본적으로 세션 공유는 꺼져 있습니다.
+관리 화면 `https://localhost:19443`은 이 컴퓨터에서만 열 수 있습니다. 터미널에 표시된 경로의 `hub.env`에 있는 관리자 토큰으로 로그인하세요. 로컬 CA 파일은 `admin-tls/root.crt`입니다. macOS와 Ubuntu에서는 터미널을 열어 두세요. Ctrl+C로 두 프로세스를 모두 중지할 수 있습니다. 다시 시작해도 기존 데이터가 유지됩니다.
 
 ## Codex 질문에 답하기
 

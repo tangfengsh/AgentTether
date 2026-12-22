@@ -293,6 +293,22 @@ func TestShareMemberBoundaryAndMigration(t *testing.T) {
 	viewer.Name = "Viewer"
 	viewer.Grant.Rights = []string{"others", "create", "reply", "approve", "codex"}
 	observer := invite(viewer)
+	// Local history stays owner-only even on a granted project with "others".
+	local := protocol.SessionID(d, "manual", "local-history")
+	if _, err := h.db.Exec("INSERT INTO observed_sessions(id,device_id,native_id,project_id,status,updated_at) VALUES(?,?,'local-history','repo','idle',?)", local, d, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(do("GET", "sessions?creator=owner", owner, nil, 200).Body.String(), local) {
+		t.Fatal("owner missing local session")
+	}
+	for _, token := range []string{a, observer} {
+		if strings.Contains(do("GET", "workspace/sessions", token, nil, 200).Body.String(), local) {
+			t.Fatal("local session leaked to member")
+		}
+		for _, suffix := range []string{"", "/timeline", "/events?after=0"} {
+			do("GET", "workspace/sessions/"+local+suffix, token, nil, 403)
+		}
+	}
 	var observed protocol.Session
 	json.Unmarshal(do("GET", session, observer, nil, 200).Body.Bytes(), &observed)
 	if observed.CanFollowUp || observed.CanReply || observed.CreatorID != mine.CreatorID {

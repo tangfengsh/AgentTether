@@ -18,7 +18,7 @@ export function WorkerPairing({ api, profile, close }: { api: API; profile: Prof
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [share, setShare] = useState(false);
+  const [share, setShare] = useState(true);
   const [error, setError] = useState("");
   useEffect(() => {
     if (!pairing) return;
@@ -30,7 +30,7 @@ export function WorkerPairing({ api, profile, close }: { api: API; profile: Prof
   const invite = pairing?.invite ?? "";
   const windows = platform.id === "windows";
   const available = windows ? profile.windowsWorkerPackage : profile.macWorkerVersions?.some((entry) => entry.arch === platform.id);
-  const options = share ? " -observe-agents" : "";
+  const options = share ? " -observe-agents" : " -observe-agents=false";
   const command = valid && /^at-worker-v[12]\.[A-Za-z0-9_-]+$/.test(invite)
     ? windows ? `.\\${platform.file} install -invite '${invite}'${options}`
       : `chmod +x ./${platform.file} && ./${platform.file} install -invite '${invite}'${options}`
@@ -60,6 +60,7 @@ export function WorkerPairing({ api, profile, close }: { api: API; profile: Prof
       onPress={() => void Linking.openURL(`${api.origin}/v1/app/installers/${platform.path}`).catch((problem) => setError(errorMessage(problem)))} />}
     <Action label={label("同步这台电脑当前用户的 Agent 会话")} selected={share}
       onPress={() => { setShare(!share); setCopied(false); }} />
+    {share && <Text style={common.muted}>{label("Hub 所有者可查看本机历史和新增会话，共享成员无法查看。")}</Text>}
     {valid && !!command && <>
       <Field label={label("安装命令")} value={command} editable={false} selectTextOnFocus />
       <Action label={copied ? label("已复制") : label("复制安装命令")} onPress={() => void copyText(command)

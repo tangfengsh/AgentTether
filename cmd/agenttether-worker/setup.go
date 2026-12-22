@@ -8,7 +8,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,15 +36,17 @@ func setupWorker(ctx context.Context, path, expectedHub string) error {
 		if expectedHub != "" && invite.Hub != expectedHub {
 			return errors.New("the invitation belongs to a different Hub")
 		}
+		observe, err := setupObservation(command)
+		if err != nil {
+			return err
+		}
 		expectedHub = invite.Hub
 		hostname, _ := os.Hostname()
 		if err := worker.PairWithInvite(ctx, path, hostname, code); err != nil {
 			return err
 		}
-		if slices.Contains(strings.Fields(command), "-observe-agents") {
-			if err := saveAgentObservation(path); err != nil {
-				return err
-			}
+		if err := saveAgentObservation(path, observe); err != nil {
+			return err
 		}
 	}
 	if expectedHub == "" {
@@ -62,6 +64,26 @@ func setupWorker(ctx context.Context, path, expectedHub string) error {
 	}
 	fmt.Println("Worker installed. Open Devices in the Hub console to check its connection.")
 	return nil
+}
+
+// Honor the same boolean values as install when a command is pasted into setup.
+func setupObservation(command string) (bool, error) {
+	enabled := true
+	for _, arg := range strings.Fields(command) {
+		name, value, assigned := strings.Cut(arg, "=")
+		if name != "-observe-agents" && name != "--observe-agents" {
+			continue
+		}
+		enabled = true
+		if assigned {
+			var err error
+			enabled, err = strconv.ParseBool(value)
+			if err != nil {
+				return false, errors.New("invalid -observe-agents setting")
+			}
+		}
+	}
+	return enabled, nil
 }
 
 func readSetupCommand() (string, error) {

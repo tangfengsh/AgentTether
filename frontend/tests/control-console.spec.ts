@@ -87,9 +87,10 @@ test("QR login, worker dispatch, live output, approvals, and notification landin
     await button("添加电脑").click();
     await button("生成安装命令").click();
     const command = page.getByLabel("安装命令", { exact: true });
-    await expect(command).toHaveValue(/^\.\\agenttether-worker-windows-amd64\.exe install -invite 'at-worker-v1\.[A-Za-z0-9_-]+'$/);
+    await expect(command).toHaveValue(/^\.\\agenttether-worker-windows-amd64\.exe install -invite 'at-worker-v1\.[A-Za-z0-9_-]+' -observe-agents$/);
     await button("同步这台电脑当前用户的 Agent 会话").click();
-    await expect(command).toHaveValue(/ -observe-agents$/);
+    await expect(command).toHaveValue(/ -observe-agents=false$/);
+    await button("同步这台电脑当前用户的 Agent 会话").click();
     await button("Mac Apple 芯片").click();
     await expect(command).toHaveValue(/^chmod \+x \.\/agenttether-worker-darwin-arm64 && .* -observe-agents$/);
     await button("关闭").click();

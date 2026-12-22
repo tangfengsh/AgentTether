@@ -10,6 +10,8 @@ AgentTether conecta un Hub autohospedado con Workers instalados en Windows, macO
 
 ## Iniciar el Hub y el Worker en el mismo equipo
 
+Al vincular un Worker nuevo, se sincronizan por defecto las sesiones locales anteriores y nuevas del agente. Solo el propietario del Hub puede verlas. Para desactivarlo, desmarca la sincronización en **Dispositivos → Añadir equipo** o usa `-observe-agents=false` con `install` o `pair`.
+
 Elige el paquete de inicio en la [página de descargas beta](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta). Sustituye `BUILD` por el número de compilación y verifica el archivo con `SHA256SUMS-BUILD.txt` de esa compilación. Si ya tienes un Hub, usa un cliente para conectarte o abre «Dispositivos → Añadir equipo» para añadir solo el Worker.
 
 **Windows**. Haz doble clic en `AgentTether-Start-BUILD.cmd` como usuario estándar. El iniciador selecciona x64 o ARM64, descarga y verifica el paquete y abre la consola. Inicia sesión y pega en el iniciador el comando de un solo uso de «Dispositivos → Añadir equipo» para vincular el Worker. Mantén abierta la ventana del Hub. Los datos se guardan en `%LOCALAPPDATA%\AgentTetherQuickStart\data`. No necesitas Git, Docker ni WSL.
@@ -24,7 +26,7 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 Inicia sesión en el escritorio como usuario normal, desbloquea el depósito de claves de GNOME y abre **AgentTether Local** desde el menú de aplicaciones. El Worker se vincula automáticamente. Los datos se guardan en `~/.local/share/AgentTetherQuickStart`. El paquete no instala servicios del sistema. En servidores sin entorno gráfico, usa el [Hub nativo](README.md#native-single-hub).
 
-Solo puedes acceder a `https://localhost:19443` desde este equipo. Inicia sesión con el token de administración de `hub.env` en la ruta que muestra la terminal. El certificado de la CA local está en `admin-tls/root.crt`. En macOS y Ubuntu, mantén abierta la terminal. Pulsa Ctrl+C para detener ambos procesos. Los datos se conservan al reiniciar y las sesiones no se comparten de forma predeterminada.
+Solo puedes acceder a `https://localhost:19443` desde este equipo. Inicia sesión con el token de administración de `hub.env` en la ruta que muestra la terminal. El certificado de la CA local está en `admin-tls/root.crt`. En macOS y Ubuntu, mantén abierta la terminal. Pulsa Ctrl+C para detener ambos procesos. Los datos se conservan al reiniciar.
 
 ## Responder a las preguntas de Codex
 

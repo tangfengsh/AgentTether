@@ -10,6 +10,8 @@ AgentTether 將自架 Hub 與 Windows、macOS 或 Ubuntu 桌面版上的 Worker 
 
 ## 在本機啟動 Hub 和 Worker
 
+新配對的 Worker 預設同步本機既有和新增的 Agent 對話，只有 Hub 擁有者能查看，共用成員無法查看。如需關閉，請在「裝置 → 新增電腦」取消勾選同步選項，或在 `install` 或 `pair` 指令中指定 `-observe-agents=false`。
+
 從[測試版下載頁](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta)選擇適用的啟動包，將 `BUILD` 換成組建編號，並依同一版的 `SHA256SUMS-BUILD.txt` 核對檔案。已有 Hub 時，可直接使用用戶端，或在「裝置 → 新增電腦」加入 Worker。
 
 **Windows**　以一般使用者身分按兩下 `AgentTether-Start-BUILD.cmd`。啟動器會自動選擇 x64 或 ARM64，下載並驗證安裝包，再開啟管理頁面。登入後，將「裝置 → 新增電腦」的一次性指令貼到啟動器完成配對。保留 Hub 視窗。資料存放在 `%LOCALAPPDATA%\AgentTetherQuickStart\data`。無需 Git、Docker 或 WSL。
@@ -24,7 +26,7 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 以一般使用者身分登入桌面，解鎖 GNOME 鑰匙圈，從應用程式選單開啟 **AgentTether Local**。Worker 會自動配對。資料存放在 `~/.local/share/AgentTetherQuickStart`。此套件不會安裝系統服務。無桌面環境的伺服器請參閱[原生 Hub](README.md#native-single-hub)。
 
-管理頁面僅限本機存取，網址為 `https://localhost:19443`。請使用終端機指出的 `hub.env` 內的管理員權杖登入。本機 CA 檔案為 `admin-tls/root.crt`。在 macOS 和 Ubuntu 上請保留終端機視窗，按 Ctrl+C 可停止兩個程序。重新啟動會沿用原有資料，預設不共用對話。
+管理頁面僅限本機存取，網址為 `https://localhost:19443`。請使用終端機指出的 `hub.env` 內的管理員權杖登入。本機 CA 檔案為 `admin-tls/root.crt`。在 macOS 和 Ubuntu 上請保留終端機視窗，按 Ctrl+C 可停止兩個程序。重新啟動會沿用原有資料。
 
 ## 回答 Codex 的問題
 

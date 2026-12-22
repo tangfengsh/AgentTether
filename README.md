@@ -12,9 +12,11 @@ answer questions and review approval requests through a self-hosted Hub.
 
 ## Start a local Hub and Worker
 
+New Workers sync past and new local Agent sessions by default. The Hub owner can read them. Shared members cannot. To opt out, deselect session sync in **Devices → Add computer** or use `-observe-agents=false` with `install` or `pair`.
+
 **Windows quick start** — Download `AgentTether-Start-<build>.cmd` from the [rolling beta](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta), verify its checksum and double-click as a regular user. It checks the Setup ZIP, starts a loopback-only Hub on port 19443 and opens the console. Use the admin token from the displayed hub.env and the local CA under admin-tls/root.crt. Paste the one-time command from Devices → Add computer into the launcher. Keep the Hub window open. Reopening the same launcher reuses data in `%LOCALAPPDATA%\AgentTetherQuickStart\data`. Already have a Hub? Use Devices to add just the Worker.
 
-**macOS local Hub + Worker** — For builds with `AgentTether-Start-macOS-<build>.zip`, verify the checksum, extract the entire ZIP and double-click `Start.command`. It runs on Apple silicon and Intel without Docker. The Worker pairs with `https://localhost:19443` and may prompt for Keychain access. Use the admin token in the indicated `hub.env` to sign in. The local CA is under `data/admin-tls/root.crt`. This loopback-only setup leaves session sharing and login startup off. Ctrl+C stops both processes. Restarting reuses `~/Library/Application Support/AgentTetherQuickStart`. macOS may block the unnotarized beta. For an existing Hub, use the client below.
+**macOS local Hub + Worker** — For builds with `AgentTether-Start-macOS-<build>.zip`, verify the checksum, extract the entire ZIP and double-click `Start.command`. It runs on Apple silicon and Intel without Docker. The Worker pairs with `https://localhost:19443` and may prompt for Keychain access. Use the admin token in the indicated `hub.env` to sign in. The local CA is under `data/admin-tls/root.crt`. This loopback-only setup does not start at login. Ctrl+C stops both processes. Restarting reuses `~/Library/Application Support/AgentTetherQuickStart`. macOS may block the unnotarized beta. For an existing Hub, use the client below.
 
 **Ubuntu desktop local Hub + Worker** — For builds offering Ubuntu startup packages, verify the matching checksum and replace `BUILD` with the build number. Supported architectures are amd64 and arm64.
 
@@ -22,7 +24,7 @@ answer questions and review approval requests through a self-hosted Hub.
 sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.deb"
 ```
 
-Open **AgentTether Local** from Applications as a regular user with an unlocked GNOME keyring. The Worker pairs with `https://localhost:19443`. Terminal shows the locations of the admin token and local CA. Ctrl+C stops both processes. The default data directory is `~/.local/share/AgentTetherQuickStart`. This package leaves session sharing off and runs in the foreground. On headless servers use the native Hub instructions below.
+Open **AgentTether Local** from Applications as a regular user with an unlocked GNOME keyring. The Worker pairs with `https://localhost:19443`. Terminal shows the locations of the admin token and local CA. Ctrl+C stops both processes. The default data directory is `~/.local/share/AgentTetherQuickStart`. This package runs in the foreground. On headless servers use the native Hub instructions below.
 
 ## Download a client
 
@@ -748,8 +750,7 @@ In the private Web console, open **Devices → Add computer**. Download the Work
 for the target OS, generate the installation command, and run it as that
 computer's normal user. The five-minute, single-use invitation includes the
 Hub address, the configured connection alternatives, and the public PEM trust
-anchor when the Hub uses private HTTPS. The console can include session sharing
-in the command. Keep the invitation private until the target computer uses it.
+anchor when the Hub uses private HTTPS. The command includes your session sync choice. Keep the invitation private until the target computer uses it.
 
 ### Worker connection alternatives
 
@@ -852,7 +853,7 @@ locations.
 
 ### See all local Agent sessions
 
-Run `observe-agents` with the paired Worker on the account that runs the agents.
+To enable sync on a previously paired Worker, run `observe-agents` on the account that runs the agents.
 On an already paired Windows x64 computer, the Hub's **Devices** page provides an
 update package. Extract it and run `Enable-Agent-Sessions.cmd` from that account.
 The update reuses the existing device registration.
@@ -994,7 +995,7 @@ In **New task** or **Dispatch from this conversation**, select a computer and ag
 Select **New task**, then choose a computer, an installed agent and a working directory. Each
 Worker reports its Codex and Claude Code CLI availability. Search the project
 picker by name or directory to find dispatch-enabled projects and eligible recent
-working directories from opted-in local session sync. Choose **New project → Add folder**
+working directories from local session sync. Choose **New project → Add folder**
 to browse these directories on the selected computer. With Worker 0.3.11 or
 later and `AGENTTETHER_COMPUTER_FOLDERS=1` on the Hub, the picker opens the
 Worker account's home folder and **This computer** lists its local volumes. Signed-in
@@ -1086,7 +1087,8 @@ one.
 Update the Hub and Workers together for protocol v2. Existing device
 registrations and the Hub SQLite data are reused.
 
-On each Worker, opt in:
+For project-only monitoring, first turn off full session sync with
+`observe-agents -disable` if it is enabled. Then run the command for your platform:
 
 ```sh
 ./agenttether-worker-darwin-arm64 observe-codex
@@ -1099,7 +1101,8 @@ On each Worker, opt in:
 The Worker uses the local `CODEX_HOME` or the user profile's `.codex` directory.
 Pass `-home` with an absolute path if the background service and your terminal
 have different Codex settings. Use `observe-codex -disable` to stop sharing
-manual events. The Worker reads local JSONL incrementally. It monitors only
+manual events. The Worker reads local JSONL and compressed `.jsonl.zst` history.
+In project-only mode it monitors only
 locally authorized project directories and emits events created after opt-in.
 It sends turn status, user messages, attached images, completed assistant output
 segments, and tool summaries. Raw transcripts and internal reasoning stay local.
