@@ -27,6 +27,11 @@ func (s *Server) reviewTarget(ctx context.Context, session string) (string, prot
 	var device string
 	if task, managed := strings.CutPrefix(session, "t-"); managed {
 		read.TaskID = task
+		// Old Workers reject the combined scope instead of falling back to
+		// the original project for a task with no recorded review context.
+		if protocol.MemberTask(task) {
+			read.ThreadID = protocol.SharedReviewScope
+		}
 		err := s.reader().QueryRowContext(ctx, `SELECT d.id,t.project_id FROM tasks t
 			JOIN devices d ON d.id=t.device_id AND d.revoked=0 WHERE t.id=?`, task).Scan(&device, &read.ProjectID)
 		return device, read, err
@@ -38,6 +43,10 @@ func (s *Server) reviewTarget(ctx context.Context, session string) (string, prot
 }
 
 func (s *Server) sessionDiff(w http.ResponseWriter, r *http.Request) {
+	s.readSessionDiff(w, r, nil)
+}
+
+func (s *Server) readSessionDiff(w http.ResponseWriter, r *http.Request, stillAllowed func() bool) {
 	session := r.PathValue("id")
 	if !validSessionID(session) {
 		fail(w, http.StatusNotFound, "session not found")
@@ -69,6 +78,10 @@ func (s *Server) sessionDiff(w http.ResponseWriter, r *http.Request) {
 	defer timer.Stop()
 	select {
 	case diff := <-pending.result:
+		if stillAllowed != nil && !stillAllowed() {
+			denyMember(w, r)
+			return
+		}
 		if diff.Error != "" {
 			fail(w, http.StatusConflict, diff.Error)
 			return

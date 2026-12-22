@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS hub_pair_controls (
 	id TEXT NOT NULL,
 	PRIMARY KEY (owner,task,id)
 );
+CREATE TABLE IF NOT EXISTS shared_agent_sessions (
+ owner TEXT NOT NULL, task_id TEXT NOT NULL, member TEXT NOT NULL, project TEXT NOT NULL,
+ agent TEXT NOT NULL, root TEXT NOT NULL, thread TEXT NOT NULL, PRIMARY KEY(owner,task_id)
+);
 CREATE TABLE IF NOT EXISTS task_review_contexts (
 	owner TEXT NOT NULL,
 	task_id TEXT NOT NULL,

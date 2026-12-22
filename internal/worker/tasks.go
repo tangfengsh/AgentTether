@@ -407,6 +407,9 @@ func (w *taskWorker) execute(job protocol.Dispatch, controls <-chan protocol.Con
 	defer cancel()
 	emit := func(e protocol.Event) {
 		e.TaskID = job.TaskID
+		if job.Shared != nil {
+			e.SharedTurn = job.Shared.Turn
+		}
 		var err error
 		if paired || job.Workflow != nil {
 			err = w.outbox.appendPairTask(w.ctx, replyOwner(w.identity), e)

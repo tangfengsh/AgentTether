@@ -1,0 +1,424 @@
+package hub
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"agenttether/internal/protocol"
+)
+
+func creatorClause(id, prefix string, args *[]any) string {
+	if id == "" {
+		return ""
+	}
+	linked := prefix + "source='managed' AND EXISTS(SELECT 1 FROM share_tasks a WHERE a.task=" + prefix + "reference"
+	if id == "owner" {
+		return " AND NOT (" + linked + "))"
+	}
+	*args = append(*args, id)
+	return " AND (" + linked + " AND a.member=?))"
+}
+
+const creatorNameSQL = `COALESCE(json_extract(m.policy,'$.Name'),json_extract(a.options,'$.Author'),a.member)`
+
+func sessionCreators(ctx context.Context, conn *sql.Conn, items []protocol.Session) error {
+	var ids []string
+	for _, item := range items {
+		if item.Source == "managed" && protocol.MemberTask(item.Reference) {
+			ids = append(ids, item.Reference)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(ids)
+	rows, err := conn.QueryContext(ctx, `SELECT a.task,a.member,`+creatorNameSQL+`,COALESCE(json_extract(a.options,'$.Turn'),0) FROM share_tasks a LEFT JOIN share_members m ON m.id=a.member WHERE a.task IN (SELECT value FROM json_each(?))`, string(raw))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type creator struct {
+		id, name string
+		turn     int
+	}
+	byTask := map[string]creator{}
+	for rows.Next() {
+		var task string
+		var v creator
+		if err := rows.Scan(&task, &v.id, &v.name, &v.turn); err != nil {
+			return err
+		}
+		byTask[task] = v
+	}
+	for i, item := range items {
+		if item.Source == "managed" {
+			v := byTask[item.Reference]
+			items[i].CreatorID, items[i].CreatorName, items[i].SharedTurn = v.id, v.name, v.turn
+		}
+	}
+	return rows.Err()
+}
+
+func (s *Server) memberStats(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.reader().QueryContext(r.Context(), `WITH creators AS (SELECT id FROM share_members UNION SELECT member FROM share_tasks)
+ SELECT c.id,COALESCE(json_extract(m.policy,'$.Name'),MAX(json_extract(a.options,'$.Author')),c.id),
+ COUNT(t.id),COUNT(*) FILTER (WHERE t.status IN ('queued','claimed','dispatching','running')),
+ COUNT(*) FILTER (WHERE t.status='completed'),COUNT(*) FILTER (WHERE t.status='failed'),
+ COUNT(*) FILTER (WHERE t.status='running' AND EXISTS(SELECT 1 FROM task_approvals p WHERE p.task_id=t.id AND p.state='pending' AND p.expires_at>?))
+ FROM creators c LEFT JOIN share_members m ON c.id=m.id LEFT JOIN share_tasks a ON a.member=c.id LEFT JOIN tasks t ON t.id=a.task
+ GROUP BY c.id ORDER BY MAX(t.updated_at) DESC,2`, time.Now().UnixMilli())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer rows.Close()
+	type stat struct {
+		ID, Name                                  string
+		Total, Active, Completed, Failed, Pending int
+	}
+	result := []stat{}
+	for rows.Next() {
+		var v stat
+		if err = rows.Scan(&v.ID, &v.Name, &v.Total, &v.Active, &v.Completed, &v.Failed, &v.Pending); err != nil {
+			internalError(w, err)
+			return
+		}
+		result = append(result, v)
+	}
+	if err = rows.Err(); err != nil {
+		internalError(w, err)
+		return
+	}
+	write(w, 200, result)
+}
+
+// The workspace has its own route allowlist. Never forward member requests
+// to an unscoped owner handler, even when the URL otherwise looks familiar.
+var workspaceRoutes = []string{
+	"GET /v1/app/workspace/devices", "GET /v1/app/workspace/approvals",
+	"GET /v1/app/workspace/session-agents", "GET /v1/app/workspace/session-projects",
+	"GET /v1/app/workspace/sessions", "GET /v1/app/workspace/sessions/{id}",
+	"GET /v1/app/workspace/sessions/{id}/events", "GET /v1/app/workspace/sessions/{id}/timeline", "GET /v1/app/workspace/sessions/{id}/diff",
+	"GET /v1/app/workspace/spaces", "POST /v1/app/workspace/spaces", "PATCH /v1/app/workspace/spaces/{id}",
+	"DELETE /v1/app/workspace/spaces/{id}", "POST /v1/app/workspace/spaces/{id}/devices",
+	"PUT /v1/app/workspace/space-view", "PUT /v1/app/workspace/sessions/{id}/archive",
+}
+
+type workspaceKey struct{}
+type memberWorkspace struct {
+	member       member
+	devices      []protocol.Device
+	Spaces       []spaceItem
+	Selected     string
+	DeviceSpaces map[string]string
+	Archived     map[string]bool
+}
+
+func (ws *memberWorkspace) space(device string) string {
+	if id := ws.DeviceSpaces[device]; id != "" {
+		return id
+	}
+	return defaultSpace
+}
+func (ws *memberWorkspace) inSpace(device, id string) bool { return id == "" || ws.space(device) == id }
+func (ws *memberWorkspace) decorate(item *protocol.Session) {
+	item.SpaceID = ws.space(item.DeviceID)
+	item.CanDelete = false
+	item.Deletion = nil
+	item.Archived = ws.Archived[item.Reference]
+	g := ws.member.Grant.on(item.DeviceID)
+	item.CanReply = g.has("reply")
+	if item.CreatorID != ws.member.ID {
+		item.CanReply = g.has("others") && g.has("replyOthers")
+	}
+	item.CanFollowUp = item.CanReply && g.has(item.Agent)
+}
+
+// Limit the catalog before search, grouping or pagination. Only include
+// projects still registered for dispatch on non-revoked Workers.
+const memberCatalog = `WITH catalog(id,reference,device_id,project_id,status,updated_at,source,agent,workspace) AS (
+ ` + managedSessions + ` JOIN share_tasks a ON a.task=tasks.id
+ JOIN (SELECT value FROM json_each(?7)) allowed ON json_extract(allowed.value,'$.device')=tasks.device_id AND json_extract(allowed.value,'$.project')=tasks.project_id
+ WHERE (a.member=?8 OR json_extract(allowed.value,'$.others'))
+ AND (a.task IN (SELECT key FROM json_each(?9)))=?10
+)`
+
+func (ws *memberWorkspace) catalogArgs(space string, archived bool) []any {
+	allowed := []map[string]any{}
+	for _, d := range ws.devices {
+		if !ws.inSpace(d.ID, space) {
+			continue
+		}
+		for _, p := range d.Projects {
+			allowed = append(allowed, map[string]any{"device": d.ID, "project": p.ID, "others": ws.member.Grant.on(d.ID).has("others")})
+		}
+	}
+	data, _ := json.Marshal(allowed)
+	hidden, _ := json.Marshal(ws.Archived)
+	return []any{string(data), ws.member.ID, string(hidden), archived}
+}
+
+func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m member, digest string) {
+	ctx := r.Context()
+	ws := &memberWorkspace{member: m, Selected: defaultSpace, Spaces: []spaceItem{{ID: defaultSpace}}, DeviceSpaces: map[string]string{}, Archived: map[string]bool{}}
+	if r.Method != "GET" && !s.sharingPrimary() {
+		fail(w, 503, "请切换至主 Hub 进行操作")
+		return
+	}
+	space, ok := requestSpace(w, r)
+	if !ok {
+		return
+	}
+	var raw string
+	err := s.reader().QueryRowContext(ctx, `SELECT COALESCE(json_extract(policy,'$.workspace'),'{}') FROM share_members WHERE id=? AND revision=?`, m.ID, m.Revision).Scan(&raw)
+	if err != nil || json.Unmarshal([]byte(raw), ws) != nil {
+		denyMember(w, r)
+		return
+	}
+	if strings.HasPrefix(r.Pattern, "GET /v1/app/workspace/sessions/") {
+		id := r.PathValue("id")
+		task, ok := strings.CutPrefix(id, "t-")
+		if !ok || !protocol.MemberTask(task) || !sharedAccess(ctx, s.reader(), m, task, "") {
+			denyMember(w, r)
+			return
+		}
+		switch r.Pattern {
+		case "GET /v1/app/workspace/sessions/{id}/events":
+			after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			if err != nil || after < 0 {
+				fail(w, 400, "invalid event cursor")
+				return
+			}
+			events, err := s.readEvents(ctx, task, after)
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			write(w, 200, events)
+		case "GET /v1/app/workspace/sessions/{id}/timeline":
+			s.sessionTimeline(w, r)
+		case "GET /v1/app/workspace/sessions/{id}/diff":
+			// A Worker read can take 25 seconds. Recheck the session and
+			// current project access after the Worker returns the patch.
+			s.readSessionDiff(w, r, func() bool {
+				var ok int
+				err := s.reader().QueryRowContext(ctx, `SELECT 1 FROM share_logins l JOIN share_members m ON m.id=l.member
+      WHERE l.digest=? AND l.member=? AND m.revision=? AND l.expires>?`, digest, m.ID, m.Revision, time.Now().UnixMilli()).Scan(&ok)
+				return err == nil && m.active() && sharedAccess(ctx, s.reader(), m, task, "") &&
+					(s.sharingPrimary() || s.confirmMember(r, digest, m.Revision))
+			})
+		default:
+			item, err := s.readSessionSummary(ctx, id)
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			ws.decorate(&item)
+			write(w, 200, item)
+		}
+		return
+	}
+	switch r.Pattern {
+	case "GET /v1/app/workspace/spaces":
+		write(w, 200, spaceList{Items: ws.Spaces, SelectedID: ws.Selected, Editable: s.sharingPrimary(), CurrentDeleted: space != "" && !ws.hasSpace(space)})
+		return
+	case "GET /v1/app/workspace/approvals":
+		s.approvals(w, r.WithContext(context.WithValue(ctx, workspaceKey{}, ws)))
+		return
+	}
+	devices, err := s.memberDevices(ctx, m)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	ws.devices = []protocol.Device{}
+	for _, d := range devices {
+		if ws.inSpace(d.ID, space) {
+			d.SpaceID = ws.space(d.ID)
+			ws.devices = append(ws.devices, d)
+		}
+	}
+	switch r.Pattern {
+	case "GET /v1/app/workspace/devices":
+		write(w, 200, ws.devices)
+	case "GET /v1/app/workspace/sessions":
+		q, err := parseSessionQuery(r)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		q.workspace = ws
+		items, err := s.readSessions(ctx, q)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		for i := range items {
+			ws.decorate(&items[i])
+		}
+		write(w, 200, items)
+	case "GET /v1/app/workspace/session-agents", "GET /v1/app/workspace/session-projects":
+		s.workspaceProjects(w, r, ws)
+	default:
+		s.changeWorkspace(w, r, ws, raw)
+	}
+}
+
+func (s *Server) workspaceProjects(w http.ResponseWriter, r *http.Request, ws *memberWorkspace) {
+	args := append(make([]any, 6), ws.catalogArgs("", false)...)
+	rows, err := s.reader().QueryContext(r.Context(), memberCatalog+` SELECT device_id,project_id,agent,COUNT(*),MAX(updated_at) FROM catalog GROUP BY device_id,project_id,agent`, args...)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer rows.Close()
+	agents := map[string][]string{}
+	projects := []sessionProject{}
+	for _, d := range ws.devices {
+		if filter := r.URL.Query().Get("deviceId"); filter != "" && d.ID != filter {
+			continue
+		}
+		for _, p := range d.Projects {
+			projects = append(projects, sessionProject{DeviceID: d.ID, Key: "id:" + p.ID, Name: p.Name})
+		}
+	}
+	for rows.Next() {
+		var device, project, agent string
+		var count int
+		var updated int64
+		if err := rows.Scan(&device, &project, &agent, &count, &updated); err != nil {
+			internalError(w, err)
+			return
+		}
+		if !slices.Contains(agents[device], agent) {
+			agents[device] = append(agents[device], agent)
+		}
+		for i, p := range projects {
+			if p.DeviceID == device && p.Key == "id:"+project {
+				projects[i].Count += count
+				projects[i].UpdatedAt = max(p.UpdatedAt, updated)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		internalError(w, err)
+		return
+	}
+	if r.Pattern == "GET /v1/app/workspace/session-agents" {
+		write(w, 200, agents)
+		return
+	}
+	write(w, 200, projects)
+}
+func (ws *memberWorkspace) hasSpace(id string) bool {
+	return slices.ContainsFunc(ws.Spaces, func(p spaceItem) bool { return p.ID == id })
+}
+
+// Store preferences inside the replicated policy envelope without changing
+// the authorization revision (which would invalidate running tasks).
+func (s *Server) changeWorkspace(w http.ResponseWriter, r *http.Request, ws *memberWorkspace, previous string) {
+	ctx := r.Context()
+	var input struct {
+		ID, Name, SpaceID string
+		DeviceIDs         []string
+		Archived          bool
+	}
+	if r.Method != "DELETE" && !readRequest(w, r, &input) {
+		return
+	}
+	id := r.PathValue("id")
+	invalid := func() { fail(w, 400, "space_invalid") }
+	input.Name = strings.TrimSpace(input.Name)
+	switch r.Pattern {
+	case "PUT /v1/app/workspace/sessions/{id}/archive":
+		task, ok := strings.CutPrefix(id, "t-")
+		if !ok || !sharedAccess(ctx, s.reader(), ws.member, task, "") {
+			denyMember(w, r)
+			return
+		}
+		if input.Archived {
+			ws.Archived[task] = true
+		} else {
+			delete(ws.Archived, task)
+		}
+	case "PUT /v1/app/workspace/space-view":
+		if !ws.hasSpace(input.SpaceID) {
+			invalid()
+			return
+		}
+		ws.Selected = input.SpaceID
+	case "PATCH /v1/app/workspace/spaces/{id}":
+		if !ws.hasSpace(id) || !protocol.ValidName(input.Name) {
+			invalid()
+			return
+		}
+		for i, p := range ws.Spaces {
+			if p.ID == id {
+				ws.Spaces[i].Name = input.Name
+			}
+		}
+	case "DELETE /v1/app/workspace/spaces/{id}":
+		target := r.URL.Query().Get("moveTo")
+		if id == defaultSpace || id == target || !ws.hasSpace(id) || !ws.hasSpace(target) {
+			invalid()
+			return
+		}
+		ws.Spaces = slices.DeleteFunc(ws.Spaces, func(p spaceItem) bool { return p.ID == id })
+		for d, prior := range ws.DeviceSpaces {
+			if prior == id {
+				ws.DeviceSpaces[d] = target
+			}
+		}
+		if ws.Selected == id {
+			ws.Selected = target
+		}
+	case "POST /v1/app/workspace/spaces", "POST /v1/app/workspace/spaces/{id}/devices":
+		if id == "" {
+			id = input.ID
+			if !validSpace(id) || ws.hasSpace(id) || !protocol.ValidName(input.Name) {
+				invalid()
+				return
+			}
+			ws.Spaces = append(ws.Spaces, spaceItem{ID: id, Name: input.Name})
+		}
+		if !ws.hasSpace(id) || !validSpaceDevices(input.DeviceIDs) {
+			invalid()
+			return
+		}
+		for _, device := range input.DeviceIDs {
+			if !slices.ContainsFunc(ws.devices, func(d protocol.Device) bool { return d.ID == device }) {
+				denyMember(w, r)
+				return
+			}
+			ws.DeviceSpaces[device] = id
+		}
+	default:
+		denyMember(w, r)
+		return
+	}
+	data, _ := json.Marshal(ws)
+	if len(data) > 128*1024 {
+		fail(w, 413, "空间或归档记录过多")
+		return
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE share_members SET policy=json_set(policy,'$.workspace',json(?)) WHERE id=? AND revision=? AND COALESCE(json_extract(policy,'$.workspace'),'{}')=?`, string(data), ws.member.ID, ws.member.Revision, previous)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		fail(w, 409, "设置已更新，请刷新")
+		return
+	}
+	if r.Pattern == "POST /v1/app/workspace/spaces" {
+		write(w, 201, spaceItem{ID: id, Name: input.Name})
+		return
+	}
+	w.WriteHeader(204)
+}

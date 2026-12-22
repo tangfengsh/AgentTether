@@ -28,9 +28,12 @@ export type Member = { ID:string; Name:string; Author:string; Email:string; Revi
  Grant:{Blocked?:Record<string,string[]>;All:boolean; Devices:string[]; Projects:string[]; AllProjects:boolean; Rights:string[]; Git:string; Skills:string[]; AllSkills:boolean} };
 export type SharedHome = {devices:Device[]; member:Member; tasks:(Task & {Creator:string})[]; skills:Record<string,string>};
 export type ShareInfo = {members:Member[]; devices:Device[]; audit:{Actor:string;Target:string;Action:string;Stamp:number}[]};
+export type MemberStat = { ID: string; Name: string; Total: number; Active: number; Completed: number; Failed: number; Pending: number };
 export type Profile = DeviceVersions & {
   member?:Member;
   sharing?:boolean;
+  memberWorkspace?: boolean;
+  memberOverview?: boolean;
   client: "web" | "mobile-web" | NativeClient;
   expiresAt: number;
   pushProviders: Provider[];
@@ -84,10 +87,10 @@ export const allAgentSessionsID = "_agent_sessions";
 export const defaultWorkspaceID = "_default_workspace";
 const historyPageSize = 40;
 export type SessionDeletion = { id: string; state: "queued" | "sending" | "deleted" | "failed" | "unknown"; detail?: string };
-export type Session = { id: string; spaceId?: string; deviceId: string; projectId: string; source: "manual" | "managed" | "workflow"; workflowId?: string; originSessionId?: string; agent?: Agent; workspace?: string; reference: string; title?: string; preview?: string; status: string; updatedAt: number; online: boolean; canReply?: boolean; codexService?: "checking" | "desktop" | "worker" | "unavailable"; replyNeedsUpdate?: boolean; activeTurnId?: string; textReplyOnly?: boolean; canDelete?: boolean; deletion?: SessionDeletion };
+export type Session = { sharedTurn?: number; creatorId?: string; creatorName?: string; archived?: boolean; canFollowUp?: boolean; id: string; spaceId?: string; deviceId: string; projectId: string; source: "manual" | "managed" | "workflow"; workflowId?: string; originSessionId?: string; agent?: Agent; workspace?: string; reference: string; title?: string; preview?: string; status: string; updatedAt: number; online: boolean; canReply?: boolean; codexService?: "checking" | "desktop" | "worker" | "unavailable"; replyNeedsUpdate?: boolean; activeTurnId?: string; textReplyOnly?: boolean; canDelete?: boolean; deletion?: SessionDeletion };
 export type SessionProject = { key: string; deviceId: string; name: string; location?: string; count: number; updatedAt: number };
 export type SessionSubagent = { id: string; name?: string; preview?: string; status: string; updatedAt: number };
-export type HistoryFilter = { deviceId?: string; agent?: Agent; search?: string; project?: string; space?: string; source?: "conversation" | "managed" };
+export type HistoryFilter = { creator?: string; archived?: boolean; deviceId?: string; agent?: Agent; search?: string; project?: string; space?: string; source?: "conversation" | "managed" };
 export type Question = { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean };
 export const codexQuestionTool = "request_user_input_async";
 export type Approval = { tool?: string; sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; claudeHandoffTurnId?: string; expiresAt: number; liveStatus?: boolean; decisionState?: string };
@@ -147,12 +150,13 @@ export class APIError extends Error {
   constructor(readonly status: number, message: string, readonly mobileWeb = false) { super(message); }
 }
 
-export function apiFor(connection: Connection) {
+export function apiFor(connection: Connection, workspace?: Member) {
   const livePages = new LivePages();
   async function responseFor(path: string, options: RequestInit = {}): Promise<Response> {
     const headers = new Headers(options.headers);
     if (connection.token) headers.set("Authorization", `Bearer ${connection.token}`);
-    const response = await requestHTTPS(connection.origin + "/v1/app" + path, {
+    const scoped = workspace && /^\/(?:devices|approvals|session-agents|session-projects|sessions|spaces|space-view)(?:[/?]|$)/.test(path);
+    const response = await requestHTTPS(connection.origin + "/v1/app" + (scoped ? "/workspace" : "") + path, {
       ...options,
       headers,
       credentials: connection.token ? "omit" : "same-origin",
@@ -196,6 +200,9 @@ export function apiFor(connection: Connection) {
     livePages,
     origin: connection.origin,
     storageOrigin: connection.storageOrigin ?? connection.origin,
+    workspace,
+    memberStats: () => request<MemberStat[]>("/sharing/stats"),
+    archive: (id: string, archived: boolean) => change(sessionPath(id) + "/archive", "PUT", { archived }),
     sharing: () => request<ShareInfo>("/sharing"),
     manageMember: (Action:string, Member:Member) => post<LinkCode>("/sharing",{Action,Member}),
     memberHome: () => request<SharedHome>("/shared"),
@@ -255,8 +262,9 @@ export function apiFor(connection: Connection) {
     approvals: (space?: string, signal?: AbortSignal) => request<Approval[]>(`/approvals${querySpace(space)}`, { signal }),
     sessionAgents: (space?: string, signal?: AbortSignal) =>
       request<Record<string, Agent[]>>(`/session-agents${querySpace(space)}`, { signal }),
-    sessionProjects: (deviceId?: string, signal?: AbortSignal, space?: string) => {
+    sessionProjects: (deviceId?: string, signal?: AbortSignal, space?: string, creator?: string) => {
       const query = new URLSearchParams({ excludeManaged: "1" });
+      if (creator) query.set("creator", creator);
       if (deviceId) query.set("deviceId", deviceId);
       if (space) query.set("space", space);
       const params = query.toString();
@@ -264,6 +272,8 @@ export function apiFor(connection: Connection) {
     },
     history: async (filter: HistoryFilter, before?: Session, signal?: AbortSignal, size = historyPageSize) => {
       const query = new URLSearchParams({ limit: String(size + 1) });
+      if (filter.creator) query.set("creator", filter.creator);
+      if (filter.archived) query.set("archived", "1");
       if (filter.deviceId) query.set("deviceId", filter.deviceId);
       if (filter.space) query.set("space", filter.space);
       if (filter.agent) query.set("agent", filter.agent);
@@ -273,7 +283,7 @@ export function apiFor(connection: Connection) {
       if (filter.source === "managed") query.set("source", "managed");
       if (before) query.set("before", `${before.updatedAt}.${before.id}`);
       const get = (signal?: AbortSignal) => request<Session[]>(`/sessions?${query}`, { signal });
-      const first = !before && size === 10 && filter.source === "conversation" && !filter.deviceId && !filter.agent && !filter.search && !filter.project;
+      const first = !filter.creator && !filter.archived && !before && size === 10 && filter.source === "conversation" && !filter.deviceId && !filter.agent && !filter.search && !filter.project;
       const page = await (first ? livePages.read({ kind: "recent", space: filter.space }, signal, get) : get(signal));
       return { items: page.slice(0, size), more: page.length > size };
     },
@@ -285,6 +295,8 @@ export function apiFor(connection: Connection) {
       const get = (signal?: AbortSignal) => request<TimelinePage>(`${sessionPath(sessionId)}/timeline${before ? `?before=${before.createdAt}.${before.seq}` : ""}`, { signal });
       return before ? get(signal) : livePages.read({ kind: "timeline", session: sessionId }, signal, get);
     },
+    memberUpdates: (id: string, after: number, signal: AbortSignal) =>
+      request<TimelineEvent[]>(`${sessionPath(id)}/events?after=${after}`, { signal }),
     sessionDiff: (sessionId: string, signal: AbortSignal) => request<SessionDiff>(`${sessionPath(sessionId)}/diff`, { signal }),
     sessionReports: (sessionId: string, signal: AbortSignal, before?: number) =>
       request<SessionReportPage>(`${sessionPath(sessionId)}/reports${before ? `?before=${before}` : ""}`, { signal }),
@@ -328,6 +340,8 @@ export function apiFor(connection: Connection) {
       post<ProjectCreation>(`/devices/${encodeURIComponent(device)}/projects`, { id, name, sourceProjectId: source?.projectId, sourcePath: source?.path || undefined }),
     projectCreation: (device: string, id: string, signal: AbortSignal) =>
       request<ProjectCreation>(`/devices/${encodeURIComponent(device)}/project-creations/${encodeURIComponent(id)}`, { signal }),
+    resumeMemberTask: (id: string, requestID: string, turn: number, prompt: string) =>
+      post<Task>("/shared", { Action: "resume", ID: id, RequestID: requestID, Turn: turn, Prompt: prompt }),
     create: (task: Omit<Task, "status"> & { spaceId?: string; continueFrom?: string; originSessionId?: string }) => post<Task>("/tasks", task),
     workflowModels: (space: string, signal?: AbortSignal) => request<WorkflowCatalog>(`/workflow-models${querySpace(space)}`, { signal }),
     workflowProfile: (space: string, source: WorkflowLocation, signal?: AbortSignal) => {
@@ -353,7 +367,9 @@ export function apiFor(connection: Connection) {
     decideWorkflowAcceptance: (id: string, candidate: string, decision: WorkflowDecision, note: string, signal?: AbortSignal) =>
       post<WorkflowAcceptance>(`/workflows/${encodeURIComponent(id)}/acceptance`, { candidate, decision, note }, signal),
     task: (id: string, signal?: AbortSignal) => request<Task>(`/tasks/${encodeURIComponent(id)}`, { signal }),
-    control: (id: string, data: Control) => post<{ id: string }>(`/tasks/${encodeURIComponent(id)}/controls`, data),
+    control: (id: string, data: Control) => workspace
+      ? post<void>("/shared", { Action: "control", ID: id, Control: data }).then(() => ({ id: data.id }))
+      : post<{ id: string }>(`/tasks/${encodeURIComponent(id)}/controls`, data),
     register: (data: Registration) => post<void>("/notifications", data),
     removePush: (provider: Provider) => request<void>(`/notifications/${provider}`, { method: "DELETE" }),
   };

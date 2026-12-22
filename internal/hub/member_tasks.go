@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,9 @@ func (s *Server) relayMember(w http.ResponseWriter, r *http.Request) {
 }
 
 type sharedOptions struct {
+	RequestID                                  string
+	Turn                                       int
+	ContinueFrom                               string
 	Token, Repository                          string
 	Action, ID, Device, Project, Agent, Prompt string
 	Commit, Push, Pull, PR, PersonalGit        bool
@@ -76,12 +80,10 @@ type assignment struct {
 	Options sharedOptions
 }
 
-func (s *Server) memberHome(w http.ResponseWriter, r *http.Request, m member) {
-	ctx := r.Context()
+func (s *Server) memberDevices(ctx context.Context, m member) ([]protocol.Device, error) {
 	ds, err := s.devices(ctx)
 	if err != nil {
-		internalError(w, err)
-		return
+		return nil, err
 	}
 	devices := []protocol.Device{}
 	for _, d := range ds {
@@ -98,6 +100,15 @@ func (s *Server) memberHome(w http.ResponseWriter, r *http.Request, m member) {
 			}
 		}
 		devices = append(devices, v)
+	}
+	return devices, nil
+}
+func (s *Server) memberHome(w http.ResponseWriter, r *http.Request, m member) {
+	ctx := r.Context()
+	devices, err := s.memberDevices(ctx, m)
+	if err != nil {
+		internalError(w, err)
+		return
 	}
 	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.device_id,t.project_id,t.status,t.created_at,t.updated_at,substr(t.prompt,1,100),a.member
  FROM tasks t JOIN share_tasks a ON a.task=t.id JOIN devices d ON d.id=t.device_id WHERE d.revoked=0 AND `+memberProjectSQL+` AND (a.member=? OR ?) ORDER BY t.updated_at DESC`, m.ID, m.Grant.has("others"))
@@ -175,6 +186,10 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request, m member) 
 		return
 	}
 	ctx := r.Context()
+	if o.Action == "resume" || (o.Action == "create" && o.ContinueFrom != "") {
+		s.resumeMemberTask(w, r, m, o)
+		return
+	}
 	if o.Action == "create" {
 		g := m.Grant.on(o.Device)
 		if !g.has("create") || !g.has(o.Agent) || !g.project(o.Device, o.Project) || o.Project == protocol.DefaultWorkspaceID || o.Project == "" ||
@@ -268,6 +283,9 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request, m member) 
 	w.WriteHeader(204)
 }
 func storeAssignment(ctx context.Context, tx *sql.Tx, id string, a assignment) error {
+	return writeAssignment(ctx, tx, id, a, nil)
+}
+func writeAssignment(ctx context.Context, tx *sql.Tx, id string, a assignment, turn *protocol.SharedTask) error {
 	m := a.Owner
 	o := a.Options
 	m.Grant = m.Grant.on(o.Device)
@@ -285,6 +303,19 @@ func storeAssignment(ctx context.Context, tx *sql.Tx, id string, a assignment) e
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+	}
+	if turn != nil {
+		opt.Turn, opt.Prompt, opt.RequestID, opt.LegacyPrompt = turn.Turn, turn.Prompt, turn.RequestID, turn.LegacyPrompt
+		if turn.Member != m.ID {
+			opt.Member = turn.Member
+			opt.Responder = m.ID
+			opt.ResponderRevision = m.Revision
+		}
+		raw, _ := json.Marshal(opt)
+		if _, err := tx.ExecContext(ctx, `UPDATE share_tasks SET revision=CASE WHEN member=? THEN ? ELSE revision END,options=? WHERE task=?`, m.ID, m.Revision, string(raw), id); err != nil {
+			return err
+		}
+		return audit(ctx, tx, m.ID, "resume", id)
 	}
 	raw, _ := json.Marshal(opt)
 	if _, err := tx.ExecContext(ctx, "INSERT INTO share_tasks VALUES(?,?,?,?)", id, m.ID, m.Revision, string(raw)); err != nil {
@@ -306,7 +337,14 @@ func loadAssignment(ctx context.Context, tx *sql.Tx, job *protocol.Dispatch) boo
 	var raw, policy string
 	err := tx.QueryRowContext(ctx, `SELECT t.options,m.policy FROM share_tasks t JOIN share_members m ON m.id=t.member AND m.revision=t.revision WHERE task=?`, job.TaskID).Scan(&raw, &policy)
 	var m member
-	return err == nil && json.Unmarshal([]byte(policy), &m) == nil && m.active() && json.Unmarshal([]byte(raw), &job.Shared) == nil && job.Shared != nil && job.Shared.Member == m.ID
+	if err != nil || json.Unmarshal([]byte(policy), &m) != nil || !m.active() || json.Unmarshal([]byte(raw), &job.Shared) != nil || job.Shared == nil || job.Shared.Member != m.ID {
+		return false
+	}
+	if job.Shared.Responder == "" {
+		return true
+	}
+	var actor member
+	return tx.QueryRowContext(ctx, "SELECT policy FROM share_members WHERE id=? AND revision=?", job.Shared.Responder, job.Shared.ResponderRevision).Scan(&policy) == nil && json.Unmarshal([]byte(policy), &actor) == nil && actor.active() && sharedAccess(ctx, tx, actor, job.TaskID, "reply")
 }
 
 // Optional per-user Git tokens are short lived, scoped to one HTTPS remote and
@@ -341,6 +379,10 @@ func (s *Server) memberLease(w http.ResponseWriter, r *http.Request) {
 	}
 	action := r.URL.Query().Get("action")
 	p := job.Shared
+	if p.Turn > 0 && r.URL.Query().Get("turn") != strconv.Itoa(p.Turn) {
+		denyMember(w, r)
+		return
+	}
 	if !(action == "run" || action == "check" || action == "push" && p.Push || action == "commit" && p.Commit || action == "pull" && p.Pull || action == "pr" && p.PR) {
 		denyMember(w, r)
 		return

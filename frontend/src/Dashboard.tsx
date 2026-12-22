@@ -1,4 +1,5 @@
 import Skills from "./Skills";
+import { MemberActivity, MemberDashboard } from "./Sharing";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import QRCode from "react-native-qrcode-svg";
@@ -204,9 +205,18 @@ export default function Dashboard(props: DashboardProps) {
   </>;
 }
 
-function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, onComposing, replyOutbox, spaces, openSpaces }: DashboardProps & {
+function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, onComposing, replyOutbox, spaces, openSpaces }: DashboardProps & {
   replyOutbox: ReplyOutbox; spaces: ReturnType<typeof useSpaces>; openSpaces: (panel: SpacePanel) => void;
 }) {
+  const [creator, setCreator] = useState<{ id: string; name: string }>();
+  const [activity, setActivity] = useState(false);
+  const [archiveRevision, changedArchive] = useReducer((value: number) => value + 1, 0);
+  const scope = JSON.stringify([creator?.id, archiveRevision]);
+  const api = useMemo<API>(() => creator ? {
+    ...client,
+    history: (filter, ...rest) => client.history({ ...filter, creator: creator.id }, ...rest),
+    sessionProjects: (device, signal, space) => client.sessionProjects(device, signal, space, creator.id),
+  } : client, [client, creator]);
   const spaceId = spaces.legacy || spaces.item?.id === allSpacesId ? undefined : spaces.item?.id;
   const wide = useWindowDimensions().width >= 900;
   const [tab, setTab] = useState<Tab>("sessions");
@@ -219,27 +229,28 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
   const [historyReturn, setHistoryReturn] = useState<"recent" | "projects">("recent");
   const browsingHistory = sessionView === "history";
   const [historySource, setHistorySource] = useState<NonNullable<HistoryFilter["source"]>>("conversation");
+  const [archived, setArchived] = useState(false);
   const [historyDevice, setHistoryDevice] = useState<string>();
   const [historyAgent, setHistoryAgent] = useState<Agent>();
   const [search, setSearch] = useState("");
   const searchTerm = search.trim();
   const historyFilter = useMemo<HistoryFilter>(() => ({
-    deviceId: historyDevice, agent: historyAgent, search: searchTerm, project: historyProject?.key, space: spaceId, source: historySource,
-  }), [historyDevice, historyAgent, searchTerm, historyProject?.key, spaceId, historySource]);
+    archived, deviceId: historyDevice, agent: historyAgent, search: searchTerm, project: historyProject?.key, space: spaceId, source: historySource,
+  }), [archived, archiveRevision, creator, historyDevice, historyAgent, searchTerm, historyProject?.key, spaceId, historySource]);
   const [historyPage, setHistoryPage] = useState<HistoryPage>();
   const [historyPending, setHistoryPending] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const historyRequest = useRef<AbortController | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [loginManagement, setLoginManagement] = useState<LoginManagementAccess>();
-  const canManageHub = profile.client === "web";
+  const canManageHub = !profile.member && profile.client === "web";
   const [deviceInfo, setDeviceInfo] = useState<DeviceOverview>();
   const [refreshRevision, refresh] = useReducer((revision: number) => revision + 1, 0);
   const deletedSessions = useRef(new Set<string>());
   const readRecent = useCallback((before: Session | undefined, signal: AbortSignal) =>
-    api.history({ space: spaceId, source: "conversation" }, before, signal, sessionPreviewSize), [api, spaceId]);
+    api.history({ space: spaceId, source: "conversation" }, before, signal, sessionPreviewSize), [api, spaceId, archiveRevision]);
   const recent = useSessionPreview((before, signal) =>
-    timedRequest(signal, hubReadTimeoutMs, (timeout) => readRecent(before, timeout)), onExpired);
+    timedRequest(signal, hubReadTimeoutMs, (timeout) => readRecent(before, timeout)), onExpired, scope);
   const { updateFirst: updateRecent } = recent;
   const recentSessions = useMemo(() => recent.items?.filter((item) => !deletedSessions.current.has(item.id)),
     [recent.items, refreshRevision]);
@@ -482,11 +493,11 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
   currentRoute.current = routeId;
   const recentSession = pollRecent ? recent.first?.find((item) => item.id === routeId && !deletedSessions.current.has(item.id)) : undefined;
   const needsSummary = active && !!routeId && !recentSession;
-  const sessionDeleted = useCallback((id: string) => {
+  const sessionDeleted = useCallback((id: string, unavailable = false) => {
     deletedSessions.current.add(id);
     setHistoryPage((previous) => previous && ({ ...previous, items: previous.items.filter((item) => item.id !== id) }));
     setSummary((previous) => previous?.id === id ? undefined : previous);
-    setFeedback(label("会话已删除"));
+    setFeedback(unavailable ? "没有权限查看此会话" : label("会话已删除"));
     if (id === currentRoute.current && closeRoute()) onRoute(null);
     void refresh();
   }, [onRoute, refresh]);
@@ -537,6 +548,10 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
         }
         if (error instanceof APIError) {
           if (error.status === 401) { expired.current(); return; }
+          if (api.workspace && error.status === 403) {
+            sessionDeleted(routeId, true);
+            return;
+          }
           if (error.status === 404) {
             delay = 950;
             try {
@@ -582,6 +597,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
       setSearch("");
     }
     setHistoryProject(project);
+    setArchived(false);
     setHistorySource("conversation");
     setHistoryReturn(project || (tab === "sessions" && sessionView === "projects") ? "projects" : "recent");
     setSessionView("history");
@@ -706,7 +722,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
           <View style={{ flexShrink: 1 }}>
             <Text accessibilityRole="header" style={[styles.product, wide && styles.smallProduct]}>AgentTether</Text>
             <Text style={common.muted} numberOfLines={1}>
-              <Text style={styles.entrance}>{profile.hubPair ? (profile.hubPair.node === "home" ? label("主 Hub") : label("备用 Hub")) : profile.client === "web" ? label("Hub 管理端") : label("手机端")}</Text>
+              <Text style={styles.entrance}>{profile.member?.Name ?? (profile.hubPair ? (profile.hubPair.node === "home" ? label("主 Hub") : label("备用 Hub")) : profile.client === "web" ? label("Hub 管理端") : label("手机端"))}</Text>
               {" · "}{hubStatus === "offline" ? label("Hub 重连中") : hubStatus === "connecting" ? label("正在连接 Hub…") :
                 presenceKnown ? t("onlineComputers", { count: devices.filter((d) => d.online || d.peerOnline).length }) : label("正在确认电脑状态")}
             </Text>
@@ -722,7 +738,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
           </View>
         </>}
         <View style={wide ? styles.tools : common.row}>
-          <Action dense={wide} label={label("派活")} kind="primary" disabled={!spaces.item} onPress={() => selectPanel("dispatch")} />
+          <Action dense={wide} label={label("派活")} kind="primary" disabled={!spaces.item || (!!profile.member && !profile.member.Grant.Rights.includes("create"))} onPress={() => selectPanel("dispatch")} />
           <Action dense={wide} label={label("设置")} kind="quiet" onPress={() => selectPanel("settings")} />
         </View>
       </View>}
@@ -760,6 +776,10 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
                     <Action dense={wide} label={label("新建项目")} onPress={() => selectPanel("project")} />}
                 </View>}
               </View>
+              {profile.memberOverview && <View style={common.row}>
+                <Action dense label={creator?.name ?? "成员任务"} kind="quiet" selected={!!creator} onPress={() => setActivity(true)} />
+                {creator && <Action dense label="全部会话" kind="quiet" onPress={() => setCreator(undefined)} />}
+              </View>}
               {!browsingHistory && <View style={styles.listHeaderLine}>
                 <View accessibilityRole="radiogroup" accessibilityLabel={label("会话")} style={styles.sessionModes}>
                   <Action dense={wide} label={label("按最新")} compact={!wide} kind="quiet" role="radio" selected={sessionView === "recent"} onPress={() => setSessionView("recent")} />
@@ -771,7 +791,11 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
             </View>
             <ScrollView key={listKey} ref={listPagination.scrollView} testID="session-list-scroll" style={styles.scroll} contentContainerStyle={[styles.page, styles.board]}
               keyboardShouldPersistTaps="handled" onScroll={listPagination.onScroll} scrollEventThrottle={64}>
-              {browsingHistory && !historyProject && <View accessibilityRole="radiogroup" accessibilityLabel={label("历史记录")} style={styles.sessionModes}>
+              {browsingHistory && !historyProject && profile.member && <View style={styles.sessionModes}>
+                <Action dense={wide} label="会话" selected={!archived} onPress={() => setArchived(false)} />
+                <Action dense={wide} label="已归档" selected={archived} onPress={() => setArchived(true)} />
+              </View>}
+              {browsingHistory && !historyProject && !profile.member && <View accessibilityRole="radiogroup" accessibilityLabel={label("历史记录")} style={styles.sessionModes}>
                 <Action dense={wide} label={label("会话")} compact={!wide} kind="quiet" role="radio" selected={historySource === "conversation"} onPress={() => setHistorySource("conversation")} />
                 <Action dense={wide} label={label("独立派活")} compact={!wide} kind="quiet" role="radio" selected={historySource === "managed"} onPress={() => setHistorySource("managed")} />
               </View>}
@@ -784,7 +808,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
                   </View>
                   <Action dense={wide} label={nextApproval.questions?.length ? label("查看问题") : label("查看审批")} onPress={() => select(nextApproval.sessionId, nextApproval.id)} />
                 </View>}
-              {sessionView === "projects" ? <SessionProjects api={api} active={active && !sidebarHidden} onExpired={onExpired}
+              {sessionView === "projects" ? <SessionProjects key={scope} api={api} active={active && !sidebarHidden} onExpired={onExpired}
                 revision={projectRevision + spaces.revision} spaceId={spaceId}
                 devices={devices} deviceId={projectDevice} onDevice={setProjectDevice}
                 subscribe={listPagination.subscribe}
@@ -824,11 +848,12 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
             switchHub={!recoverySwitch && onSwitchHub ? () => onSwitchHub(detail) : undefined}
             approvals={approvals.filter((a) => a.sessionId === detail.sessionId)} onAnswerQueued={answerQueued} closeQuestions={closeQuestions} active={active} onExpired={onExpired}
             hubLive={hubLive} presenceKnown={presenceKnown}
-            replyOutbox={replyOutbox} onDeleted={sessionDeleted} managedFollowups={!!profile.managedFollowups}
+            replyOutbox={replyOutbox} onDeleted={sessionDeleted}
+            onArchived={() => { closeDetail(); setSummary(undefined); changedArchive(); refresh(); }} managedFollowups={!!profile.managedFollowups}
             dispatchEnabled={!!profile.linkedDispatches}
             onDispatch={dispatchOrigin ? () => selectPanel("dispatch") : undefined}
             watchTask={(id) => desktopNotifications.watch(`t-${id}`, session?.spaceId)}
-            openTask={(id) => { select(`t-${id}`); void refresh(); }}
+            openTask={(id) => { if (`t-${id}` !== session.id) select(`t-${id}`); else refreshSummary.current?.(); void refresh(); }}
             otherApproval={approvals.find((a) => a.sessionId !== detail.sessionId)}
             openApproval={(approval) => select(approval.sessionId, approval.id)}
             close={() => session.workflowId ? select(`w-${session.workflowId}`) : session.originSessionId ? select(session.originSessionId) : closeDetail()} control={control} />
@@ -858,16 +883,16 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
                 <Text accessibilityRole="header" style={common.section}>{label("工作电脑")}</Text>
                 {!wide && switchSpace}
               </View>
-              <View style={[common.row, styles.deviceMeta]}>
+              {!profile.member && <View style={[common.row, styles.deviceMeta]}>
                 <View style={common.row} testID="hub-versions">
                   <Chip>{deviceVersions.hubVersion ? `Hub v${deviceVersions.hubVersion}` : label("Hub 版本未上报")}</Chip>
                   {!!deviceVersions.latestWorkerVersion && <Chip>{label("Hub 提供 Worker v{version}", { version: deviceVersions.latestWorkerVersion })}</Chip>}
                 </View>
                 {profile.client !== "mobile-web" && <Action label={label("添加电脑")} onPress={() => selectPanel("worker")} />}
-              </View>
+              </View>}
             </View>
             {sectionStatus("devices", !!pairedDevices.length)}
-            {!pairedDevices.length && !faults.devices && <Empty text={!deviceInfo ? t("overviewLoading", { section: label("设备") }) : profile.client === "mobile-web" ? label("还没有接入电脑。")
+            {!pairedDevices.length && !faults.devices && <Empty text={!deviceInfo ? t("overviewLoading", { section: label("设备") }) : profile.member ? "暂无授权设备" : profile.client === "mobile-web" ? label("还没有接入电脑。")
               : label("还没有接入电脑。生成配对码后，在目标电脑运行 Worker 安装命令。")} />}
             {pairedDevices.map((device) => {
               const allSessions = device.projects.some((project) => project.id === allAgentSessionsID);
@@ -881,6 +906,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
                     {!presenceKnown ? label("正在确认电脑状态") : device.online ? label("在线") : device.peerOnline ? label("另一台 Hub 在线") : device.standby ? label("备用线路就绪") : label("离线")}
                   </Chip>
                 </View>
+                {profile.member ? <Text style={common.muted}>{device.projects.map((p) => p.name).join(" · ") || "暂无授权项目"}</Text> : <>
                 <View style={common.row}>
                   <Text style={common.muted}>{device.platform === "darwin" ? "macOS" : device.platform === "linux" ? "Linux" : "Windows"} · {canDispatch ? label("可派活") : label("待启用派活")}{allSessions ? ` · ${label("会话同步已启用")}` : ""}</Text>
                 </View>
@@ -889,6 +915,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
                   {presenceKnown && device.online && !!device.connection && <Chip>{device.connection === "tunnel" ? label("备用隧道") : label("直连 Hub")}</Chip>}
                   {presenceKnown && !device.online && device.peerOnline && device.standby && <Chip>{label("备用线路就绪")}</Chip>}
                 </View>
+                </>}
                 {!!device.lastSeen && <Text style={common.muted}>{label("上次在线 {time}", { time: localTime(device.lastSeen * 1000) })}</Text>}
                 <View style={common.row}>
                   <Action label={label("查看项目")} onPress={() => openProjects(device.id)} />
@@ -896,7 +923,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
                   {spaces.list?.editable && spaces.list.items.length > 1 &&
                     <Action label={t("moveToSpace")} kind="quiet" onPress={() => openSpaces({ kind: "move", device })} />}
                 </View>
-                {installer ? (
+                {!profile.member && (installer ? (
                   <View style={common.block}>
                     {!allSessions && <Text style={common.muted}>{label("在这台 Windows 电脑上解压接入包，运行 Enable-Agent-Sessions.cmd 接入会话。")}</Text>}
                     <View style={common.row}>
@@ -907,7 +934,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
                   </View>
                 ) : !allSessions && (
                   <Text style={common.muted}>{label("在这台电脑的最新版 Worker 上运行 observe-agents，接入全部 Agent 会话。")}</Text>
-                )}
+                ))}
               </View>
               );
             })}
@@ -922,7 +949,18 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
       {acceptanceID && <WorkflowAcceptanceDialog key={acceptanceID} api={api} id={acceptanceID}
         close={() => setAcceptanceID(undefined)} open={select} onExpired={onExpired} onResolved={resolveAcceptance}
         switchHub={onSwitchHub ? () => onSwitchHub({ sessionId: `w-${acceptanceID}` }) : undefined} />}
-      {panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
+      {activity && <MemberActivity api={api} selected={creator?.id} close={() => setActivity(false)}
+        choose={(id, name) => { if (route) closeDetail(); setCreator(id && name ? { id, name } : undefined); setActivity(false); }} />}
+      {profile.member && (panel === "dispatch" || panel === "settings") && <Dialog title={label(panel === "dispatch" ? "派活" : "设置")} close={() => setPanel(null)}>
+        {panel === "settings" && <>
+          {hubMenu}
+          <Action label="管理空间" onPress={() => { setPanel(null); openSpaces({ kind: "manage" }); }} />
+          {onSwitchHub && <Action label={switchLabel} onPress={() => void onSwitchHub(route)} />}
+        </>}
+        <MemberDashboard mode={panel} profile={profile} api={api} expire={onExpired} logout={onLogout}
+          allowedDevices={devices.map((d) => d.id)} done={(id) => { setPanel(null); select("t-" + id); refresh(); }} />
+      </Dialog>}
+      {!profile.member && panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
         spaceId={spaceId ?? (dispatchOrigin ? session?.spaceId ?? defaultSpaceId : undefined)}
         originSessionId={dispatchOrigin} devices={devices} knownAgents={knownAgents} close={() => setPanel(null)}
         workflow={!dispatchOrigin && profile.workflows ? (id, targetSpace) => {
@@ -951,7 +989,7 @@ function SpaceDashboard({ hubMenu, api, profile, route, onRoute, active, onExpir
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
       {panel === "skills" && <Skills api={api} close={() => setPanel("settings")} />}
-      {panel === "settings" && <SettingsDialog hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
+      {!profile.member && panel === "settings" && <SettingsDialog hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
         desktopNotifications={desktopNotifications} close={() => setPanel(null)}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
         onSwitchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
@@ -1029,7 +1067,7 @@ function SessionRow({ item, device, divided, waiting, selected, inProject, prese
     <View style={styles.rowLine}>
       <View style={styles.sessionMeta}>
         {!inProject && <Text style={styles.sessionDevice} numberOfLines={1}>{deviceName}</Text>}
-        <Text style={common.muted} numberOfLines={1}>{inProject ? "" : "· "}{agent}{connectionLabel ? ` · ${connectionLabel}` : ""}</Text>
+        <Text style={common.muted} numberOfLines={1}>{inProject ? "" : "· "}{item.creatorName ? item.creatorName + " · " : ""}{agent}{connectionLabel ? ` · ${connectionLabel}` : ""}</Text>
       </View>
       <Chip tone={waiting ? "warn" : stateTone(item.status)}>{statusLabel}</Chip>
     </View>
@@ -1058,7 +1096,7 @@ function captureWebTimelinePosition(view: ComponentRef<typeof ScrollView>) {
   };
 }
 
-function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, closeQuestions, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch, onReadHealth, onComposing, switchHub, switchLabel }: {
+function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, closeQuestions, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, onArchived, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch, onReadHealth, onComposing, switchHub, switchLabel }: {
   api: API; session: Session | undefined; id: string; approvalId?: string; devices: Device[]; approvals: Approval[];
   closeQuestions: (sessionId: string, resolved: Set<string>) => void;
   onAnswerQueued: (approval: Approval) => void;
@@ -1066,7 +1104,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   active: boolean; onExpired: () => void; close: () => void; control: ControlFn;
   managedFollowups: boolean; watchTask: (task: string) => void; openTask: (task: string) => void;
   dispatchEnabled: boolean; onDispatch?: () => void;
-  replyOutbox: ReplyOutbox; onDeleted: (id: string) => void;
+  replyOutbox: ReplyOutbox; onDeleted: (id: string) => void; onArchived: () => void;
   hubLive?: HubLive; presenceKnown: boolean;
   onReadHealth?: ReadHealth; onComposing?: (value: boolean) => void; switchHub?: () => Promise<void>; switchLabel: string;
 }) {
@@ -1125,7 +1163,8 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   const location = place ? `${place.device} / ${place.project}` : id;
   const task = session?.source === "managed" ? session.reference : null;
   const running = session?.status === "running";
-  const canFollowUp = managedFollowups && !!task && !session?.workflowId && session?.status === "completed";
+  const canSteer = !api.workspace || !!session?.canReply;
+  const canFollowUp = managedFollowups && (!session?.creatorId || session.canFollowUp) && !!task && !session?.workflowId && session?.status === "completed";
   const detailMounted = useRef(false);
   useEffect(() => {
     detailMounted.current = true;
@@ -1168,7 +1207,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   const stoppable = !!session && ["queued", "dispatching", "claimed", "running"].includes(session.status);
   const deleteDisabled = (stoppable && (session?.agent ?? "codex") === "codex") || busy || !!awaitingReply || deletionPending || deleteSending ||
     (session?.source === "manual" && !session.online);
-  const stopTarget = stoppable && session.online && !waitingForCodex ? (task ?? session.activeTurnId ?? "") : "";
+  const stopTarget = canSteer && stoppable && session.online && !waitingForCodex ? (task ?? session.activeTurnId ?? "") : "";
   const stopReceipt = stopRequest && events.find((event) => event.kind === "session_action_result" && event.controlId === stopRequest.id);
   const stopPending = stopRequest?.turn === stopTarget && !stopTimedOut && (!stopReceipt || stopReceipt.success);
   const approvalPlace = otherApproval ? position(devices, otherApproval.deviceId, otherApproval.projectId) : null;
@@ -1363,7 +1402,9 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     setBusy(true);
     setReplyError("");
     try {
-      const result = await api.create({ id: `followup-${current.id}`, deviceId: session.deviceId, projectId: session.projectId,
+      const result = api.workspace
+        ? await api.resumeMemberTask(task, current.id, session.sharedTurn ?? 0, current.text.trim())
+        : await api.create({ id: `followup-${current.id}`, deviceId: session.deviceId, projectId: session.projectId,
         spaceId: session.spaceId, agent: session.agent ?? "codex", prompt: current.text.trim(), continueFrom: task });
       watchTask(result.id);
       composer.clearDraft(current);
@@ -1569,11 +1610,16 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     Keyboard.dismiss();
     setSessionMenu(true);
   }} />;
-  const sessionInfo = !!session && <Text style={common.muted}>{location} · {agentName(session.agent)} · {label(session.source === "manual" ? "本机开启" : "远程派活")} · {label(pendingQuestion ? questionStatus(pendingQuestion) : states[session.status] ?? session.status)}
+  const sessionInfo = !!session && <Text style={common.muted}>{session.creatorName ? session.creatorName + " · " : ""}{location} · {agentName(session.agent)} · {label(session.source === "manual" ? "本机开启" : "远程派活")} · {label(pendingQuestion ? questionStatus(pendingQuestion) : states[session.status] ?? session.status)}
     {canReply && session.online && !replyNeedsUpdate && !running && (textReplyOnly || codexService === "desktop") ? ` · ${label("可接收回复")}` : ""}
     {canReply && session.online && codexService === "worker" ? ` · ${label("本机 Codex 已连接")}` : ""}
     {waitingForCodex ? ` · ${label(codexService === "checking" ? "正在连接本机 Codex" : "本机 Codex 未连接")}` : ""}</Text>;
   const sessionActions = <>
+    {api.workspace && !!session && <Action label={session.archived ? "取消归档" : "归档会话"} kind="quiet"
+      onPress={() => {
+        setSessionMenu(false);
+        void api.archive(id, !session.archived).then(onArchived).catch((error) => setReplyError(errorMessage(error)));
+      }} />}
     {!!onDispatch && <Action label={label("从本会话派活")} kind="quiet" onPress={() => { setSessionMenu(false); onDispatch(); }} />}
     {dispatchEnabled && session?.source === "manual" && <Action label={label("派活记录")} kind="quiet" onPress={() => {
       if (!sessionMenu && Platform.OS === "web" && scroll.current) dialogTimeline.current = captureWebTimelinePosition(scroll.current);
@@ -1620,7 +1666,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     setDetailTab(tab);
   }
   const reviewTabs = <View accessibilityRole="tablist" style={mobile ? styles.mobileReviewNav : styles.tools}>
-    {detailTabs.map((tab) => <Action key={tab.id} label={label(tab.title)} kind="quiet" role="tab"
+    {detailTabs.filter((tab) => !api.workspace || tab.id !== "reports").map((tab) => <Action key={tab.id} label={label(tab.title)} kind="quiet" role="tab"
       dense={!mobile} compact={mobile} selected={detailTab === tab.id} onPress={() => openDetailTab(tab.id)} />)}
   </View>;
 
@@ -1670,7 +1716,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
             {sessionInfo}
           </View>
           {mobile && <View style={styles.sessionMenuReview}>
-            {detailTabs.filter((tab) => tab.id !== "chat").map((tab) => {
+            {detailTabs.filter((tab) => tab.id !== "chat" && (!api.workspace || tab.id !== "reports")).map((tab) => {
               const name = label(tab.id === "changes" ? "查看改动" : "查看报告");
               return <Pressable key={tab.id} accessibilityRole="button" accessibilityLabel={name}
                 onPress={() => openDetailTab(tab.id)} style={({ pressed }) => [styles.sessionMenuEntry, pressed && styles.scopePressed]}>
@@ -1712,7 +1758,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
         <Text selectable style={common.text}>{copyFallback}</Text>
       </Dialog>}
       {detailTab === "changes" && <SessionChanges api={api} sessionId={id}
-        canDraft={!deletionPending && (!!canReply || canFollowUp || (!!task && running))}
+        canDraft={!deletionPending && (!!canReply || canFollowUp || (!!task && running && canSteer))}
         append={appendCodeReview} copy={(note) => void copyMessage("code-review", note)} />}
       {detailTab === "reports" && <SessionReports api={api} sessionId={id} />}
       <ScrollView ref={scroll} testID="session-timeline" style={[styles.scroll, detailTab !== "chat" && styles.hidden]} contentContainerStyle={[styles.timeline, !mobile && styles.readingColumn]} keyboardShouldPersistTaps="handled"
@@ -1756,7 +1802,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
           questionCards={questionCards}
           recover={(event, stage, detail) =>
             recoveryActions(event.controlId ?? String(event.seq), event.text ?? "", stage, event.attachments ?? [], detail)} />
-        {session?.agent === "codex" && <SessionSubagents api={api} sessionId={id} active={active && detailTab === "chat"}
+        {!api.workspace && session?.agent === "codex" && <SessionSubagents api={api} sessionId={id} active={active && detailTab === "chat"}
           running={running} onExpired={onExpired} />}
       </ScrollView>
       {pendingQuestion && <View style={[styles.detailApproval, mobile && styles.mobileApproval]} testID={pendingQuestion.tool === codexQuestionTool ? "pending-codex-question" : "pending-claude-question"}>
@@ -1898,10 +1944,10 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
         <Action label={busy ? label("正在保存…") : label("确认发送")} kind="primary"
           disabled={!composerReady || replyNeedsUpdate} onPress={() => void confirmResend()} />
       </Dialog>}
-      {!!task && (running || canFollowUp) && (
+      {!!task && ((running && canSteer) || canFollowUp) && (
         <View style={[styles.composer, mobile ? styles.mobileComposer : styles.desktopComposer, detailTab !== "chat" && styles.hidden]}>
           {!!replyError && <Notice message={replyError} danger />}
-          {canFollowUp && <Text style={common.muted}>{label("将在同一项目新建任务，带上原问题和最近输出的摘录。")}</Text>}
+          {canFollowUp && <Text style={common.muted}>{api.workspace ? "在原会话和工作目录继续，保留未提交的修改。" : label("将在同一项目新建任务，带上原问题和最近输出的摘录。")}</Text>}
           <View testID="reply-box" style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox, mobile && styles.mobileReplyRow]}>
             <TextInput {...inputProps} editable={!busy && !deletionPending && composer.ready} accessibilityLabel={label(canFollowUp ? "继续追问" : "追加指令")}
               placeholder={canFollowUp ? label("继续追问…") : session?.agent === "claude-code" ? label("当前回合结束后发送…") : label("给当前回合追加指令…")} />

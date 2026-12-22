@@ -562,13 +562,14 @@ func (s *Server) appMe(w http.ResponseWriter, r *http.Request) {
 		LANPhoneOrigin     string                            `json:"lanPhoneOrigin,omitempty"`
 		MacWorkerVersions  []protocol.PublishedWorkerVersion `json:"macWorkerVersions,omitempty"`
 		HubPair            *protocol.HubProfile              `json:"hubPair,omitempty"`
+		MemberOverview     bool                              `json:"memberOverview,omitempty"`
 		Sharing            bool                              `json:"sharing,omitempty"`
 		LinkedDispatches   bool                              `json:"linkedDispatches,omitempty"`
 		ManagedFollowups   bool                              `json:"managedFollowups,omitempty"`
 		PersistentLive     bool                              `json:"persistentLive"`
 		Workflows          bool                              `json:"workflows,omitempty"`
 		WorkflowAcceptance bool                              `json:"workflowAcceptance,omitempty"`
-	}{Sharing: s.sharingPrimary(), appSession: session, deviceVersions: s.deviceVersions(latestWorkerVersion),
+	}{MemberOverview: true, Sharing: s.sharingPrimary(), appSession: session, deviceVersions: s.deviceVersions(latestWorkerVersion),
 		ReplyScope: protocol.Encode(replyScope[:]), PushProviders: s.push.providers(), WebPushKey: s.push.webPublic,
 		HubPair: pair, LinkedDispatches: true, ManagedFollowups: true, PersistentLive: true, Workflows: s.workflowsEnabled(),
 		WorkflowAcceptance: s.workflowsEnabled()}

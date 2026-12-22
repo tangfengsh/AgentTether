@@ -114,13 +114,15 @@ func TestSharedMemberDispatch(t *testing.T) {
 	}
 	post("login", "", map[string]string{"token": admin}, 201, nil)
 	var grant struct{ Code, Token string }
-	post("sharing", "", map[string]any{"Action": "invite", "Member": map[string]any{"Name": "Jane", "Author": "Jane A", "Email": "jane@example.org", "Grant": map[string]any{"All": true, "AllProjects": true, "Rights": []string{"create", "codex", "commit"}, "Git": "local"}}}, 200, &grant)
+	post("sharing", "", map[string]any{"Action": "invite", "Member": map[string]any{"Name": "Jane", "Author": "Jane A", "Email": "jane@example.org", "Grant": map[string]any{"All": true, "AllProjects": true, "Rights": []string{"create", "codex", "commit", "reply"}, "Git": "local"}}}, 200, &grant)
 	client.Jar = nil
 	post("pair", "", map[string]string{"code": grant.Code, "client": "ios"}, 201, &grant)
 	var task protocol.Task
-	post("shared", grant.Token, map[string]any{"Action": "create", "Device": cfg.DeviceID, "Project": "work", "Commit": true, "Agent": "codex", "Prompt": "Edit shared checkout fixture"}, 201, &task)
+	post("shared", grant.Token, map[string]any{"Action": "create", "Device": cfg.DeviceID, "Project": "work", "Commit": false, "Agent": "codex", "Prompt": "Edit shared checkout fixture"}, 201, &task)
 	events, closeStream := openTaskStream(t, ctx, s, admin, "/v1/admin/tasks/"+task.ID+"/events")
 	defer closeStream()
+	var turn int
+	var head string
 	for {
 		select {
 		case e, ok := <-events:
@@ -128,14 +130,51 @@ func TestSharedMemberDispatch(t *testing.T) {
 				t.Fatalf("execution failed %+v", e)
 			}
 			if e.Kind == "completed" {
+				if e.SharedTurn != turn {
+					t.Fatalf("got turn %d want %d", e.SharedTurn, turn)
+				}
 				dir := filepath.Join(filepath.Dir(path), "shared-tasks", task.ID, "checkout")
-				if b, err := os.ReadFile(filepath.Join(dir, "shared.txt")); err != nil || string(b) != "done" {
+				if turn == 0 {
+					head = reviewTestGit(t, dir, "rev-parse", "HEAD")
+					writeReviewFixture(t, dir, "untracked.txt", "keep")
+				}
+				if reviewTestGit(t, dir, "rev-parse", "HEAD") != head || reviewTestGit(t, dir, "show", ":shared.txt") != "done" || !strings.Contains(reviewTestGit(t, dir, "status", "--short"), "?? untracked.txt") {
+					t.Fatal("changed HEAD, index, or untracked file")
+				}
+				if b, err := os.ReadFile(filepath.Join(dir, "shared.txt")); err != nil || string(b) != "done"+strings.Repeat("!", turn) {
 					t.Fatal("missing change", err)
 				}
 				if _, err := os.Stat(filepath.Join(cfg.Projects[0].Root, "shared.txt")); !os.IsNotExist(err) {
 					t.Fatal("original workspace changed")
 				}
-				return
+				writeReviewFixture(t, cfg.Projects[0].Root, "base.txt", "private edit")
+				read, err := http.NewRequestWithContext(ctx, "GET", s.URL+"/v1/app/workspace/sessions/t-"+task.ID+"/diff", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read.Header.Set("Authorization", "Bearer "+grant.Token)
+				result, err := client.Do(read)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer result.Body.Close()
+				var diff protocol.SessionDiff
+				if err = json.NewDecoder(result.Body).Decode(&diff); err != nil || result.StatusCode != 200 || !strings.Contains(diff.Patch, "shared.txt") || strings.Contains(diff.Patch, "private edit") {
+					t.Fatalf("member diff %s: %+v %v", result.Status, diff, err)
+				}
+				if turn == 2 {
+					return
+				}
+				var next protocol.Task
+				body := map[string]any{"Action": "resume", "ID": task.ID, "RequestID": "reply-" + protocol.Token(), "Turn": turn, "Prompt": "Continue shared edits"}
+				post("shared", grant.Token, body, 201, &next)
+				if next.ID != task.ID || next.CreatedAt != task.CreatedAt {
+					t.Fatal("follow-up created another task", next)
+				}
+				post("shared", grant.Token, body, 200, nil)
+				body["RequestID"] = "reply-" + protocol.Token()
+				post("shared", grant.Token, body, 409, nil)
+				turn++
 			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())

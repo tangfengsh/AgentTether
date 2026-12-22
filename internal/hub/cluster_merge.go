@@ -107,7 +107,12 @@ func mergeReplicaTask(ctx context.Context, tx *sql.Tx, id, device, incoming stri
 		return "", err
 	}
 	inProgress := taskInProgress(incoming)
-	if local != "" && taskProgress(local) > taskProgress(incoming) {
+	// Shared tasks keep their ID when the primary starts the next turn.
+	// A completed receipt from an earlier turn must not win on status rank.
+	if protocol.MemberTask(id) && local != "" && !newer {
+		return "", nil
+	}
+	if !protocol.MemberTask(id) && local != "" && taskProgress(local) > taskProgress(incoming) {
 		return "", nil
 	}
 	if !newer && (taskProgress(incoming) < 4 || taskProgress(incoming) <= taskProgress(local)) {

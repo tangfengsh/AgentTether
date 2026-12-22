@@ -155,6 +155,7 @@ type Message struct {
 	RestoreReplyIDs       []string            `json:"restoreReplyIds,omitempty"`
 	DrainForUpdate        bool                `json:"drainForUpdate,omitempty"`
 	Reply                 *SessionReply       `json:"reply,omitempty"`
+	SharedTurns           bool                `json:"sharedTurns,omitempty"`
 	SharedTasks           bool                `json:"sharedTasks,omitempty"`
 	TaskModels            bool                `json:"taskModels,omitempty"`
 	TeamWorkflows         bool                `json:"teamWorkflows,omitempty"`

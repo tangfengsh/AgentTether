@@ -278,7 +278,7 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
     };
     const connect = async () => {
       if (request.signal.aborted) return;
-      if (!subscribe) setStatus("connecting");
+      if (!subscribe && !api.workspace) setStatus("connecting");
       try {
         if (!snapshot.current) {
           const started = Date.now();
@@ -293,6 +293,18 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
           publish(newest);
           onReadHealth?.("timeline", true);
           setLoadFailed(false);
+        }
+        if (api.workspace) {
+          // Every batch is authorized against the current member grant. The
+          // owner live ticket would cover sessions outside this workspace.
+          const after = snapshot.current?.through ?? 0;
+          const updates = await timedRequest(request.signal, hubReadTimeoutMs, (signal) => api.memberUpdates(id, after, signal));
+          if (request.signal.aborted) return;
+          merge(updates);
+          setStatus("live");
+          delay = 450;
+          timer = setTimeout(() => void connect(), updates.length >= 100 ? 0 : 1500);
+          return;
         }
         if (subscribe) {
           unsubscribe = subscribe(api, id, () => snapshot.current?.through ?? 0, merge);
@@ -323,6 +335,10 @@ export function useTimeline(api: API, id: string, active: boolean, expired: () =
       } catch (error) {
         if (request.signal.aborted) return;
         if (error instanceof APIError && error.status === 401) { notifyExpired.current(); return; }
+        if (api.workspace && error instanceof APIError && error.status === 403) {
+          snapshot.current = null;
+          setPage(null);
+        }
         if (!snapshot.current) {
           setLoadFailed(true);
           onReadHealth?.("timeline", !temporaryReadFailure(error));

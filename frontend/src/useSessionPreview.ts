@@ -10,12 +10,17 @@ function combine(...pages: Session[][]) {
     .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-export function useSessionPreview(read: (before: Session, signal: AbortSignal) => Promise<Page>, onExpired: () => void) {
+export function useSessionPreview(read: (before: Session, signal: AbortSignal) => Promise<Page>, onExpired: () => void, scope?: string) {
   const [pages, setPages] = useState<Pages>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => { pending.current?.abort(); }, []);
+  useEffect(() => {
+    setPages(undefined);
+    setLoading(false);
+    setError("");
+    return () => { pending.current?.abort(); pending.current = null; };
+  }, [scope]);
 
   const updateFirst = useCallback((first: Page) => {
     setPages((previous) => {
@@ -51,7 +56,7 @@ export function useSessionPreview(read: (before: Session, signal: AbortSignal) =
       if (reason instanceof APIError && reason.status === 401) onExpired();
       else setError(errorMessage(reason));
     } finally {
-      pending.current = null;
+      if (pending.current === request) pending.current = null;
       if (!request.signal.aborted) setLoading(false);
     }
   };

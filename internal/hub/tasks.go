@@ -253,6 +253,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Model: input.Model, ReasoningEffort: input.Effort, Prompt: input.Prompt, Status: "queued", CreatedAt: now, UpdatedAt: now}
 	queued := protocol.Event{ID: "queued", TaskID: t.ID, Kind: "queued", CreatedAt: now, Model: t.Model, ReasoningEffort: t.ReasoningEffort}
 	if input.ContinueFrom != "" {
+		if shared || protocol.MemberTask(input.ContinueFrom) {
+			denyMember(w, r)
+			return
+		}
 		prompt, err := taskFollowupPrompt(ctx, tx, input.ContinueFrom, t)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -846,6 +850,16 @@ func applyWorkerEventMode(ctx context.Context, tx *sql.Tx, device string, e prot
 		}
 		return err
 	}
+	if protocol.MemberTask(e.TaskID) {
+		var turn int
+		err := tx.QueryRowContext(ctx, "SELECT COALESCE(json_extract(options,'$.Turn'),0) FROM share_tasks WHERE task=?", e.TaskID).Scan(&turn)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if e.SharedTurn < turn {
+			return nil
+		}
+	}
 	if paired && isWorkflowTaskID(e.TaskID) {
 		var complete bool
 		if err := tx.QueryRowContext(ctx, `SELECT count(*)=json_array_length(g.request,'$.steps') FROM workflow_steps w JOIN workflow_runs g ON g.id=w.run_id WHERE w.run_id=(SELECT run_id FROM workflow_steps WHERE task_id=?)`, e.TaskID).Scan(&complete); err != nil {
@@ -981,6 +995,9 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 	if paired {
 		// A replica may have received the task before its model selection.
 		ready = " AND EXISTS(SELECT 1 FROM task_execution WHERE task_id=tasks.id) AND EXISTS(SELECT 1" + queuedEvent + ")"
+	}
+	if !worker.SharedTurns {
+		ready += " AND NOT EXISTS(SELECT 1 FROM share_tasks a WHERE a.task=tasks.id AND json_extract(a.options,'$.Turn')>0)"
 	}
 	if paired && !worker.SharedTasks {
 		ready += " AND NOT (length(id)=50 AND substr(id,1,7)='member-')"

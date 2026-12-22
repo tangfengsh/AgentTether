@@ -20,6 +20,9 @@ import (
 )
 
 type Options struct {
+	// Only shared workspaces provide a durable thread store.
+	ResumeThread  string
+	SaveThread    func(string) error
 	Env           []string
 	Binary        string
 	Root          string
@@ -53,6 +56,8 @@ type approvalResolution struct {
 }
 
 type session struct {
+	resumeThread  string
+	saveThread    func(string) error
 	write         func(any) error
 	emit          func(protocol.Event)
 	root          string
@@ -177,8 +182,8 @@ func run(ctx context.Context, options Options, controls <-chan protocol.Control,
 			return ctx.Err()
 		}
 	}, emit: emit, root: options.Root, prompt: options.Task.Prompt, model: options.Task.Model, effort: options.Task.ReasoningEffort,
-		assistantText: options.AssistantText,
-		pending:       map[string]pendingCall{}, approvals: map[string]approval{}, resolutions: map[string]approvalResolution{}, fileChanges: map[string]string{}, startedAt: time.Now()}
+		resumeThread: options.ResumeThread, saveThread: options.SaveThread, assistantText: options.AssistantText,
+		pending: map[string]pendingCall{}, approvals: map[string]approval{}, resolutions: map[string]approvalResolution{}, fileChanges: map[string]string{}, startedAt: time.Now()}
 	if workflow := options.Task.Workflow; workflow != nil {
 		s.model, s.effort = workflow.Model, workflow.ReasoningEffort
 	}
@@ -302,11 +307,26 @@ func (s *session) handle(m rpcMessage) (string, string, error) {
 		if s.model != "" {
 			params["model"] = s.model
 		}
+		if s.resumeThread != "" {
+			delete(params, "ephemeral")
+			params["threadId"] = s.resumeThread
+			params["excludeTurns"] = true
+			return "", "", s.call("thread/resume", params, "")
+		}
+		params["ephemeral"] = s.saveThread == nil
 		return "", "", s.call("thread/start", params, "")
-	case "thread/start":
+	case "thread/start", "thread/resume":
 		var payload struct{ Thread struct{ ID string } }
 		if err := json.Unmarshal(m.Result, &payload); err != nil || payload.Thread.ID == "" {
 			return "", "", errors.New("missing thread ID")
+		}
+		if s.resumeThread != "" && payload.Thread.ID != s.resumeThread {
+			return "", "", errors.New("unexpected Codex resume thread")
+		}
+		if s.saveThread != nil {
+			if err := s.saveThread(payload.Thread.ID); err != nil {
+				return "", "", err
+			}
 		}
 		s.threadID = payload.Thread.ID
 		params := map[string]any{"threadId": s.threadID, "cwd": s.root, "input": input(s.prompt),

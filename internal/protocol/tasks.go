@@ -53,6 +53,7 @@ type Dispatch struct {
 }
 
 type Event struct {
+	SharedTurn      int    `json:"sharedTurn,omitempty"`
 	ID              string `json:"id,omitempty"`
 	NativeSessionID string `json:"nativeSessionId,omitempty"`
 	SessionTitle    string `json:"sessionTitle,omitempty"`

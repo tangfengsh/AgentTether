@@ -61,6 +61,11 @@ func SessionID(device, source, reference string) string {
 }
 
 type Session struct {
+	SharedTurn       int                    `json:"sharedTurn,omitempty"`
+	CreatorID        string                 `json:"creatorId,omitempty"`
+	CreatorName      string                 `json:"creatorName,omitempty"`
+	Archived         bool                   `json:"archived,omitempty"`
+	CanFollowUp      bool                   `json:"canFollowUp,omitempty"`
 	ID               string                 `json:"id"`
 	DeviceID         string                 `json:"deviceId"`
 	SpaceID          string                 `json:"spaceId,omitempty"`

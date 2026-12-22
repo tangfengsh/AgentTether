@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -272,13 +273,25 @@ func TestWorkerSwitchesHubWithoutReplayingATask(t *testing.T) {
 	if err := homeHub.ConfigureCluster(ctx, options); err != nil {
 		t.Fatal(err)
 	}
-	var isolated atomic.Bool
+	var link sync.RWMutex
+	var isolated bool
+	setIsolated := func(value bool) {
+		// Drain exchanges that already passed the network check. Otherwise
+		// one can snapshot the task created after the simulated partition.
+		link.Lock()
+		isolated = value
+		link.Unlock()
+	}
 	homeNetwork := &workerNetwork{}
 	next := homeNetwork.decorate(homeHub.Handler())
 	homeHTTP.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isolated.Load() && (r.URL.Path == "/v1/hub-pair/exchange" || r.URL.Path == "/v1/workers/hub-standby") {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+		if r.URL.Path == "/v1/hub-pair/exchange" || r.URL.Path == "/v1/workers/hub-standby" {
+			link.RLock()
+			defer link.RUnlock()
+			if isolated {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -336,8 +349,8 @@ func TestWorkerSwitchesHubWithoutReplayingATask(t *testing.T) {
 	waitDevice(t, ctx, homeHTTP, homeAdmin, workerReady)
 	waitDevice(t, ctx, officeHTTP, officeAdmin, func(d protocol.Device) bool { return d.ID == cfg.DeviceID && d.Standby && !d.Online })
 
-	isolated.Store(true)
-	defer isolated.Store(false)
+	setIsolated(true)
+	defer setIsolated(false)
 	const taskID = "portable-task"
 	const taskPath = "/v1/admin/tasks/" + taskID
 	task := map[string]string{"id": taskID, "deviceId": cfg.DeviceID, "projectId": "work", "prompt": "offline replay exercise"}
@@ -359,7 +372,7 @@ func TestWorkerSwitchesHubWithoutReplayingATask(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitEvent(t, officeEvents, func(e protocol.Event) bool { return e.Kind == "completed" })
-	isolated.Store(false)
+	setIsolated(false)
 	homeNetwork.setOffline(false)
 	homeEvents, closeHome := openTaskStream(t, ctx, homeHTTP, homeAdmin, taskPath+"/events")
 	defer closeHome()

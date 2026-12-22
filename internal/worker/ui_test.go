@@ -132,6 +132,10 @@ func TestBrowserUI(t *testing.T) {
 		cfg.ObserveSince = time.Now().UnixMilli() - 100
 		cfg.ObserveAllAgentSessions = true
 		root = cfg.Projects[0].Root
+		reviewTestGit(t, root, "init")
+		writeReviewFixture(t, root, "baseline.txt", "initial")
+		reviewTestGit(t, root, "add", "baseline.txt")
+		reviewTestGit(t, root, "commit", "-m", "isolated member task baseline")
 	}, decorate, func(h *hub.Server) {
 		h.EnableComputerFolders()
 		if err := h.SetWorkerReleases(releaseDirectory, protocol.Encode(pub)); err != nil {

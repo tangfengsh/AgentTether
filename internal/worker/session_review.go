@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -58,6 +59,30 @@ func (w *taskWorker) sessionReviewWorkspace(ctx context.Context, read protocol.S
 	cfg, err := w.loadConfig()
 	if err != nil {
 		return "", "", err
+	}
+	if protocol.MemberTask(read.TaskID) {
+		if read.ThreadID != protocol.SharedReviewScope || !protocol.ValidID(read.TaskID) || !protocol.ValidDispatchWorkspace(read.ProjectID) {
+			return "", "", errors.New("invalid shared review scope")
+		}
+		if _, err = w.resolveManagedProject(ctx, cfg, read.ProjectID); err != nil {
+			return "", "", err
+		}
+		var saved, base string
+		err = w.outbox.db.QueryRowContext(ctx, `SELECT cwd,base FROM task_review_contexts WHERE owner=? AND task_id=?`, replyOwner(w.identity), read.TaskID).Scan(&saved, &base)
+		if err != nil {
+			return "", "", err
+		}
+		root, err := canonicalRoot(filepath.Join(filepath.Dir(w.path), "shared-tasks"))
+		if err != nil {
+			return "", "", err
+		}
+		expected := filepath.Join(root, read.TaskID, "checkout")
+		actual, err := canonicalRoot(expected)
+		metadata, e := os.Lstat(filepath.Join(expected, ".git"))
+		if err != nil || actual != expected || saved != expected || e != nil || !metadata.IsDir() || !validReviewCommit(base) {
+			return "", "", errors.New("shared checkout unavailable")
+		}
+		return saved, base, nil
 	}
 	if read.TaskID != "" && read.ThreadID == "" && protocol.ValidID(read.TaskID) && protocol.ValidDispatchWorkspace(read.ProjectID) {
 		var cwd string

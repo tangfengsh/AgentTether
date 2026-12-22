@@ -349,7 +349,13 @@ export function MemberDashboard({
   logout,
   expire,
   initial,
+  mode,
+  allowedDevices,
+  done,
 }: {
+  mode?: "settings" | "dispatch";
+  allowedDevices?: string[];
+  done?: (id: string) => void;
   profile: Profile;
   api: API;
   logout: () => Promise<void>;
@@ -452,7 +458,7 @@ export function MemberDashboard({
     fail("");
     try {
       const result = await api.memberAction(action);
-      if (result?.id) select(result.id);
+      if (result?.id) { if (done) done(result.id); else select(result.id); }
       compose("");
       bump((n) => n + 1);
     } catch (e) {
@@ -477,7 +483,7 @@ export function MemberDashboard({
             <Text style={common.section}>
               {m.Name} · {home.devices.length} 台授权设备
             </Text>
-            {provider && (
+            {mode !== "dispatch" && provider && (
               <Action
                 compact
                 label={subscribed ? "关闭任务通知" : "开启任务通知"}
@@ -485,12 +491,13 @@ export function MemberDashboard({
                 onPress={() => void notifications()}
               />
             )}
-            <Action compact label="退出登录" onPress={() => void logout().catch((e) => fail(errorMessage(e)))} />
+            {mode !== "dispatch" && <Action compact label="退出登录" onPress={() => void logout().catch((e) => fail(errorMessage(e)))} />}
           </View>
           <Text selectable style={common.muted}>
             Git · {m.Author} &lt;{m.Email}&gt; ·{" "}
             {git === "personal" ? "个人认证" : localDisabled ? "仅本地操作" : "默认本机认证"}
           </Text>
+          {mode && <Text style={common.muted}>Hub 所有者可查看这里的全部会话。归档只影响你的列表。</Text>}
           {id ? (
             <View style={common.card}>
               <Action
@@ -557,10 +564,10 @@ export function MemberDashboard({
             </View>
           ) : (
             <>
-              <View style={common.card}>
+              {mode !== "settings" && <View style={common.card}>
                 <Text style={common.label}>授权设备</Text>
                 <View style={common.row}>
-                  {home.devices.map((x) => (
+                  {home.devices.filter((x) => !allowedDevices || allowedDevices.includes(x.id)).map((x) => (
                     <Action
                       key={x.id}
                       label={x.name + (x.online ? " · 在线" : " · 离线")}
@@ -645,8 +652,8 @@ export function MemberDashboard({
                     />
                   </>
                 )}
-              </View>
-              {m.Grant.Git !== "local" && (
+              </View>}
+              {mode !== "dispatch" && m.Grant.Git !== "local" && (
                 <View style={common.card}>
                   <Text style={common.label}>个人 Git 授权</Text>
                   <Notice message="仅向可信 Hub 和 Worker 提供限定仓库权限的临时令牌。保存在主 Hub 内存中，8 小时或重启后失效。" />
@@ -668,7 +675,7 @@ export function MemberDashboard({
                   <Action label="撤销令牌" disabled={busy} onPress={() => void send({ Action: "credentials" })} />
                 </View>
               )}
-              {rights.includes("privateSkills") && (
+              {mode !== "dispatch" && rights.includes("privateSkills") && (
                 <View style={common.card}>
                   <Text style={common.label}>我的 Skills · 仅用于我的共享任务</Text>
                   {Object.keys(home.skills ?? {}).map((n) => (
@@ -695,8 +702,8 @@ export function MemberDashboard({
                   />
                 </View>
               )}
-              <Text style={common.label}>最近任务</Text>
-              {home.tasks.map((x) => (
+              {!mode && <Text style={common.label}>最近任务</Text>}
+              {!mode && home.tasks.map((x) => (
                 <Action
                   key={x.id}
                   label={x.status + " · " + x.prompt}
@@ -715,4 +722,37 @@ export function MemberDashboard({
 }
 function rightsNames(key: string) {
   return rights.find(([k]) => k === key)?.[1] ?? key;
+}
+
+export function MemberActivity({ api, selected, choose, close }: {
+  api: API;
+  selected?: string;
+  choose: (id?: string, name?: string) => void;
+  close: () => void;
+}) {
+  const [stats, setStats] = useState<Awaited<ReturnType<API["memberStats"]>>>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api.memberStats().then((items) => { if (active) setStats(items); })
+      .catch((reason) => { if (active) setError(errorMessage(reason)); });
+    return () => { active = false; };
+  }, [api]);
+  return <Dialog title="成员任务" close={close}>
+    <View style={common.row}>
+      <Action label="全部会话" selected={!selected} onPress={() => choose()} />
+      <Action label="所有者和本机会话" selected={selected === "owner"} onPress={() => choose("owner", "所有者和本机")} />
+    </View>
+    <Text style={common.muted}>统计整个 Hub 的成员任务。选择成员后，按当前空间查看会话。</Text>
+    {!!error && <Notice danger message={error} />}
+    {!stats && !error && <Text style={common.muted}>正在读取成员任务…</Text>}
+    {stats?.length === 0 && <Text style={common.muted}>还没有共享成员</Text>}
+    {stats?.map((stat) => <View key={stat.ID} style={common.card}>
+      <View style={common.row}>
+        <Action label={stat.Name} selected={selected === stat.ID} onPress={() => choose(stat.ID, stat.Name)} />
+        <Text style={common.muted}>共 {stat.Total} 条 · 进行中 {stat.Active} · 待审批 {stat.Pending}</Text>
+      </View>
+      <Text style={common.muted}>已完成 {stat.Completed} · 失败 {stat.Failed}</Text>
+    </View>)}
+  </Dialog>;
 }

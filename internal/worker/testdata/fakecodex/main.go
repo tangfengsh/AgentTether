@@ -53,7 +53,11 @@ func main() {
 			"threadId": "test-thread", "turnId": "test-turn", "itemId": itemID,
 		}})
 	}
-	var thread struct{ Model string }
+	var thread struct {
+		Model, ThreadID string
+		Ephemeral       bool
+	}
+	resumed := false
 	for input.Scan() {
 		var m message
 		if json.Unmarshal(input.Bytes(), &m) != nil {
@@ -64,8 +68,15 @@ func main() {
 			response(m.ID, map[string]any{})
 		case "model/list":
 			response(m.ID, map[string]any{"data": []any{map[string]any{"model": "fixture", "displayName": "Fixture", "isDefault": true, "defaultReasoningEffort": "high", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "high"}}}}})
-		case "thread/start":
+		case "thread/start", "thread/resume":
 			_ = json.Unmarshal(m.Params, &thread)
+			if m.Method == "thread/resume" {
+				resumed = thread.ThreadID == "test-thread"
+				history, err := os.ReadFile(filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "fixture"))
+				if !resumed || err != nil || string(history) != "original" {
+					os.Exit(21)
+				}
+			}
 			response(m.ID, map[string]any{"thread": map[string]string{"id": "test-thread"}})
 		case "turn/start":
 			var p struct {
@@ -84,8 +95,22 @@ func main() {
 				os.Exit(2)
 			}
 			if len(p.Input) == 1 && p.Input[0].Text == "Edit shared checkout fixture" {
-				if filepath.Base(root) != "checkout" || filepath.Base(os.Getenv("CODEX_HOME")) != ".codex" || os.WriteFile("shared.txt", []byte("done"), 0600) != nil {
+				dir := filepath.Join(os.Getenv("CODEX_HOME"), "sessions")
+				if thread.Ephemeral || os.MkdirAll(dir, 0700) != nil || os.WriteFile(filepath.Join(dir, "fixture"), []byte("original"), 0600) != nil {
+					os.Exit(22)
+				}
+				if filepath.Base(root) != "checkout" || filepath.Base(os.Getenv("CODEX_HOME")) != ".codex" || os.WriteFile("shared.txt", []byte("done"), 0600) != nil || os.WriteFile("retained.txt", []byte("keep"), 0600) != nil {
 					os.Exit(17)
+				}
+				response(m.ID, map[string]any{"turn": turn("inProgress")})
+				event("turn/completed", map[string]any{"turn": turn("completed")})
+				continue
+			}
+			if len(p.Input) == 1 && p.Input[0].Text == "Continue shared edits" {
+				data, err := os.ReadFile("shared.txt")
+				other, e := os.ReadFile("retained.txt")
+				if !resumed || err != nil || e != nil || string(other) != "keep" || !strings.HasPrefix(string(data), "done") || os.WriteFile("shared.txt", append(data, '!'), 0600) != nil {
+					os.Exit(23)
 				}
 				response(m.ID, map[string]any{"turn": turn("inProgress")})
 				event("turn/completed", map[string]any{"turn": turn("completed")})

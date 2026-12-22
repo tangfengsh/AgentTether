@@ -35,6 +35,15 @@ func (b *outbox) stagePairTask(ctx context.Context, owner string, job protocol.D
 	if err := json.Unmarshal(saved, &previous); err != nil {
 		return false, err
 	}
+	if protocol.MemberTask(job.TaskID) && previous.Shared != nil && job.Shared != nil &&
+		job.Shared.Turn > previous.Shared.Turn && previous.Shared.Member == job.Shared.Member &&
+		job.ProjectID == previous.ProjectID && job.Agent == previous.Agent && job.Prompt == previous.Prompt &&
+		state == "completed" {
+		if _, err := tx.ExecContext(ctx, `UPDATE hub_pair_tasks SET state='staged',job=?,updated_at=?,detail='' WHERE owner=? AND id=?`, data, time.Now().UnixMilli(), owner, job.TaskID); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	}
 	if !reflect.DeepEqual(job.Shared, previous.Shared) || job.ProjectID != previous.ProjectID || job.Agent != previous.Agent || job.Prompt != previous.Prompt ||
 		job.Model != previous.Model || job.ReasoningEffort != previous.ReasoningEffort {
 		return false, errors.New("dispatched task ID was reused with different input")

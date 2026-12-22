@@ -5,7 +5,15 @@ import (
 	"strings"
 )
 
+const SharedReviewScope = "shared-checkout"
+
 type SharedTask struct {
+	Turn                                int    `json:",omitempty"`
+	Prompt                              string `json:",omitempty"`
+	RequestID                           string `json:",omitempty"`
+	Responder                           string `json:",omitempty"`
+	ResponderRevision                   string `json:",omitempty"`
+	LegacyPrompt                        string `json:",omitempty"`
 	Member, Author, Email               string
 	Skills                              []string
 	AllSkills, HubSkills, ReuseAgent    bool

@@ -67,7 +67,8 @@ function Entry() {
   const [error, setError] = useState("");
   const checkedPreferredHub = useRef(preferCurrentBrowserHub());
   const desktopHandoffStarted = useRef(false);
-  const api = useMemo(() => connection ? apiFor(connection) : null, [connection]);
+  const workspace = profile?.memberWorkspace ? profile.member : undefined;
+  const api = useMemo(() => connection ? apiFor(connection, workspace) : null, [connection, workspace]);
 
   const acceptProfile = useCallback((result: Profile) => {
     profileFailures.current = 0;
@@ -379,15 +380,17 @@ function Entry() {
   }, [active, api, browserHandoff, connection, expire, loading, pending, profile, restoring, webCode, acceptProfile]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || !api || !profile || !active) return;
+    if ((!workspace && Platform.OS !== "web") || !api || !profile || !active) return;
     let current = true;
     const interval = setInterval(() => {
-      void api.me().catch((error: unknown) => {
+      void api.me().then((next) => {
+        if (current && workspace && next.member?.Revision !== workspace.Revision) acceptProfile(next);
+      }).catch((error: unknown) => {
         if (current && error instanceof APIError && error.status === 401) expire();
       });
-    }, 24 * 60 * 60 * 1000);
+    }, workspace ? 4000 : 24 * 60 * 60 * 1000);
     return () => { current = false; clearInterval(interval); };
-  }, [api, profile, active, expire]);
+  }, [api, profile, active, expire, workspace, acceptProfile]);
 
   async function signIn(credential: string) {
     if (!api || loading) return;
@@ -499,9 +502,9 @@ function Entry() {
     <ManualHubSwitch target={manualTarget} close={() => setManualTarget(null)} />;
   const hubMenu = <HubMenu api={api} profile={profile} choose={chooseHub} receive={receiveURL} />;
   if (api && profile && !webCode && !pending) {
-    if (profile.member) return <>{hubMenu}<MemberDashboard profile={profile} key={profile.replyScope} api={api} logout={logout} expire={expire} initial={route?.sessionId.slice(2)} /></>;
+    if (profile.member && !workspace) return <>{hubMenu}<MemberDashboard profile={profile} key={profile.replyScope} api={api} logout={logout} expire={expire} initial={route?.sessionId.slice(2)} /></>;
     return <>
-      <Dashboard hubMenu={hubMenu} key={profile.replyScope} api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
+      <Dashboard hubMenu={hubMenu} key={JSON.stringify([profile.replyScope, workspace?.Revision])} api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
         onComposing={setComposing} onRoute={setRoute} onExpired={expire} onLogout={logout} onSwitchHub={other ? switchPairedHub : undefined} />
       {manualSwitch}
     </>;

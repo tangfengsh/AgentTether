@@ -54,9 +54,11 @@ func (s *Server) sessionProjects(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid device filter")
 		return
 	}
+	args := []any{device, space, r.URL.Query().Get("excludeManaged") == "1"}
+	filter := creatorClause(r.URL.Query().Get("creator"), "", &args)
 	rows, err := s.sessionReader().QueryContext(r.Context(), sessionCatalog+sessionProjectCatalog+`, activity AS (
 		SELECT device_id,project_key,COUNT(*) AS count,MAX(updated_at) AS updated_at
-		FROM project_members WHERE (?1='' OR device_id=?1) AND (NOT ?3 OR source<>'managed') GROUP BY device_id,project_key
+		FROM project_members WHERE (?1='' OR device_id=?1) AND (NOT ?3 OR source<>'managed' OR EXISTS(SELECT 1 FROM share_tasks a WHERE a.task=reference)) `+filter+` GROUP BY device_id,project_key
 	), project_keys AS (
 		SELECT device_id,project_key FROM activity
 		UNION SELECT device_id,'id:'||id FROM project_metadata WHERE revoked=0 AND (?1='' OR device_id=?1)
@@ -69,7 +71,7 @@ func (s *Server) sessionProjects(w http.ResponseWriter, r *http.Request) {
 	LEFT JOIN activity a ON a.device_id=k.device_id AND a.project_key=k.project_key
 	LEFT JOIN project_metadata p ON p.device_id=k.device_id AND 'id:'||p.id=k.project_key
 	WHERE (?2='' OR `+deviceSpaceSQL("k.device_id")+`=?2)
-		ORDER BY k.project_key='standalone',recent_activity DESC,name,k.device_id,k.project_key`, device, space, r.URL.Query().Get("excludeManaged") == "1")
+		ORDER BY k.project_key='standalone',recent_activity DESC,name,k.device_id,k.project_key`, args...)
 	if err != nil {
 		internalError(w, err)
 		return

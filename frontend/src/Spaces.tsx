@@ -76,8 +76,8 @@ export function SpaceDialog({ api, list, selected, entry, close, choose, changed
             <Action label={t("deleteSpace")} kind="quiet" disabled={!list.editable} onPress={() => setForm({ kind: "delete", space })} />
           }
         </View>
-        <NotificationChoice api={api} space={space.id} enabled={list.notifications?.[space.id] !== "off"}
-          editable={list.editable} onSaved={refresh} />
+        {!api.workspace && <NotificationChoice api={api} space={space.id} enabled={list.notifications?.[space.id] !== "off"}
+          editable={list.editable} onSaved={refresh} />}
       </View>;
     })}
   </Dialog>;

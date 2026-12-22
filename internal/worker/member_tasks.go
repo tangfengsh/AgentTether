@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 type memberCredentials struct{ Repository, Token string }
 type sharedWorkspace struct {
 	dir, src, checkout, branch, home, git, hook, remote string
+	base                                                string
 	job                                                 protocol.Dispatch
 	lease                                               func(context.Context, string) (memberCredentials, error)
 }
@@ -84,6 +86,9 @@ func (ws sharedWorkspace) authorize(ctx context.Context, action string) (memberC
 	return c, nil
 }
 func (ws *sharedWorkspace) prepare(ctx context.Context) error {
+	return ws.prepareSession(ctx, nil)
+}
+func (ws *sharedWorkspace) prepareSession(ctx context.Context, session *sharedAgentSession) error {
 	p := ws.job.Shared
 	if p == nil || !protocol.ValidID(ws.job.TaskID) || !protocol.MemberTask(ws.job.TaskID) || !protocol.ValidGitIdentity(p.Author, p.Email) || !protocol.ValidID(p.Member) || p.Push && !p.Commit || p.PR && !p.Push {
 		return errors.New("无效共享任务")
@@ -100,6 +105,12 @@ func (ws *sharedWorkspace) prepare(ctx context.Context) error {
 	ws.home = filepath.Join(ws.dir, "home")
 	ws.hook = filepath.Join(ws.dir, "empty-hooks")
 	ws.branch = "agenttether/" + p.Member + "/" + ws.job.TaskID
+	if p.Turn != 0 {
+		if session == nil || p.Turn < 0 {
+			return errors.New("无效共享回合")
+		}
+		return ws.reopen(ctx, session)
+	}
 	for _, f := range []string{ws.home, ws.hook} {
 		if err = os.Mkdir(f, 0700); err != nil {
 			return err
@@ -135,6 +146,10 @@ func (ws *sharedWorkspace) prepare(ctx context.Context) error {
 	if _, err = ws.command(ctx, ws.checkout, none, "switch", "-c", ws.branch); err != nil {
 		return err
 	}
+	ws.base, err = ws.command(ctx, ws.checkout, none, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
 	// Keep repository metadata, remotes and hooks out of the agent's checkout.
 	return os.Rename(filepath.Join(ws.checkout, ".git"), filepath.Join(ws.dir, "metadata"))
 }
@@ -151,6 +166,14 @@ func (ws sharedWorkspace) finish(ctx context.Context) (string, error) {
 	p := ws.job.Shared
 	local := func(args ...string) (string, error) {
 		return ws.command(ctx, ws.checkout, memberCredentials{}, args...)
+	}
+	if p.Turn > 0 {
+		// A follow-up must not even change the user's staging choices.
+		stat, err := local("status", "--short", "--untracked-files=normal")
+		if len(stat) > 3000 {
+			stat = stat[:3000]
+		}
+		return "已保留原工作目录和暂存区修改\n" + stat, err
 	}
 	if _, e := local("add", "--all", "--", "."); e != nil {
 		return "", e
@@ -313,6 +336,9 @@ func (w *taskWorker) executeShared(ctx context.Context, cfg Config, root string,
 			sum := sha256.Sum256([]byte(ws.remote))
 			op += "&repository=" + protocol.Encode(sum[:])
 		}
+		if job.Shared.Turn > 0 {
+			op += "&turn=" + strconv.Itoa(job.Shared.Turn)
+		}
 		return w.memberPermission(ctx, job.TaskID, op)
 	}}
 	fail := func(err error) { emit(protocol.Event{Kind: "failed", Text: err.Error()}) }
@@ -320,25 +346,40 @@ func (w *taskWorker) executeShared(ctx context.Context, cfg Config, root string,
 		fail(err)
 		return
 	}
-	if err := os.Mkdir(dir, 0700); err != nil {
-		fail(errors.New("任务目录已存在或无法创建"))
-		return
+	if job.Shared.Turn == 0 {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			fail(errors.New("任务目录已存在或无法创建"))
+			return
+		}
 	}
-	canonical, err := canonicalRoot(dir)
-	if err != nil {
-		fail(err)
+	parent, err := canonicalRoot(filepath.Dir(dir))
+	canonical, dirErr := canonicalRoot(dir)
+	if err != nil || dirErr != nil || canonical != filepath.Join(parent, job.TaskID) {
+		fail(errors.New("原任务目录不可用"))
 		return
 	}
 	ws.dir = canonical
-	if err := ws.prepare(ctx); err != nil {
+	session := &sharedAgentSession{ctx: ctx, db: w.outbox.db, owner: replyOwner(w.identity), job: job, root: root}
+	if err := ws.prepareSession(ctx, session); err != nil {
 		fail(err)
 		return
 	}
-	defer os.RemoveAll(ws.home)
+	job.Prompt = ws.job.Prompt
 	// Failed or stopped jobs also retain a reviewable checkout.
 	defer func() {
 		if _, e := os.Lstat(filepath.Join(ws.dir, "metadata")); e == nil {
 			_ = ws.restoreMetadata()
+		}
+	}()
+	_, err = w.outbox.db.ExecContext(ctx, `INSERT OR IGNORE INTO task_review_contexts(owner,task_id,cwd,base) VALUES(?,?,?,?)`, session.owner, job.TaskID, ws.checkout, ws.base)
+	if err != nil {
+		fail(errors.New("无法记录共享任务目录"))
+		return
+	}
+	cleaned := false
+	defer func() {
+		if !cleaned {
+			_ = ws.cleanHome()
 		}
 	}()
 	if err := taskSkills(w.path, cfg, ws); err != nil {
@@ -387,15 +428,27 @@ func (w *taskWorker) executeShared(ctx context.Context, cfg Config, root string,
 			end = e
 		default:
 			emit(e)
+			if e.Kind == "running" && job.Agent == protocol.AgentCodex && job.Shared.Turn == 0 {
+				emit(protocol.Event{Kind: "user_message", Text: job.Prompt})
+			}
 		}
 	}
 	switch job.Agent {
 	case protocol.AgentCodex:
-		codex.Run(run, codex.Options{Binary: cfg.CodexBinary, Root: ws.checkout, Task: job, Env: env}, controls, forward)
+		codex.Run(run, codex.Options{Binary: cfg.CodexBinary, Root: ws.checkout, Task: job, Env: env, ResumeThread: session.thread, SaveThread: session.save}, controls, forward)
 	case protocol.AgentClaudeCode:
-		end.Kind, end.Text = runClaudeWithEnv(run, claudeBinary(), ws.checkout, job.Prompt, job.Model, controls, forward, nil, env)
+		end.Kind, end.Text = runClaudeWithEnv(run, claudeBinary(), ws.checkout, job.Prompt, job.Model, controls, forward, nil, env, session)
 	default:
 		fail(errors.New("未知 Agent"))
+		return
+	}
+	if err := ws.cleanHome(); err != nil {
+		fail(errors.New("无法清理临时 Agent 配置"))
+		return
+	}
+	cleaned = true
+	if end.Kind == "completed" && session.thread == "" {
+		fail(errors.New("Agent 未返回可恢复的会话标识，代码仍保留在原目录"))
 		return
 	}
 	if end.Kind == "completed" {

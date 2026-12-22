@@ -115,6 +115,8 @@ var firstPageSQL = `WITH recent(id,reference,device_id,project_id,status,updated
  ORDER BY s.updated_at DESC,s.id LIMIT ?2
 ), page AS (
  SELECT * FROM recent UNION ALL ` + workflowSessions + ` WHERE ` + latestWorkflow + ` AND (?1='' OR g.space_id=?1)
+ UNION ALL ` + managedSessions + ` WHERE tasks.id IN (SELECT task FROM share_tasks)
+ AND (?1='' OR ` + deviceSpaceSQL("tasks.device_id") + `=?1)
  ORDER BY updated_at DESC,id LIMIT ?2
 )` + sessionSummarySQL + " ORDER BY k.updated_at DESC,k.id"
 
@@ -180,6 +182,9 @@ var sessionSummarySQL = `
 	LEFT JOIN session_deletions j ON j.id=(SELECT id FROM session_deletions WHERE session_id=k.id ORDER BY rowid DESC LIMIT 1)`
 
 type sessionQuery struct {
+	creator                                string
+	workspace                              *memberWorkspace
+	archived                               bool
 	device, agent, source, search, project string
 	space                                  string
 	beforeAt                               int64
@@ -192,7 +197,7 @@ type sessionQuery struct {
 func parseSessionQuery(r *http.Request) (sessionQuery, error) {
 	values := r.URL.Query()
 	q := sessionQuery{
-		device: values.Get("deviceId"), agent: values.Get("agent"), source: values.Get("source"),
+		creator: values.Get("creator"), archived: values.Get("archived") == "1", device: values.Get("deviceId"), agent: values.Get("agent"), source: values.Get("source"),
 		space:  values.Get("space"),
 		search: strings.TrimSpace(values.Get("q")), project: values.Get("project"), beforeAt: math.MaxInt64, limit: 250,
 		recent: values.Get("view") == "recent", excludeManaged: values.Get("excludeManaged") == "1",
@@ -229,7 +234,7 @@ func parseSessionQuery(r *http.Request) (sessionQuery, error) {
 }
 
 func (q sessionQuery) firstPage() bool {
-	return q.excludeManaged && q.limit == 11 && q.beforeID == "" && q.beforeAt == math.MaxInt64 && q.device == "" && q.project == "" && q.agent == "" && q.source == "" && q.search == "" && !q.recent
+	return q.creator == "" && q.workspace == nil && q.excludeManaged && q.limit == 11 && q.beforeID == "" && q.beforeAt == math.MaxInt64 && q.device == "" && q.project == "" && q.agent == "" && q.source == "" && q.search == "" && !q.recent
 }
 
 // A detail refresh only needs one source and one primary key. Keep the
@@ -248,6 +253,11 @@ func summaryQuery(id string) (string, string) {
 func historyQuery(q sessionQuery) (string, []any) {
 	query, from := sessionCatalog, "catalog"
 	args := []any{q.device, q.agent, q.source, q.beforeAt, q.beforeID, q.space}
+	if q.workspace != nil {
+		query = memberCatalog
+		args = append(args, q.workspace.catalogArgs(q.space, q.archived)...)
+		args[5] = ""
+	}
 	if q.project != "" {
 		query += sessionProjectCatalog
 		from = "project_members"
@@ -255,8 +265,11 @@ func historyQuery(q sessionQuery) (string, []any) {
 	query += `, scoped AS (SELECT * FROM ` + from + ` c WHERE (?1='' OR device_id=?1)
 		AND (?2='' OR agent=?2) AND (?3='' OR source=?3) AND (updated_at<?4 OR (updated_at=?4 AND id>?5))
 		AND (?6='' OR COALESCE((SELECT space_id FROM workflow_runs WHERE c.source='workflow' AND id=c.reference),` + deviceSpaceSQL("c.device_id") + `)=?6)`
-	if q.excludeManaged {
-		query += " AND c.source<>'managed'"
+	if q.workspace == nil {
+		if q.excludeManaged {
+			query += " AND (c.source<>'managed' OR EXISTS(SELECT 1 FROM share_tasks a WHERE a.task=c.reference))"
+		}
+		query += creatorClause(q.creator, "c.", &args)
 	}
 	if q.project != "" {
 		query += " AND project_key=?"
@@ -351,6 +364,9 @@ func (s *Server) scanSessions(ctx context.Context, db *sql.DB, name, query strin
 		sessions = append(sessions, item)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := sessionCreators(ctx, conn, sessions); err != nil {
 		return nil, err
 	}
 	return sessions, nil
@@ -464,6 +480,9 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if ctx.Value(workspaceKey{}) != nil {
+		space = ""
+	}
 	now := time.Now().UnixMilli()
 	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.device_id,t.project_id,a.id,a.can_approve,a.expires_at,json_extract(e.body,'$.text'),
 		COALESCE(json_extract(e.body,'$.questions'),'[]')
@@ -498,6 +517,16 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	if err != nil {
 		internalError(w, err)
+		return
+	}
+	if ws, ok := ctx.Value(workspaceKey{}).(*memberWorkspace); ok {
+		visible := []protocol.Approval{}
+		for _, item := range items {
+			if ws.inSpace(item.DeviceID, r.URL.Query().Get("space")) && sharedAccess(ctx, s.reader(), ws.member, item.TaskID, "approve") {
+				visible = append(visible, item)
+			}
+		}
+		write(w, 200, visible)
 		return
 	}
 	rows, err = s.reader().QueryContext(ctx, `SELECT a.session_id,s.device_id,s.project_id,a.id,a.text,a.expires_at,a.tool,a.tool IN (?,?),COALESCE(o.can_approve,0),o.approval_id IS NOT NULL, COALESCE(CASE WHEN q.state IN ('queued','sending') AND q.expires_at<=? THEN 'failed' ELSE q.state END,''),

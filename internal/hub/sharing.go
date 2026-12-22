@@ -83,6 +83,10 @@ func (s *Server) sharingPrimary() bool {
 	return s.cluster == nil || (s.cluster.options.Node == protocol.HomeHub && s.cluster.peerMembers.Load())
 }
 func (s *Server) sharingRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/app/sharing/stats", s.operator(s.memberStats))
+	for _, route := range workspaceRoutes {
+		mux.HandleFunc(route, s.operator(denyMember))
+	}
 	mux.HandleFunc("GET /v1/app/sharing", s.operator(s.members))
 	mux.HandleFunc("POST /v1/app/sharing", s.operator(s.manageMember))
 	mux.HandleFunc("GET /v1/app/shared", s.operator(denyMember))
@@ -222,7 +226,7 @@ func (s *Server) manageMember(w http.ResponseWriter, r *http.Request) {
 		if req.Action == "invite" {
 			res, err = tx.ExecContext(ctx, "INSERT INTO share_members VALUES(?,?,?,?,?)", m.ID, string(raw), revision, memberDigest(code), deadline)
 		} else {
-			res, err = tx.ExecContext(ctx, `UPDATE share_members SET policy=?,revision=?,invitation='',deadline=0 WHERE id=? AND revision=?`, string(raw), revision, m.ID, expected)
+			res, err = tx.ExecContext(ctx, `UPDATE share_members SET policy=json_set(?, '$.workspace',json_extract(policy,'$.workspace')),revision=?,invitation='',deadline=0 WHERE id=? AND revision=?`, string(raw), revision, m.ID, expected)
 		}
 		if err == nil {
 			if n, _ := res.RowsAffected(); n != 1 {
@@ -250,7 +254,7 @@ func (s *Server) manageMember(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (req.Action == "remove" || req.Action == "edit") {
 		// Invalidate outstanding requests as part of the grant change.
 		var ids []string
-		ids, err = queryIDs(ctx, tx, `SELECT t.id FROM tasks t JOIN share_tasks s ON s.task=t.id WHERE s.member=? AND t.status IN ('queued','dispatching','claimed','running') AND NOT EXISTS (SELECT 1 FROM task_controls c WHERE c.task_id=t.id AND c.kind='stop')`, m.ID)
+		ids, err = queryIDs(ctx, tx, `SELECT t.id FROM tasks t JOIN share_tasks s ON s.task=t.id WHERE (s.member=?1 OR json_extract(s.options,'$.Responder')=?1) AND t.status IN ('queued','dispatching','claimed','running') AND NOT EXISTS (SELECT 1 FROM task_controls c WHERE c.task_id=t.id AND c.kind='stop')`, m.ID)
 		for _, id := range ids {
 			if err != nil {
 				break
@@ -352,9 +356,13 @@ func (s *Server) memberRequest(w http.ResponseWriter, r *http.Request, token str
 		fail(w, 503, "主 Hub 暂时无法确认授权")
 		return
 	}
+	if slices.Contains(workspaceRoutes, r.Pattern) {
+		s.workspaceRequest(w, r, m, digest)
+		return
+	}
 	switch r.Pattern {
 	case "GET /v1/app/me":
-		write(w, 200, map[string]any{"client": a.Client, "expiresAt": a.ExpiresAt, "member": m, "replyScope": memberDigest("scope:" + digest), "hubPair": s.clusterProfile(), "pushProviders": s.push.providers(), "webPushKey": s.push.webPublic})
+		write(w, 200, map[string]any{"client": a.Client, "expiresAt": a.ExpiresAt, "member": m, "memberWorkspace": true, "managedFollowups": true, "replyScope": memberDigest("scope:" + digest), "hubPair": s.clusterProfile(), "pushProviders": s.push.providers(), "webPushKey": s.push.webPublic})
 	case "POST /v1/app/notifications", "DELETE /v1/app/notifications/{provider}":
 		s.memberPush(w, r, digest, a.Client)
 	case "POST /v1/app/logout":

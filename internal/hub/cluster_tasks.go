@@ -105,6 +105,16 @@ func moveAsidePairTasks(ctx context.Context, tx *sql.Tx, device, id string) erro
 func reconcileTaskReceipts(ctx context.Context, tx *sql.Tx, device string, receipts []protocol.TaskReceipt) error {
 	for _, r := range receipts {
 		id := r.Dispatch.TaskID
+		if protocol.MemberTask(id) && r.Dispatch.Shared != nil {
+			var current int
+			err := tx.QueryRowContext(ctx, "SELECT COALESCE(json_extract(options,'$.Turn'),0) FROM share_tasks WHERE task=?", id).Scan(&current)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if current > r.Dispatch.Shared.Turn {
+				continue
+			}
+		}
 		var previous string
 		err := tx.QueryRowContext(ctx, "SELECT status FROM tasks WHERE id=? AND device_id=?", id, device).Scan(&previous)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -175,6 +185,9 @@ func takePairDispatch(ctx context.Context, tx *sql.Tx, device string, msg protoc
 			}
 			if !loadAssignment(ctx, tx, &job) {
 				return nil, markTaskUnknown(ctx, tx, job.TaskID, "成员授权已变更，停止重放")
+			}
+			if job.Shared.Turn > 0 && !msg.SharedTurns {
+				return nil, nil
 			}
 		}
 		if job.Model != "" && !msg.TaskModels {

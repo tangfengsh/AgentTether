@@ -13,6 +13,7 @@ import (
 )
 
 type claudeTaskFrame struct {
+	SessionID    string `json:"session_id"`
 	Type, Result string
 	IsError      bool   `json:"is_error"`
 	RequestID    string `json:"request_id"`
@@ -50,12 +51,11 @@ func (a claudeTaskApproval) closed(id string, success bool) protocol.Event {
 	return event
 }
 
-// runClaudeTaskWithModel speaks the native Claude Code stream JSON protocol. Managed
-// sessions are ephemeral, just like Worker-managed Codex tasks.
+// Ordinary managed tasks stay ephemeral. Shared sessions persist only in their isolated home.
 func runClaudeTaskWithModel(parent context.Context, binary, root, prompt, model string, controls <-chan protocol.Control, emit func(protocol.Event), assistantText func(string)) (string, string) {
-	return runClaudeWithEnv(parent, binary, root, prompt, model, controls, emit, assistantText, nil)
+	return runClaudeWithEnv(parent, binary, root, prompt, model, controls, emit, assistantText, nil, nil)
 }
-func runClaudeWithEnv(parent context.Context, binary, root, prompt, model string, controls <-chan protocol.Control, emit func(protocol.Event), assistantText func(string), env []string) (string, string) {
+func runClaudeWithEnv(parent context.Context, binary, root, prompt, model string, controls <-chan protocol.Control, emit func(protocol.Event), assistantText func(string), env []string, session *sharedAgentSession) (string, string) {
 	if binary == "" {
 		return "failed", "执行电脑上未找到 Claude Code CLI"
 	}
@@ -63,7 +63,12 @@ func runClaudeWithEnv(parent context.Context, binary, root, prompt, model string
 	defer cancel()
 	args := []string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--include-partial-messages", "--permission-mode", "manual", "--permission-prompts", "host",
-		"--permission-prompt-tool", "stdio", "--no-session-persistence"}
+		"--permission-prompt-tool", "stdio"}
+	if session == nil {
+		args = append(args, "--no-session-persistence")
+	} else if session.thread != "" {
+		args = append(args, "--resume", session.thread)
+	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -103,7 +108,9 @@ func runClaudeWithEnv(parent context.Context, binary, root, prompt, model string
 		return "failed", "Claude Code 未接收任务"
 	}
 	emit(protocol.Event{Kind: "running"})
-	emit(protocol.Event{Kind: "user_message", Text: prompt})
+	if session == nil || session.job.Shared.Turn == 0 {
+		emit(protocol.Event{Kind: "user_message", Text: prompt})
+	}
 
 	var queued []string
 	var streamed, answered bool
@@ -132,6 +139,11 @@ func runClaudeWithEnv(parent context.Context, binary, root, prompt, model string
 		case frame, ok := <-frames:
 			if !ok {
 				return "failed", "Claude Code 未返回任务结果，请检查本机登录状态和 CLI 版本"
+			}
+			if session != nil && frame.SessionID != "" && frame.ParentToolID == "" {
+				if err := session.save(frame.SessionID); err != nil {
+					return "failed", "Claude Code 会话标识不匹配或无法保存"
+				}
 			}
 			switch frame.Type {
 			case "stream_event":
