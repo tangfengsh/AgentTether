@@ -1,4 +1,41 @@
 import { expect, test } from "@playwright/test";
+
+test("member grants and Worker restrictions show complete labels at phone and desktop widths", async ({ page }) => {
+  const admin = process.env.AGENTTETHER_UI_ADMIN;
+  if (!admin || process.env.AGENTTETHER_UI_WRITE !== "1") throw Error("Test fixture required");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.goto("/");
+  await page.getByLabel("Hub 密码或管理员令牌").fill(admin);
+  await button("登录").click();
+  await button("设置").click();
+  await button("共享与用户").click();
+  await button("共享 Hub").click();
+  const name = "复用本机 Agent 的 API 配置";
+  const grant = page.getByRole("checkbox", { name, exact: true });
+  await grant.check();
+  const worker = page.getByRole("button", { name: / · 继承成员权限$/ }).first();
+  await worker.click();
+  const restriction = page.getByRole("checkbox", { name: "禁用 " + name, exact: true });
+  await restriction.check();
+  await expect(grant).toBeChecked();
+  const summary = page.getByRole("button", { name: / · 禁用 1 项$/ });
+  await expect(summary).toBeVisible();
+  for (const width of [320, 390, 1200]) {
+    await page.setViewportSize({ width, height: 844 });
+    const clipped = await page.getByRole("checkbox").or(summary).evaluateAll((controls) =>
+      controls.filter((control) => {
+        const bounds = control.getBoundingClientRect();
+        const text = control.lastElementChild!;
+        return bounds.left < 0 || bounds.right > window.innerWidth ||
+          text.scrollWidth > text.clientWidth + 1 || text.scrollHeight > text.clientHeight + 1;
+      }).map((control) => control.getAttribute("aria-label")));
+    expect(clipped, `clipped permission labels at ${width}px`).toEqual([]);
+  }
+  await restriction.uncheck();
+  await expect(grant).toBeChecked();
+  await expect(worker).toBeVisible();
+});
+
 test("owner invites a member without replacing the original login", async ({ page, browser }) => {
   const admin = process.env.AGENTTETHER_UI_ADMIN;
   if (!admin || process.env.AGENTTETHER_UI_WRITE !== "1") throw Error("Test fixture required");
@@ -104,4 +141,58 @@ test("Hub bookmarks retain the owner session and never store a pairing secret", 
   expect(saved).not.toContain(admin);
   await page.getByRole("button", { name: "移除", exact: true }).click();
   await expect(page.getByText(/second.example.test ·/)).toHaveCount(0);
+});
+
+test("phone codes identify the selected member and the owner can disconnect just that login", async ({ page, browser }) => {
+  const admin = process.env.AGENTTETHER_UI_ADMIN;
+  if (!admin || process.env.AGENTTETHER_UI_WRITE !== "1") throw Error("Test fixture required");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.goto("/");
+  await page.getByLabel("Hub 密码或管理员令牌").fill(admin);
+  await button("登录").click();
+  await button("设置").click();
+  const headers = { Origin: new URL(page.url()).origin };
+  const invite = await page.request.post("/v1/app/sharing", {
+    headers, data: { Action: "invite", Member: {
+      Name: "Riley", Author: "Riley", Email: "riley@example.test", Grant: { Git: "local", Rights: [] },
+    } },
+  });
+  expect(invite.ok()).toBeTruthy();
+  await button("连接手机").click();
+  const generate = button("生成登录二维码");
+  await expect(generate).toBeDisabled();
+  await button("外网手机浏览器").click();
+  await button("Hub 所有者").click();
+  await expect(page.getByText("拥有全部管理权限，仅供本人使用。")).toBeVisible();
+  await generate.click();
+  await expect(page.getByLabel("二维码链接")).toBeVisible();
+  await button("更换用户").click();
+  await expect(page.getByLabel("二维码链接")).toHaveCount(0);
+  await button("Riley · riley@example.test").click();
+  await generate.click();
+  const url = await page.getByLabel("二维码链接").inputValue();
+  expect(new URL(url).origin).toBe(process.env.AGENTTETHER_UI_MOBILE_ORIGIN);
+  expect(url).not.toContain("riley");
+  const phone = await browser.newPage({ ignoreHTTPSErrors: true, locale: "zh-CN", viewport: { width: 390, height: 844 } });
+  try {
+    await phone.goto(url);
+    await expect(phone.getByText("以成员「Riley」登录")).toBeVisible();
+    await phone.getByRole("button", { name: "确认登录" }).click();
+    await expect(phone.getByText(/Riley ·/)).toBeVisible();
+    const me = new URL("/v1/app/me", url).href;
+    expect((await (await phone.request.get(me)).json()).member.ID).toBe((await invite.json()).id);
+    await page.reload();
+    await button("设置").click();
+    await button("登录会话").click();
+    const card = page.getByTestId("login-session-card").filter({ hasText: "riley@example.test" });
+    await expect(card).toContainText("Riley");
+    await expect(card).toContainText("公网浏览器");
+    await card.getByRole("button", { name: "断开会话" }).click();
+    await button("确认断开").click();
+    await expect(card).toHaveCount(0);
+    expect((await phone.request.get(me)).status()).toBe(401);
+    expect((await page.request.get("/v1/app/me")).status()).toBe(200);
+  } finally {
+    await phone.close();
+  }
 });

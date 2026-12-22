@@ -48,6 +48,8 @@ Selecione os agentes, as Skills locais para enviar, as do Hub para baixar e as i
 
 ## Vários Hubs e acesso compartilhado
 
+Ao parear um celular ou computador, selecione o proprietário do Hub ou um membro já cadastrado. O código do proprietário concede acesso total e só deve ser usado nos dispositivos dele. Um novo código de membro substitui o convite pendente dessa pessoa. Confira o nome antes de confirmar. Em sessões de login, veja quem usa cada dispositivo e desconecte apenas o que desejar.
+
 Adicione ou alterne Hubs em Configurações. O primário e o reserva aparecem como uma entrada. No navegador, use nomes de host distintos para Hubs independentes. Atualize os dois nós e o Worker. No Hub primário, convide pessoas de confiança para todo o Hub ou para Workers específicos e configure projetos, tarefas, Git e Skills. O convite vale por dez minutos e permite um uso. Cada membro só precisa do cliente. Os logins e pareamentos existentes são mantidos.
 
 O proprietário vê todas as conversas do Hub e as estatísticas por membro e pode filtrar por autor. Por padrão, cada membro vê apenas suas tarefas nos projetos autorizados. Ver, controlar e aprovar tarefas de outras pessoas exige permissões separadas. Espaços pessoais e arquivamento só alteram a visualização do próprio membro. É possível pesquisar o histórico e conferir as alterações na cópia de cada tarefa. Após atualizar o Hub e o Worker, as perguntas seguintes retomam a sessão de Codex ou Claude Code no diretório original e preservam as alterações preparadas, as pendentes e os arquivos não rastreados. Não há pull, commit, push ou criação de PR automáticos. Em tarefas antigas sem histórico nativo, a primeira pergunta pode usar trechos da conversa. Se o diretório estiver ausente, a execução para.

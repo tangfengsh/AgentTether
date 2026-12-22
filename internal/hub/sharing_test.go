@@ -64,7 +64,20 @@ func TestShareMemberBoundaryAndMigration(t *testing.T) {
 	}
 	defer h.Close()
 	do("GET", "me", owner, nil, 200)
+	preview := func(code string, status int) map[string]string {
+		t.Helper()
+		res := do("POST", "pair/recipient", "", map[string]string{"code": code}, status)
+		var result map[string]string
+		if res.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(res.Body.Bytes(), &result) != nil {
+			t.Fatal("invalid pairing preview")
+		}
+		return result
+	}
+	if got := preview(old.Code, 200); got["role"] != "owner" {
+		t.Fatal("wrong recipient for an existing owner link")
+	}
 	do("POST", "pair", "", map[string]string{"client": "ios", "code": old.Code}, 201)
+	preview(old.Code, 401)
 	m := member{Name: "Jane", Author: "Jane Doe", Email: "jane@example.com", Grant: grant{Devices: []string{d}, Projects: []string{d + "/repo"}, Rights: []string{"create", "codex", "reply", "privateSkills"}, Git: "local"}}
 	invite := func(m member) string {
 		t.Helper()
@@ -82,6 +95,55 @@ func TestShareMemberBoundaryAndMigration(t *testing.T) {
 		return auth.Token
 	}
 	a, b := invite(m), invite(m)
+	t.Run("two devices for one member", func(t *testing.T) {
+		var profile struct{ Member member }
+		if err := json.Unmarshal(do("GET", "me", a, nil, 200).Body.Bytes(), &profile); err != nil {
+			t.Fatal(err)
+		}
+		recipient := member{ID: profile.Member.ID, Revision: profile.Member.Revision}
+		link := func() string {
+			t.Helper()
+			var result struct{ Code string }
+			in := map[string]any{"Action": "reinvite", "Member": recipient}
+			if json.Unmarshal(do("POST", "sharing", owner, in, 200).Body.Bytes(), &result) != nil || !validSecret(result.Code) {
+				t.Fatal("missing member link")
+			}
+			return result.Code
+		}
+		first, second := link(), link()
+		preview(first, 401)
+		if got := preview(second, 200); got["role"] != "member" || got["name"] != m.Name || len(got) != 2 {
+			t.Fatal("member preview must only show role and name")
+		}
+		var auth struct{ Token string }
+		code := map[string]string{"client": "android", "code": second}
+		if json.Unmarshal(do("POST", "pair", "", code, 201).Body.Bytes(), &auth) != nil || !validSecret(auth.Token) {
+			t.Fatal("missing second device login")
+		}
+		preview(second, 401)
+		do("GET", "login-sessions", auth.Token, nil, 403)
+		result := do("GET", "login-sessions", owner, nil, 200)
+		var items []loginSession
+		if json.Unmarshal(result.Body.Bytes(), &items) != nil || strings.Contains(result.Body.String(), memberDigest(auth.Token)) {
+			t.Fatal("invalid login session list")
+		}
+		var id string
+		for _, item := range items {
+			if item.Client == "android" && item.MemberName == m.Name && item.MemberEmail == m.Email && item.CreatedAt > 0 {
+				id = item.ID
+			}
+		}
+		if id == "" {
+			t.Fatal("member device was not attributed")
+		}
+		do("DELETE", "login-sessions/"+id, a, nil, 403)
+		do("DELETE", "login-sessions/"+id, owner, nil, 204)
+		do("GET", "me", auth.Token, nil, 401)
+		do("GET", "me", a, nil, 200)
+		do("GET", "me", b, nil, 200)
+		recipient.Revision = protocol.Token()
+		do("POST", "sharing", owner, map[string]any{"Action": "reinvite", "Member": recipient}, 409)
+	})
 	personal := m
 	personal.Grant.Git = "personal"
 	personal.Grant.Rights = []string{"codex", "create", "pull"}

@@ -116,6 +116,8 @@ HarmonyOS release asset. If you only need mobile access, use a phone browser.
 
 ## Hub sharing
 
+In **Connect a phone** or **Pair the desktop app**, choose the Hub owner or an existing member. Owner codes grant full access and are for your own devices only. A new member code replaces that member’s unused invitation. Check the name before confirming. In **Sign-ins**, you can see who signed in and disconnect a single device.
+
 Open **Settings → My Hubs** to add, rename or switch connections. The native app keeps the most recent connection as the startup default in secure storage. A primary and standby form one entry. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
 
 Under **Settings → Sharing and users**, invite a trusted member to the whole Hub (including future Workers) or selected Workers. Choose registered projects, Agent permissions, Git operations and Skills. Per-Worker restrictions can narrow these permissions. Invitations expire after ten minutes and work once. The member needs only the client. Existing owner sessions and Worker pairing stay in place.

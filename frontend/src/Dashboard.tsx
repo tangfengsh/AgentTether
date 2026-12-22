@@ -1,10 +1,10 @@
 import Skills from "./Skills";
-import { MemberActivity, MemberDashboard } from "./Sharing";
+import { MemberActivity, MemberDashboard, Sharing } from "./Sharing";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 
-import { APIError, allAgentSessionsID, codexQuestionTool, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem, type WorkflowModel } from "./api";
+import { APIError, allAgentSessionsID, codexQuestionTool, defaultWorkspaceID, errorMessage, randomID, type Agent, type API, type Attachment, type Approval, type CodexModel, type Control, type Device, type HistoryFilter, type LinkTarget, type Member, type LoginManagementAccess, type DeviceOverview, type Profile, type ProjectCreation, type ReplyStage, type Session, type SessionDeletion, type SessionProject, type TimelineEvent, type WorkflowAcceptanceItem, type WorkflowModel } from "./api";
 import AttachmentPicker from "./AttachmentPicker";
 import { imageType, type DraftFile } from "./attachmentTypes";
 import { ClaudeQuestions, type Answer } from "./ClaudeQuestions";
@@ -984,8 +984,8 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
           setFeedback(label("已创建项目「{p0}」", { p0: result.project.name }));
           void refresh();
         }} />}
-      {panel === "link" && <CodeDialog api={api} publicOrigin={profile.mobileWebOrigin} lanOrigin={profile.lanPhoneOrigin} close={() => setPanel(null)} />}
-      {panel === "desktop-link" && <CodeDialog api={api} desktop publicOrigin={profile.mobileWebOrigin} close={() => setPanel(null)} />}
+      {panel === "link" && <CodeDialog api={api} sharing={profile.sharing} publicOrigin={profile.mobileWebOrigin} lanOrigin={profile.lanPhoneOrigin} close={() => setPanel(null)} />}
+      {panel === "desktop-link" && <CodeDialog api={api} sharing={profile.sharing} desktop publicOrigin={profile.mobileWebOrigin} close={() => setPanel(null)} />}
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
       {panel === "skills" && <Skills api={api} close={() => setPanel("settings")} />}
@@ -2260,9 +2260,29 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   </Dialog>;
 }
 
-function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { api: API; publicOrigin?: string; lanOrigin?: string; desktop?: boolean; close: () => void }) {
+function CodeDialog({ api, sharing, publicOrigin, lanOrigin, desktop = false, close }: { api: API; sharing?: boolean; publicOrigin?: string; lanOrigin?: string; desktop?: boolean; close: () => void }) {
   const [code, setCode] = useState("");
   const [linkOrigin, setLinkOrigin] = useState("");
+  const [members, setMembers] = useState<Member[]>([]);
+  const [recipient, setRecipient] = useState<Member | "owner" | undefined>(sharing ? undefined : "owner");
+  const [manage, setManage] = useState(false);
+  const [query, setQuery] = useState("");
+  const [loadingMembers, setLoadingMembers] = useState(!!sharing);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!sharing || manage) return;
+    let active = true;
+    setLoadingMembers(true);
+    setLoadFailed(false);
+    api.sharing().then(({ members }) => {
+      if (!active) return;
+      setMembers(members);
+      setRecipient(members.length ? undefined : "owner");
+    }).catch(() => { if (active) setLoadFailed(true); })
+      .finally(() => { if (active) setLoadingMembers(false); });
+    return () => { active = false; };
+  }, [api, sharing, manage, retry]);
   const [mode, setMode] = useState<LinkTarget | undefined>(
     desktop ? (publicOrigin ? "mobile-web" : undefined) : "mobile-app",
   );
@@ -2292,6 +2312,13 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
   const url = valid && linkOrigin
     ? (!desktop && mode === "mobile-app" ? pairURL : webPairURL)({ origin: linkOrigin, code })
     : "";
+  function selectRecipient(next?: Member | "owner") {
+    setRecipient(next);
+    setQuery("");
+    setError("");
+    setCode("");
+    setCopied(false);
+  }
   function selectMode(next?: LinkTarget) {
     if (next === mode) return;
     setCode("");
@@ -2299,12 +2326,15 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
     setError("");
   }
   async function generate() {
+    if (busy || !recipient || !destination) return;
     setBusy(true);
     setError("");
     setCopied(false);
     try {
-      const result = await api.link(mode);
-      setLinkOrigin(result.origin);
+      // Member invites are bound to the member's ID and revision on the Hub.
+      // Never issue an owner code if the member grant is stale or unavailable.
+      const result = recipient === "owner" ? await api.link(mode) : await api.memberLink(recipient);
+      setLinkOrigin(recipient === "owner" ? result.origin : destination);
       setCode(result.code);
       setExpires(result.expiresAt);
       setTick(Date.now());
@@ -2315,7 +2345,37 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
     try { await copyText(url); setCopied(true); setError(""); }
     catch { setError(label("长按选择并复制原文。")); }
   }
+  if (manage) return <Sharing api={api} close={() => setManage(false)} />;
+  const matches = members.filter((m) => (m.Name + " " + m.Email).toLowerCase().includes(query.trim().toLowerCase()));
+  const inactive = (m: Member) => m.Disabled || (m.Until > 0 && m.Until <= Date.now());
   return <Dialog title={label(desktop ? "配对桌面版" : "连接手机")} close={close}>
+    <View style={common.block}>
+      <View style={[common.row, { justifyContent: "space-between" }]}>
+        <Text style={common.label}>{label("配对用户")}</Text>
+        {sharing && <Action compact kind="quiet" label={label("管理成员")} disabled={busy}
+          onPress={() => { selectRecipient(); setManage(true); }} />}
+      </View>
+      {loadingMembers ? <ActivityIndicator color={colors.accent} /> : loadFailed ?
+        <Action label={label("重新加载成员")} onPress={() => setRetry((n) => n + 1)} /> :
+        recipient ? <View style={common.card}>
+          <View style={[common.row, { justifyContent: "space-between" }]}>
+            <Text style={[common.label, { flexShrink: 1 }]}>{recipient === "owner" ? label("Hub 所有者") : recipient.Name}</Text>
+            {members.length > 0 && <Action compact label={label("更换用户")} disabled={busy} onPress={() => selectRecipient()} />}
+          </View>
+          {recipient === "owner" ? <Text style={{ color: colors.amber }}>{label("拥有全部管理权限，仅供本人使用。")}</Text>
+            : <Text style={common.muted}>{recipient.Email} · {label("沿用该成员的授权")}</Text>}
+          {recipient !== "owner" && <Text style={common.muted}>{label("新码会替换该成员未使用的邀请，已登录的设备不受影响。")}</Text>}
+        </View> : <>
+          {members.length > 5 && <Field label={label("搜索姓名或邮箱")} value={query} onChangeText={setQuery} />}
+          <ScrollView nestedScrollEnabled style={{ maxHeight: 220 }} contentContainerStyle={{ gap: 6 }} keyboardShouldPersistTaps="handled">
+            {!query.trim() && <Action label={label("Hub 所有者")} onPress={() => selectRecipient("owner")} />}
+            {matches.map((m) => <Action key={m.ID}
+              label={[m.Name, m.Email, inactive(m) && label("已停用或过期")].filter(Boolean).join(" · ")}
+              disabled={inactive(m)} onPress={() => selectRecipient(m)} />)}
+            {query.trim() && !matches.length ? <Text style={common.muted}>{label("没有匹配的成员")}</Text> : null}
+          </ScrollView>
+        </>}
+    </View>
     <Text style={common.muted}>{desktop ? label("选择与 Windows 桌面版显示一致的连接地址，再生成一次性链接。")
       : mode === "mobile-app" ? label("在 iOS、Android 或鸿蒙 App 中打开扫码登录。二维码仅能使用一次。")
       : label("用手机相机扫码并在浏览器确认登录。二维码仅能使用一次。")}</Text>
@@ -2343,7 +2403,7 @@ function CodeDialog({ api, publicOrigin, lanOrigin, desktop = false, close }: { 
     {!!code && !valid && <Notice message={label("连接码已过期，请重新生成。")} />}
     {!destination && <Notice message={label("当前地址只能在本机打开。请在 Hub 配置手机可访问的 HTTPS 地址。")} />}
     {!!error && <Notice danger message={error} />}
-    <Action label={label(desktop ? "生成配对链接" : "生成登录二维码")} kind="primary" onPress={() => void generate()} disabled={busy || !destination} />
+    <Action label={label(desktop ? "生成配对链接" : "生成登录二维码")} kind="primary" onPress={() => void generate()} disabled={busy || !destination || !recipient || loadingMembers || loadFailed} />
   </Dialog>;
 }
 

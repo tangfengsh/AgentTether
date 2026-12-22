@@ -18,6 +18,8 @@ const loginSessionsQuery = `SELECT a.id,a.client,a.expires_at,COALESCE(d.created
 	LEFT JOIN app_session_browser_devices b ON b.session_id=a.id`
 
 type loginSession struct {
+	MemberName   string         `json:"memberName,omitempty"`
+	MemberEmail  string         `json:"memberEmail,omitempty"`
 	ID           string         `json:"id"`
 	Client       string         `json:"client"`
 	ExpiresAt    int64          `json:"expiresAt"`
@@ -69,6 +71,14 @@ func (s *Server) listAppSessions(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		internalError(w, err)
 		return
+	}
+	if s.sharingPrimary() {
+		members, err := s.memberLoginSessions(r.Context())
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		items = append(items, members...)
 	}
 	write(w, http.StatusOK, items)
 }

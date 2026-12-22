@@ -119,6 +119,7 @@ func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("POST /v1/app/hub-pair/browser", s.useBrowserHandoff)
 	}
 	mux.HandleFunc("POST /v1/app/pair", s.appPair)
+	mux.HandleFunc("POST /v1/app/pair/recipient", s.pairRecipient)
 	mux.HandleFunc("GET /v1/app/me", s.operator(s.appMe))
 	mux.HandleFunc("GET /v1/app/login-session", s.operator(s.ownLoginSession))
 	mux.HandleFunc("POST /v1/app/login-session/name", s.operator(s.nameLoginSession))
@@ -598,6 +599,10 @@ func (s *Server) appLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) revokeAppSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if strings.HasPrefix(id, "member-") {
+		s.revokeMemberLogin(w, r, id)
+		return
+	}
 	if current, ok := r.Context().Value(appSessionKey{}).(appSession); ok && id == current.ID {
 		fail(w, http.StatusConflict, "请用「退出登录」结束当前会话")
 		return

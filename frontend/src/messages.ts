@@ -46,6 +46,20 @@ export const messages = {
 } as const satisfies Record<string, Translation>;
 
 export const appLabels: Record<string, Translation> = {
+  "新码会替换该成员未使用的邀请，已登录的设备不受影响。": ["A new code replaces this member’s unused invitation. Signed-in devices stay connected.", "新码会替换该成员未使用的邀请，已登录的设备不受影响。", "新碼會取代該成員未使用的邀請，已登入的裝置不受影響。", "新しいコードは未使用の招待に代わります。ログイン済みの端末には影響しません。", "새 코드가 이 멤버의 미사용 초대를 대체합니다. 로그인된 기기에는 영향이 없습니다."],
+  "配对用户": ["Pairing account", "配对用户", "配對使用者", "ペアリングするユーザー", "페어링 사용자"],
+  "管理成员": ["Manage members", "管理成员", "管理成員", "メンバーを管理", "멤버 관리"],
+  "重新加载成员": ["Reload members", "重新加载成员", "重新載入成員", "メンバーを再読み込み", "멤버 다시 불러오기"],
+  "Hub 所有者": ["Hub owner", "Hub 所有者", "Hub 擁有者", "Hub 所有者", "Hub 소유자"],
+  "更换用户": ["Change account", "更换用户", "更換使用者", "ユーザーを変更", "사용자 변경"],
+  "拥有全部管理权限，仅供本人使用。": ["Full admin access. Use only on your own devices.", "拥有全部管理权限，仅供本人使用。", "擁有全部管理權限，僅供本人使用。", "すべての管理権限があります。ご自身の端末でのみ使用してください。", "전체 관리 권한이 있습니다. 본인 기기에서만 사용하세요."],
+  "沿用该成员的授权": ["Uses this member’s permissions", "沿用该成员的授权", "沿用該成員的授權", "このメンバーの権限を使用", "이 멤버의 권한 사용"],
+  "搜索姓名或邮箱": ["Search by name or email", "搜索姓名或邮箱", "搜尋姓名或電子郵件", "名前またはメールで検索", "이름 또는 이메일 검색"],
+  "已停用或过期": ["Disabled or expired", "已停用或过期", "已停用或過期", "無効または期限切れ", "비활성화 또는 만료됨"],
+  "没有匹配的成员": ["No matching members", "没有匹配的成员", "沒有符合的成員", "該当するメンバーはいません", "일치하는 멤버 없음"],
+  "成员 · {email}": ["Member · {email}", "成员 · {email}", "成員 · {email}", "メンバー · {email}", "멤버 · {email}"],
+  "以成员「{name}」登录": ["Sign in as member “{name}”", "以成员「{name}」登录", "以成員「{name}」登入", "メンバー「{name}」としてログイン", "멤버 ‘{name}’(으)로 로그인"],
+  "以 Hub 所有者身份登录": ["Sign in as the Hub owner", "以 Hub 所有者身份登录", "以 Hub 擁有者身分登入", "Hub 所有者としてログイン", "Hub 소유자로 로그인"],
   "本会话派活": ["Tasks from this conversation","本会话派活","本會話派工","この会話からのタスク","이 대화에서 보낸 작업"],
   "派活记录": ["Dispatched tasks","派活记录","派工記錄","送信済みタスク","보낸 작업"],
   "独立派活": ["Standalone tasks","独立派活","獨立派工","独立したタスク","독립 작업"],

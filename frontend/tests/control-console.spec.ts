@@ -185,7 +185,11 @@ test("QR login, worker dispatch, live output, approvals, and notification landin
     await expect(timeline.getByText("Retrying an upstream failure")).toHaveCount(0);
     await expect(timeline.getByText("Timeline archive 050", { exact: true })).toHaveCount(0);
     await expect.poll(() => timeline.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThan(4);
+    const previousHeight = await timeline.evaluate((element) => element.clientHeight);
     await page.setViewportSize({ width: 900, height: 740 });
+    // The previous layout is also at the bottom. Wait for the resize before
+    // scrolling up so the resize handler cannot undo the simulated scroll.
+    await expect.poll(() => timeline.evaluate((element) => element.clientHeight)).toBeLessThan(previousHeight);
     await expect.poll(() => timeline.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThan(4);
     const first = recent.events[0];
     if (!first?.text) throw new Error("The oldest message in the recent fixture is missing");

@@ -538,7 +538,7 @@ function Entry() {
       </View>
     </View>}
     {Platform.OS !== "web" && !pending && hubMenu}
-    <LogIn pending={pending} pendingWeb={!!webCode} mobileWeb={qrOnly} busy={loading} error={error}
+    <LogIn pending={pending} pendingWeb={webCode} mobileWeb={qrOnly} busy={loading} error={error}
       onURL={receiveURL} onPair={() => void pair()} onLogin={(credential) => void signIn(credential)}
       onCancel={() => { setPending(null); setWebCode(null); setError(""); }} />
   </View>;

@@ -239,7 +239,9 @@ func (s *Server) manageMember(w http.ResponseWriter, r *http.Request) {
 		if req.Action == "remove" {
 			res, err = tx.ExecContext(ctx, "DELETE FROM share_members WHERE id=? AND revision=?", m.ID, m.Revision)
 		} else {
-			res, err = tx.ExecContext(ctx, "UPDATE share_members SET invitation=?,deadline=? WHERE id=? AND revision=?", memberDigest(code), deadline, m.ID, m.Revision)
+			res, err = tx.ExecContext(ctx, `UPDATE share_members SET invitation=?,deadline=? WHERE id=? AND revision=?
+ AND NOT json_extract(policy,'$.Disabled') AND (json_extract(policy,'$.Until')=0 OR json_extract(policy,'$.Until')>?)`,
+				memberDigest(code), deadline, m.ID, m.Revision, time.Now().UnixMilli())
 		}
 		if err == nil {
 			if n, _ := res.RowsAffected(); n != 1 {

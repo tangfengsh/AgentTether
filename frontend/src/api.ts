@@ -50,6 +50,7 @@ export type Profile = DeviceVersions & {
   persistentLive?: boolean;
 };
 export type LoginSession = {
+  memberName?: string; memberEmail?: string;
   id: string; client: Profile["client"]; expiresAt: number; current?: boolean;
   createdAt?: number; lastActiveAt?: number; label?: string; name?: string;
   device?: {
@@ -205,11 +206,13 @@ export function apiFor(connection: Connection, workspace?: Member) {
     archive: (id: string, archived: boolean) => change(sessionPath(id) + "/archive", "PUT", { archived }),
     sharing: () => request<ShareInfo>("/sharing"),
     manageMember: (Action:string, Member:Member) => post<LinkCode>("/sharing",{Action,Member}),
+    memberLink: ({ ID, Revision }: Member) => post<LinkCode>("/sharing", { Action: "reinvite", Member: { ID, Revision } }),
     memberHome: () => request<SharedHome>("/shared"),
     memberEvents: (id:string) => request<(TimelineEvent & {canApprove?:boolean})[]>("/shared/"+encodeURIComponent(id)),
     memberAction: (body:object) => post<{id:string}|undefined>("/shared",body),
     me: (signal?: AbortSignal) => request<Profile>("/me", { signal }),
     login: (credential: string) => post<Profile>("/login", { token: credential }),
+    pairRecipient: (code: string, signal: AbortSignal) => post<{ role: "owner" | "member"; name?: string }>("/pair/recipient", { code }, signal),
     pair: (code: string, client: "web" | NativeClient) => post<Profile & { token?: string }>("/pair", { code, client }),
     logout: () => post<void>("/logout"),
     browserHandoff: (signal?: AbortSignal) => post<{ origin: string; code: string }>("/hub-pair/browser-link", undefined, signal),

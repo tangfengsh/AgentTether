@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { label } from "./i18n";
 
+import { apiFor } from "./api";
 import type { PairLink } from "./links";
 import { LanguageSelector } from "./LanguageSelector";
 import { windowsDesktop } from "./platform";
@@ -10,7 +11,7 @@ import { Action, Chip, colors, common, Field, Notice } from "./ui";
 
 export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, onLogin, onCancel, busy, error }: {
   pending: PairLink | null;
-  pendingWeb: boolean;
+  pendingWeb: string | null;
   mobileWeb: boolean;
   onURL: (url: string) => void;
   onPair: () => void;
@@ -24,6 +25,19 @@ export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, o
   const [scan, setScan] = useState(false);
   const [password, setPassword] = useState(false);
   const desktop = windowsDesktop && Platform.OS === "web";
+  const code = pending?.code ?? pendingWeb;
+  const origin = pending?.origin ?? (Platform.OS === "web" ? window.location.origin : "");
+  const [recipient, setRecipient] = useState<{ code: string; origin: string; name?: string }>();
+  useEffect(() => {
+    if (!code || !origin) return;
+    const controller = new AbortController();
+    apiFor({ origin }).pairRecipient(code, controller.signal).then((result) => {
+      if (!controller.signal.aborted && (result.role === "owner" || (result.role === "member" && result.name))) {
+        setRecipient({ code, origin, name: result.name });
+      }
+    }).catch(() => {}); // Older Hubs issue codes without a preview endpoint.
+    return () => controller.abort();
+  }, [code, origin]);
   const receive = (url: string) => {
     setScan(false);
     onURL(url);
@@ -41,7 +55,10 @@ export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, o
         <View style={common.card}>
           {pending || pendingWeb ? <>
             <Text accessibilityRole="header" style={common.section}>{label("确认连接 Hub")}</Text>
-            <Text selectable style={common.code}>{pending?.origin ?? (Platform.OS === "web" ? window.location.origin : "")}</Text>
+            <Text selectable style={common.code}>{origin}</Text>
+            {recipient && recipient.code === code && recipient.origin === origin && <Text style={common.label}>
+              {recipient.name ? label("以成员「{name}」登录", { name: recipient.name }) : label("以 Hub 所有者身份登录")}
+            </Text>}
             <View style={common.row}>
               <Action label={label("确认登录")} kind="primary" onPress={onPair} disabled={busy} />
               <Action label={label("取消")} onPress={onCancel} disabled={busy} />

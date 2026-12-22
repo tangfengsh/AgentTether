@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 import {
   APIError,
@@ -14,6 +14,7 @@ import {
   type TimelineEvent,
 } from "./api";
 import { pairURL, webPairURL } from "./links";
+import { label } from "./i18n";
 import {
   copyText,
   notificationRegistration,
@@ -21,7 +22,7 @@ import {
   readNotificationPreference,
   saveNotificationPreference,
 } from "./platform";
-import { Action, common, Dialog, Field, Notice } from "./ui";
+import { Action, colors, common, Dialog, Field, Notice } from "./ui";
 
 const blank: Member = {
   ID: "",
@@ -63,10 +64,54 @@ const rights: [string, string][] = [
 function toggle(list: string[], v: string) {
   return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
 }
+
+function PermissionOption({ title, checked, restrict, onPress }: {
+  title: string;
+  checked: boolean;
+  restrict?: boolean;
+  onPress: () => void;
+}) {
+  const color = restrict ? colors.danger : colors.accent;
+  const name = restrict ? "禁用 " + title : title;
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityLabel={name}
+      accessibilityState={{ checked }}
+      aria-checked={checked}
+      onPress={onPress}
+      style={({ pressed }) => [
+        permissions.option,
+        checked && { borderColor: color, backgroundColor: restrict ? colors.redWash : colors.greenWash },
+        pressed && { opacity: 0.78 },
+      ]}
+    >
+      <View style={[permissions.box, checked && { backgroundColor: color, borderColor: color }]}>
+        {checked && <Text accessible={false} style={permissions.tick}>✓</Text>}
+      </View>
+      <Text textBreakStrategy="balanced" style={[common.label, permissions.name]}>{name}</Text>
+    </Pressable>
+  );
+}
+
+const permissions = StyleSheet.create({
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  option: {
+    flexBasis: 148, flexGrow: 1, flexShrink: 1, minHeight: 44, flexDirection: "row", alignItems: "center",
+    gap: 6, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: colors.line,
+  },
+  box: {
+    width: 18, height: 18, borderWidth: 1, borderColor: colors.subtle, borderRadius: 5,
+    alignItems: "center", justifyContent: "center",
+  },
+  tick: { color: colors.ink, fontWeight: "700", fontSize: 14, lineHeight: 16 },
+  name: { flex: 1, lineHeight: 20, ...(Platform.OS === "web" && { textWrap: "balance" }) },
+});
+
 export function Sharing({ api, close }: { api: API; close: () => void }) {
   const [data, setData] = useState<ShareInfo>();
   const [m, set] = useState<Member>();
-  const [invite, setInvite] = useState<LinkCode>();
+  const [invite, setInvite] = useState<LinkCode & { recipient: string }>();
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const [remove, confirm] = useState("");
@@ -97,7 +142,7 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
       set(undefined);
       confirm("");
       copy(false);
-      if (result.code) setInvite(result);
+      if (result.code) setInvite({ ...result, recipient: user.Name });
       setData(await api.sharing());
     } catch (e) {
       fail(errorMessage(e));
@@ -121,6 +166,7 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
       {!!error && <Notice danger message={error} />}
       {invite ? (
         <View style={common.block}>
+          <Text style={common.label}>{label("配对用户")} · {invite.recipient}</Text>
           <Notice message="邀请仅可使用一次，10 分钟内有效。请通过私密渠道发送。" />
           <View style={{ alignSelf: "center", padding: 12, backgroundColor: "white" }}>
             <QRCode value={webPairURL(invite)} size={180} />
@@ -201,13 +247,12 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
                 </View>
               ))}
           <Text style={common.label}>成员权限</Text>
-          <View style={common.row}>
+          <View style={permissions.grid}>
             {rights.map(([k, title]) => (
-              <Action
+              <PermissionOption
                 key={k}
-                compact
-                label={title}
-                selected={g.Rights.includes(k)}
+                title={title}
+                checked={g.Rights.includes(k)}
                 onPress={() => grant({ Rights: toggle(g.Rights, k) })}
               />
             ))}
@@ -237,26 +282,26 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
             .filter((d) => g.All || g.Devices.includes(d.id))
             .map((d) => {
               const blocked = g.Blocked?.[d.id] ?? [];
-              const keys = [...g.Rights, "localGit", "localSkills"];
+              const options = rights.filter(([key]) => g.Rights.includes(key));
+              for (const key of g.Rights) {
+                if (!options.some(([id]) => id === key)) options.push([key, key]);
+              }
+              options.push(["localGit", "本机远端 Git"], ["localSkills", "本机 Skills"]);
               return (
                 <View key={d.id} style={common.block}>
                   <Action
-                    compact
                     label={d.name + " · " + (blocked.length ? "禁用 " + blocked.length + " 项" : "继承成员权限")}
                     selected={advanced === d.id}
                     onPress={() => details(advanced === d.id ? "" : d.id)}
                   />
                   {advanced === d.id && (
-                    <View style={common.row}>
-                      {keys.map((k) => (
-                        <Action
+                    <View style={permissions.grid}>
+                      {options.map(([k, title]) => (
+                        <PermissionOption
                           key={k}
-                          compact
-                          label={
-                            "禁用" +
-                            (k === "localGit" ? "本机远端 Git" : k === "localSkills" ? "本机 Skills" : rightsNames(k))
-                          }
-                          selected={blocked.includes(k)}
+                          restrict
+                          title={title}
+                          checked={blocked.includes(k)}
                           onPress={() => grant({ Blocked: { ...g.Blocked, [d.id]: toggle(blocked, k) } })}
                         />
                       ))}
@@ -312,7 +357,7 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
               </Text>
               <View style={common.row}>
                 <Action compact label="编辑授权" onPress={() => edit(u)} />
-                <Action compact label="再次邀请" disabled={busy || u.Disabled} onPress={() => void run("reinvite", u)} />
+                <Action compact label="再次邀请" disabled={busy || u.Disabled || (u.Until > 0 && u.Until <= Date.now())} onPress={() => void run("reinvite", u)} />
                 <Action
                   compact
                   label={u.Disabled ? "恢复" : "停用"}
@@ -602,7 +647,6 @@ export function MemberDashboard({
                         .filter((k) => ["pull", "commit", "push", "pr"].includes(k))
                         .map((k) => (
                           <Action
-                            compact
                             key={k}
                             label={rightsNames(k)}
                             selected={options.includes(k)}
