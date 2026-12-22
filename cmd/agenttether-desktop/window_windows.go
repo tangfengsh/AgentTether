@@ -55,6 +55,7 @@ type message struct {
 type windowRect struct{ Left, Top, Right, Bottom int32 }
 
 type hubWindow struct {
+	switcher         hubSwitcher
 	hwnd             uintptr
 	voiceToken       string
 	icon             uintptr
@@ -118,6 +119,9 @@ func showHub(origin string, pinned *x509.Certificate, check *os.File) error {
 	app.loadAppearance()
 	if err := app.create(); err != nil {
 		return err
+	}
+	if app.pairPath != "" {
+		app.initSwitcher()
 	}
 	app.applyAppearance()
 	defer func() {
@@ -216,6 +220,15 @@ func (w *hubWindow) create() error {
 
 func (w *hubWindow) windowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
+	case 0x117: // WM_INITMENUPOPUP
+		if wParam != 0 && wParam == w.switcher.menu {
+			w.populateSwitcher()
+			return 0
+		}
+	case 0x111: // WM_COMMAND
+		if lParam == 0 && w.switchCommand(wParam) {
+			return 0
+		}
 	case wmEraseBackground:
 		return w.paintBackground(hwnd, wParam)
 	case wmSettingChange, wmThemeChanged:

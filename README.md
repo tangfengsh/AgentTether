@@ -133,6 +133,8 @@ Under **Settings → Sharing and users**, invite a trusted member to the whole H
 
 ## Windows desktop console
 
+In the Windows app, use the **切换 Hub** (Switch Hub) menu at the top of the window. The address from `hub-url.txt` stays first. Add another Hub through **Settings → My Hubs**. Clearing recent addresses does not sign you out.
+
 The portable desktop app embeds the Hub console using Microsoft WebView2
 Runtime. It stores its Hub login in the app's own WebView2 data directory.
 Owners and shared members can open **Settings → Desktop app** to check for

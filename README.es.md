@@ -60,6 +60,8 @@ Cada tarea usa una copia de Git independiente. Por defecto usa las credenciales 
 
 ## Consola de escritorio para Windows
 
+En Windows, usa **切换 Hub** (Cambiar de Hub) en la parte superior de la ventana. La dirección de `hub-url.txt` siempre aparece primero. Añade otras desde **Configuración → Mis Hubs**. Borrar el historial no cierra la sesión.
+
 Extrae `AgentTether-Windows-BUILD.zip` en la carpeta que prefieras. Abre `AgentTether.exe` en equipos Intel o AMD x64 y `AgentTether-arm64.exe` en equipos ARM64. Mantén `hub-url.txt` junto al ejecutable y escribe en él la dirección HTTPS de tu Hub. Tras iniciar sesión, selecciona el nombre del espacio en la parte superior derecha para cambiarlo o administrarlo. Conserva `hub-url.txt` al actualizar. [Cómo compilar el paquete (en inglés)](README.md#windows-desktop-console)
 
 Tanto el propietario como los miembros pueden actualizar el cliente de Windows desde **Configuración → Aplicación de escritorio**. Si no hay un canal configurado, descarga el paquete desde el Hub, cierra la aplicación y sustituye solo el ejecutable. Conserva `hub-url.txt` y el certificado. [Publicación automática en el Hub](README.md#rolling-beta)

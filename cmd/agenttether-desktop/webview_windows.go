@@ -120,6 +120,9 @@ func (w *hubWindow) controllerReady(status webviewloader.HRESULT, controller *co
 		(` + voiceScript + `)(` + strconv.Quote(w.voiceToken) + `);
 		Object.defineProperty(window, "AgentTetherDesktopVersion", {value: ` + strconv.Quote(desktopVersion) + `});
 		Object.defineProperty(window, "AgentTetherDesktopNotifications", {value: ` + strconv.FormatBool(w.notifications.path != "") + `});
+		document.addEventListener("DOMContentLoaded", () => {
+			if (document.title === "AgentTether") window.chrome.webview.postMessage({kind:"desktop-hub-visit"});
+		}, {once:true});
 		window.AgentTetherShellAppearance = ` + string(appearance) + `;
 	}`)
 	if err := method(w.view, webviewAddStartupScript).call(uintptr(unsafe.Pointer(w.view)), uintptr(unsafe.Pointer(script)), startup.Ref()); err != nil {
@@ -176,7 +179,7 @@ func (w *hubWindow) trustsWebOrigin(source string) bool {
 
 func (w *hubWindow) rememberPair(args *comObject) {
 	source := webOrigin(readCOMString(args, webMessageSource))
-	if !w.trustsWebOrigin(source) {
+	if source == "" {
 		return
 	}
 	var message struct {
@@ -187,6 +190,14 @@ func (w *hubWindow) rememberPair(args *comObject) {
 		Preference string `json:"preference"`
 	}
 	if json.Unmarshal([]byte(readCOMString(args, webMessageJSON)), &message) != nil {
+		return
+	}
+	// Unpaired sites can only record their own top-level HTTPS origin.
+	if message.Kind == "desktop-hub-visit" && w.view != nil && source == webOrigin(readCOMString(w.view, webviewGetSource)) {
+		w.rememberOrigin(source, false)
+		return
+	}
+	if !w.trustsWebOrigin(source) {
 		return
 	}
 	switch message.Kind {

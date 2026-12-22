@@ -60,6 +60,8 @@ Hub 소유자는 해당 Hub의 모든 대화를 보고 멤버별 작업 통계�
 
 ## Windows 데스크톱 버전
 
+Windows 창 상단의 **切换 Hub** 메뉴에서 시작 Hub와 최근 방문한 Hub를 전환합니다. `hub-url.txt`의 주소가 항상 맨 위에 표시됩니다. **설정 → 내 Hub**에서 새 주소를 추가하세요. 방문 기록을 지워도 로그아웃되지 않습니다.
+
 `AgentTether-Windows-BUILD.zip`의 압축을 원하는 폴더에 풉니다. Intel 또는 AMD x64 PC에서는 `AgentTether.exe`, ARM64 PC에서는 `AgentTether-arm64.exe`를 실행합니다. 실행 파일 옆의 `hub-url.txt`에 Hub의 HTTPS 주소를 입력합니다. 로그인 후 오른쪽 위의 공간 이름에서 공간을 전환하거나 관리할 수 있습니다. 업데이트할 때는 기존 `hub-url.txt`를 유지하세요. [빌드 방법 (영어)](README.md#windows-desktop-console)
 
 소유자와 공유 멤버 모두 설정 → 데스크톱 앱에서 Windows 클라이언트를 업데이트할 수 있습니다. 업데이트 채널이 설정되지 않은 경우 Hub에서 패키지를 다운로드하고 앱을 종료한 뒤 실행 파일만 교체하세요. `hub-url.txt`와 인증서는 유지하세요. [Hub에 자동 게시](README.md#rolling-beta)
