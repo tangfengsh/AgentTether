@@ -32,6 +32,8 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 元の会話の質問カードからも直接回答できます。Codex が受信を確認すると、カードに回答済みと表示されます。
 
+元のターンに接続できず、回答が未送信と確認された場合は、内容を確認して送信を予約できます。最大 15 分間待ち、ターン終了後に同じ会話へ通常のメッセージとして送信します。すでに終了している場合は、カードから空の返信欄に入力して自分で送信できます。
+
 ## Claude Code の質問に回答する
 
 Hub と Worker を更新し、スマートフォンで **質問を表示** を選びます。AgentTether から開始したタスクはそのまま回答できます。手動で開く端末では、[設定手順](README.md#answer-claude-code-questions)に従って `claude-hooks` を有効にすると、元のターンに回答が届きます。

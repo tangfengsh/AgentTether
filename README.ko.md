@@ -32,6 +32,8 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 원래 대화의 질문 카드에서도 바로 답할 수 있습니다. Codex가 수신을 확인하면 카드에 답변 완료로 표시됩니다.
 
+원래 턴에 연결할 수 없고 답변이 전송되지 않았음이 확인되면 내용을 검토한 후 전송을 예약할 수 있습니다. 최대 15분 동안 기다렸다가 턴이 끝나면 같은 대화에 일반 메시지로 보냅니다. 이미 끝난 경우 카드에서 빈 답장란을 채운 뒤 직접 보낼 수 있습니다.
+
 ## Claude Code 질문에 답하기
 
 Hub와 Worker를 업데이트한 뒤 휴대폰에서 **질문 보기** 를 선택하세요. AgentTether에서 시작한 작업에는 바로 답할 수 있습니다. 직접 여는 터미널에서는 [설정 안내](README.md#answer-claude-code-questions)에 따라 `claude-hooks` 를 활성화하면 원래 턴으로 답변이 전달됩니다.

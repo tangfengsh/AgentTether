@@ -32,6 +32,8 @@ En el teléfono o el ordenador, abre **Approvals** o elige **View question** en 
 
 También puedes responder en la tarjeta de la conversación original. La pregunta se marca como respondida cuando Codex confirma la recepción.
 
+Si no se puede acceder al turno original y se confirma que la respuesta no se envió, puedes revisarla y ponerla en cola. Se espera hasta 15 minutos a que termine el turno para enviarla como mensaje normal en la misma conversación. Si ya terminó, puedes copiar la respuesta desde la tarjeta al cuadro vacío y enviarla manualmente.
+
 ## Responder a las preguntas de Claude Code
 
 Actualiza el Hub y el Worker y pulsa **View question** en el móvil. Las tareas iniciadas desde AgentTether permiten responder directamente. Para recibir respuestas en el turno original de una terminal que abras manualmente, configura `claude-hooks` según la [guía técnica](README.md#answer-claude-code-questions).

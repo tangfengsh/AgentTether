@@ -871,6 +871,8 @@ On your phone or desktop, open **Approvals** or choose **View question** in the 
 
 You can also answer directly on the question card in the original conversation. It shows **Answered** once Codex confirms receipt.
 
+If Codex cannot reach the original turn and confirms nothing was sent, you can review and queue the answer as a regular message in the same conversation. It waits up to 15 minutes for the turn to finish. If the turn has already ended, fill the empty reply box from the card and send it yourself.
+
 ### Answer Claude Code questions
 
 Update the Hub and Worker, then choose **View question** on your phone or desktop. For a task started from **New task**, select the options or enter custom answers and choose **Submit answer**.

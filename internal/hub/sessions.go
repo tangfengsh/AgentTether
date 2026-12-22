@@ -507,7 +507,9 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 		FROM observed_approvals a LEFT JOIN desktop_approval_options o ON o.session_id=a.session_id AND o.approval_id=a.id
 		LEFT JOIN desktop_decisions q ON q.session_id=a.session_id AND q.approval_id=a.id
 		JOIN observed_sessions s ON s.id=a.session_id JOIN devices d ON d.id=s.device_id`+claudeQuestionJoin+`
-		WHERE a.expires_at>? AND d.revoked=0 AND (a.tool<>? OR NOT EXISTS (
+		WHERE a.expires_at>? AND d.revoked=0
+		AND NOT EXISTS (SELECT 1 FROM session_replies r WHERE r.id='`+codexFollowupPrefix+`'||a.id AND r.session_id=a.session_id AND r.state IN ('queued','sending','received') AND r.expires_at>?3)
+		AND (a.tool<>? OR NOT EXISTS (
 			SELECT 1 FROM observed_approvals other WHERE other.session_id=a.session_id AND other.tool<>a.tool AND other.tool<>?5 AND other.expires_at>?
 		)) AND (?9='' OR `+deviceSpaceSQL("d.id")+`=?9)`, protocol.DesktopApprovalTool, protocol.DesktopCommandApprovalTool, now, protocol.ClaudeQuestionTool, protocol.CodexQuestionTool, now, protocol.DesktopApprovalTool, now, space)
 	if err != nil {
@@ -810,6 +812,11 @@ func applyObservedEvent(ctx context.Context, tx *sql.Tx, device string, e protoc
 			}
 		}
 	case "turn_completed", "interrupted", "session_ended", "local_approval_resolved", "local_turn_resolved":
+		if e.Kind == "local_approval_resolved" && e.Tool == protocol.CodexQuestionTool && e.ApprovalID != "" {
+			if err := cancelCodexFollowup(ctx, tx, id, e.ApprovalID); err != nil {
+				return err
+			}
+		}
 		deleted, err := tx.ExecContext(ctx, `DELETE FROM observed_approvals WHERE session_id=?
 			AND expires_at<=CASE WHEN tool IN (?,?) THEN ? ELSE ? END
 			AND (?='session_ended' OR ?='' OR turn_id=?)

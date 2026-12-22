@@ -306,6 +306,16 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
     }
     return results;
   }, [events]);
+  const followups = useMemo(() => {
+    const sent = new Map<string, string>();
+    for (const event of events) {
+      if (!event.controlId?.startsWith("qnext-")) continue;
+      const stage = eventReplyStage(event);
+      if (stage) sent.set(event.controlId.slice(6), stage);
+      else if (event.kind === "user_reply") sent.set(event.controlId.slice(6), "queued");
+    }
+    return sent;
+  }, [events]);
   const { messages, receipts } = useMemo(() => {
     const messages = new Set<string>();
     const receipts = new Map<string, TimelineEvent>();
@@ -335,12 +345,14 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
     if ("tools" in entry) return <ToolActivity key={entry.seq} events={entry.tools} />;
     if (entry.questions?.length) {
       const resolved = entry.approvalId ? questionResults.get(entry.approvalId) : undefined;
+      const followup = entry.approvalId && followups.get(entry.approvalId);
       const card = resolved === undefined && entry.tool === codexQuestionTool && entry.approvalId
         ? questionCards?.get(entry.approvalId) : null;
       if (card) return <View key={entry.seq} testID="codex-question-history">{card}</View>;
       return <View key={entry.seq} style={common.card} testID={entry.tool === codexQuestionTool ? "codex-question-history" : "claude-question-history"}>
         <View style={common.row}>
           <Text style={common.label}>{label(entry.tool === codexQuestionTool ? "Codex 提问" : "Claude Code 提问")}</Text>
+          {followup && resolved === undefined && <Chip tone="neutral">{label(followup === "queued" ? "已排队到下一回合" : "已转为普通回复，请查看发送记录")}</Chip>}
           {resolved !== undefined && <Chip tone={resolved ? "good" : "neutral"}>{resolved ? label("已回答") : label("已结束")}</Chip>}
         </View>
         <ClaudeQuestions questions={entry.questions} />
@@ -348,7 +360,7 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
     }
     if ((entry.tool === "AskUserQuestion" || entry.tool === codexQuestionTool) && (entry.kind === "approval_closed" || entry.kind === "local_approval_resolved")) return null;
     if (entry.tool === codexQuestionTool && entry.kind === "desktop_approval_result") {
-      if (entry.success || (entry.approvalId && (questionResults.has(entry.approvalId) || questionCards?.has(entry.approvalId)))) return null;
+      if (entry.success || (entry.approvalId && (questionResults.has(entry.approvalId) || followups.has(entry.approvalId) || questionCards?.has(entry.approvalId)))) return null;
       return <Text key={entry.seq} style={common.muted}>{label(entry.text || "Codex 未确认回答，请检查原回合或稍后重试")}</Text>;
     }
     if (entry.tool === "AskUserQuestion" && entry.kind === "desktop_approval_result") {

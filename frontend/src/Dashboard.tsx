@@ -1204,7 +1204,44 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
       change: (drafts: Answer[]) => setAnswerDrafts((old) => ({ ...old, [key]: drafts })),
     } : undefined;
     return <ApprovalCard key={key} api={api} approval={item} devices={devices} control={control}
+      allowFollowup={!!canReply && running && !awaitingReply && !replyNeedsUpdate}
+      onFollowup={() => { setQuestionId(undefined); closeQuestions(id, new Set([item.id])); }}
       inline={inline} shared={shared} deliveryError={questionReceipts.get(item.id)?.text} onAnswerQueued={onAnswerQueued} />;
+  }
+  const questionCards = new Map(questions.filter((q) => q.tool === codexQuestionTool && q.remoteDecision)
+    .map((q) => [q.id, questionCard(q, true)] as const));
+  // An answer rejected before delivery cannot be steered after its turn ends.
+  // Offer a draft only for the latest turn. Never replay an old decision.
+  if (canReply && session?.status === "idle" && !awaitingReply && !questions.length && !replyNeedsUpdate) {
+    let completed = "";
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!;
+      if (["running", "user_message", "user_reply"].includes(event.kind)) break;
+      if (event.kind === "turn_completed") {
+        if (completed) break;
+        completed = event.turnId ?? "";
+      }
+      if (!completed || event.turnId !== completed || event.tool !== codexQuestionTool ||
+          event.kind !== "approval" || !event.approvalId || event.questions?.length !== 1) continue;
+      const receipt = questionReceipts.get(event.approvalId);
+      if (receipt?.kind !== "desktop_approval_result" || receipt.success || !receipt.text?.endsWith("回答尚未发送")) continue;
+      const key = JSON.stringify([id, event.approvalId, event.questions]);
+      const question = event.questions[0]!.question;
+      const occupied = !!text || !!draft.length;
+      questionCards.set(event.approvalId, <View key={key} style={common.card} testID="codex-answer-followup">
+        <Text style={common.label}>{label("原回合已结束，回答未发送")}</Text>
+        <Text style={common.muted}>{label(occupied ? "请先处理输入框中的草稿" : "可将问题和回答填入输入框，核对后发送到原会话的新回合。")}</Text>
+        <ClaudeQuestions questions={event.questions} shared={{
+          drafts: answerDrafts[key] ?? [{ text: "", choices: [] }],
+          change: (drafts) => setAnswerDrafts((old) => ({ ...old, [key]: drafts })),
+        }} disabled={!composerReady || occupied} submitLabel={label("填入回复框")} submit={([answer]) => {
+          if (!answer) return;
+          const message = followupText(question, answer);
+          if (message.length > composerTextLimit) return setReplyError(label("问题和回答过长，请缩短后再试"));
+          if (composerReady && !occupied) setText(message);
+        }} />
+      </View>);
+    }
   }
   const pendingQuestion = questions[0];
   const openQuestion = questions.find((item) => item.id === questionId && item.questions?.length);
@@ -1716,8 +1753,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
           {switchHub && <HubSwitchAction title={switchLabel} onSwitch={switchHub} />}
         </View> : <Empty text={timeline.loaded ? label("还没有会话消息。") : label("正在加载最近消息…")} />)}
         <Conversation api={api} sessionId={id} agent={session?.agent} events={groups} approvalId={approvalId} sendRecords={sendRecords} queuedLabel={queuedLabel}
-          questionCards={new Map(questions.filter((q) => q.tool === codexQuestionTool && q.remoteDecision)
-            .map((q) => [q.id, questionCard(q, true)]))}
+          questionCards={questionCards}
           recover={(event, stage, detail) =>
             recoveryActions(event.controlId ?? String(event.seq), event.text ?? "", stage, event.attachments ?? [], detail)} />
         {session?.agent === "codex" && <SessionSubagents api={api} sessionId={id} active={active && detailTab === "chat"}
@@ -1883,13 +1919,19 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   );
 }
 
+function followupText(question: string, answer: string) {
+  return label("关于「{p0}」，我的回答是「{p1}」。", { p0: question, p1: answer });
+}
+
 function questionStatus(item: Approval) {
   if (item.tool !== codexQuestionTool) return "待回答";
   if (item.decisionState === "failed") return "回答未确认";
   return item.decisionState ? "待确认" : "待回答";
 }
 
-function ApprovalCard({ api, approval, devices, open, highlighted, control, onAnswerQueued, inline, shared, deliveryError }: {
+function ApprovalCard({ api, approval, devices, open, highlighted, control, onAnswerQueued, inline, shared, deliveryError, allowFollowup, onFollowup }: {
+  allowFollowup?: boolean;
+  onFollowup?: () => void;
   deliveryError?: string;
   inline?: boolean;
   shared?: React.ComponentProps<typeof ClaudeQuestions>["shared"];
@@ -1899,6 +1941,7 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [queued, setQueued] = useState(false);
+  const [reviewAnswer, setReviewAnswer] = useState("");
   const priorDecision = approval.decisionState;
   const [failure, setFailure] = useState("");
   const place = position(devices, approval.deviceId, approval.projectId);
@@ -1910,6 +1953,29 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
     const handoffTurn = manualClaude && canAnswer ? approval.claudeHandoffTurnId : undefined;
     const failed = (codex || manualClaude) && priorDecision === "failed";
     const sending = !failed && (queued || !!priorDecision);
+    const fallback = codex && failed && canAnswer && allowFollowup && approval.source === "manual" &&
+      deliveryError === "当前 Codex 服务未连接提问的原回合，回答尚未发送";
+    const draft = shared?.drafts[0];
+    const selected = draft?.text.trim() || draft?.choices.join(", ") || "";
+    const reviewing = fallback && !!selected && selected === reviewAnswer;
+    const queueFollowup = async () => {
+      if (!reviewing || busy || sending) return;
+      const message = followupText(approval.questions![0]!.question, selected);
+      if (message.length > composerTextLimit) return setFailure(label("问题和回答过长，请缩短后再试"));
+      setBusy(true);
+      setFailure("");
+      try {
+        const receipt = await api.reply(approval.sessionId, "qnext-" + approval.id, message, [], "", undefined, false, "");
+        if (!["queued", "waiting_terminal", "sending", "received", "accepted", "completed"].includes(receipt.state)) {
+          return setFailure(receipt.detail || label("已转为普通回复，请查看发送记录"));
+        }
+        onFollowup?.();
+      } catch (err) {
+        setFailure(errorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+    };
     const answer = async (answers: string[]) => {
       const first = answers[0];
       if (!first || !canAnswer || busy || sending) return;
@@ -1938,11 +2004,20 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
           : codex ? "请在 Codex 中回答" : "仅供查看")}</Chip>
       </View>
       {manualClaude && !canAnswer && !sending && <Notice message={label("这个问题暂时只能在原终端回答。下次可通过「派活」启动 Claude Code，在这里回答。")} />}
-      <ClaudeQuestions shared={shared} key={JSON.stringify([canAnswer, handoffTurn, approval.questions])} questions={approval.questions}
+      <ClaudeQuestions shared={shared} submitLabel={fallback ? label("重试原回合") : undefined} key={JSON.stringify([canAnswer, handoffTurn, approval.questions])} questions={approval.questions}
         handoff={!!handoffTurn} submit={canAnswer ? (answers) => void answer(answers) : undefined}
         disabled={busy || sending} />
+      {fallback && <View style={{ gap: 6 }}>
+        <Text style={common.muted}>{label("当前回合无法接收回答。可以等它结束后，在同一会话发送新消息，最多排队 15 分钟。")}</Text>
+        {reviewing && <Text selectable style={common.label}>{followupText(approval.questions[0]!.question, selected)}</Text>}
+        <View style={common.row}>
+          {reviewing && <Action label={label("取消")} disabled={busy} onPress={() => setReviewAnswer("")} />}
+          <Action label={label(reviewing ? "确认排队发送" : "排队到下一回合")} kind="primary" disabled={!selected || busy}
+            onPress={() => reviewing ? void queueFollowup() : setReviewAnswer(selected)} />
+        </View>
+      </View>}
       {!!failure && <Notice message={failure} danger />}
-      {failed && !failure && !busy && <Notice message={label(codex ? deliveryError || "Codex 未确认回答，请检查原回合或稍后重试"
+      {failed && !fallback && !failure && !busy && <Notice message={label(codex ? deliveryError || "Codex 未确认回答，请检查原回合或稍后重试"
         : "Claude Code 未确认回答，请检查原会话后再试。")} danger />}
       {sending && <Text style={common.muted}>{label("已提交，等待原会话接收")}</Text>}
       {open && <View style={common.row}><Action label={label("打开对应会话")} onPress={open} /></View>}

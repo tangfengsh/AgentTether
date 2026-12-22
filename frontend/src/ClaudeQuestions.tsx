@@ -7,7 +7,8 @@ import { Action, Field, colors, common } from "./ui";
 
 export type Answer = { choices: string[]; text: string };
 
-export function ClaudeQuestions({ questions, submit, disabled = false, handoff = false, shared }: {
+export function ClaudeQuestions({ questions, submit, submitLabel, disabled = false, handoff = false, shared }: {
+  submitLabel?: string;
   shared?: { drafts: Answer[]; change: (drafts: Answer[]) => void };
   questions: Question[]; submit?: (answers: string[]) => void; disabled?: boolean; handoff?: boolean;
 }) {
@@ -68,7 +69,7 @@ export function ClaudeQuestions({ questions, submit, disabled = false, handoff =
         onChangeText={(text) => edit(index, (draft) => ({ text, choices: text ? [] : draft.choices }))} />}
     </View>)}
     {!!submit && <View style={styles.actions}>
-      <Action kind="primary" label={label(handoff ? "核对回答" : "提交回答")} disabled={disabled || !answers.every(Boolean)}
+      <Action kind="primary" label={submitLabel ?? label(handoff ? "核对回答" : "提交回答")} disabled={disabled || !answers.every(Boolean)}
         onPress={() => handoff ? setReview(true) : submit(answers)} />
     </View>}
   </View>;

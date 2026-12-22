@@ -254,6 +254,18 @@ func (s *Server) createSessionReply(w http.ResponseWriter, r *http.Request) {
 	if input.Durable && !input.SteerOnly {
 		ttl = 24 * time.Hour
 	}
+	if approval, followup := strings.CutPrefix(input.ID, codexFollowupPrefix); followup {
+		ok, err := failedCodexQuestion(ctx, tx, sessionID, approval, now.UnixMilli())
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if !ok || agent != protocol.AgentCodex || status != "running" || !input.Durable || input.SteerOnly || input.Model != "" || len(input.Attachments) != 0 {
+			fail(w, http.StatusConflict, "问题已处理、已过期或回答方式有变，请重新核对原会话。")
+			return
+		}
+		ttl = 15 * time.Minute
+	}
 	expiry = now.Add(ttl).UnixMilli()
 	if _, err := tx.ExecContext(ctx, "INSERT INTO session_replies(id,session_id,project_id,issuer_id,body,state,expires_at) VALUES(?,?,?,?,?,'queued',?)",
 		input.ID, sessionID, project, issuer, input.Text, expiry); err != nil {

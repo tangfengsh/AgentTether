@@ -32,6 +32,8 @@ sudo apt install "./AgentTether-Start-Ubuntu-$(dpkg --print-architecture)-BUILD.
 
 也可以直接在原對話的問題卡片上回答。Codex 確認收到後，卡片會顯示 **已回答**。
 
+若無法連線到原回合，且已確認回答未送出，可核對內容後確認排隊。系統最多等候 15 分鐘，原回合結束後會在同一對話送出一般訊息。若原回合已結束，可從卡片填入空白回覆欄，再自行送出。
+
 ## 回答 Claude Code 的問題
 
 更新 Hub 和 Worker 後，在手機點選 **檢視問題**。透過派送任務啟動的 Claude Code 可直接作答。手動開啟的終端機可依[原生問答設定](README.md#answer-claude-code-questions)啟用 `claude-hooks`，在原回合接收回答。

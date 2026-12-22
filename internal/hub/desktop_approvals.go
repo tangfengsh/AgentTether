@@ -73,6 +73,17 @@ func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 	issuer := currentApp(r).ID
 	var res sql.Result
 	if answering {
+		if !claude {
+			var queued bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_replies WHERE id=? AND session_id=? AND state IN ('queued','sending','received') AND expires_at>?)`, codexFollowupPrefix+approvalID, sessionID, now).Scan(&queued); err != nil {
+				internalError(w, err)
+				return
+			}
+			if queued {
+				fail(w, http.StatusConflict, "上一条回复正在等待接收")
+				return
+			}
+		}
 		// A question can never authorize a command. Only an explicit retry of a
 		// failed delivery can replace a previously submitted answer.
 		tool := protocol.CodexQuestionTool

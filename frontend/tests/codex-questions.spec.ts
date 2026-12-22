@@ -97,3 +97,64 @@ for (const mobile of [true, false]) {
     await expect(page.getByTestId("inline-question")).toHaveCount(0);
   });
 }
+
+for (const mobile of [true, false]) {
+  for (const ended of [true, false]) {
+    test(`Codex detached turn on ${mobile ? "mobile" : "desktop"}: ${ended ? "draft after completion" : "explicit follow-up"}`, async ({ page }) => {
+      if (mobile) await page.setViewportSize({ width: 390, height: 844 });
+      const origin = "https://questions.example.test";
+      const id = "s-" + "b".repeat(43);
+      const path = "/v1/app/sessions/" + id;
+      const session = { id, deviceId: "pc", projectId: "project", reference: id, source: "manual", agent: "codex",
+        title: "原会话", status: ended ? "idle" : "running", updatedAt: Date.now(), online: true, canReply: true };
+      const question = { tool: "request_user_input_async", questions: [{ question: "范围？", options: [{ label: "本地" }] }] };
+      const events = [
+        { ...question, seq: 1, turnId: "turn", kind: "approval", approvalId: "q" },
+        { seq: 2, tool: question.tool, kind: "desktop_approval_result", approvalId: "q", text: "当前 Codex 服务未连接提问的原回合，回答尚未发送" },
+        ...(ended ? [{ seq: 3, kind: "turn_completed", turnId: "turn" }] : []),
+      ].map((e) => ({ ...e, createdAt: Date.now() }));
+      const data: Record<string, unknown> = {
+        "/v1/app/me": { client: "web", pushProviders: [], replyScope: "test" },
+        "/v1/app/devices": [{ id: "pc", name: "Windows", online: true, projects: [] }],
+        "/v1/app/approvals": ended ? [] : [{ ...question, id: "q", sessionId: id, deviceId: "pc", projectId: "project",
+          source: "manual", expiresAt: Date.now() + 600000, remoteDecision: true, decisionState: "failed" }],
+        "/v1/app/spaces": { items: [{ id: defaultSpaceId, name: "默认空间" }], selectedId: defaultSpaceId, editable: false },
+        "/v1/app/sessions": [session], [path]: session, [path + "/timeline"]: { events, through: events.length },
+      };
+      const posts: unknown[] = [];
+      await page.route(origin + "/**", (route) => {
+        const { pathname } = new URL(route.request().url());
+        if (pathname.endsWith("/decision") || pathname.endsWith("/replies")) {
+          posts.push([pathname, route.request().postDataJSON()]);
+          data["/v1/app/approvals"] = [];
+          return route.fulfill({ status: 202, json: { id: "qnext-q", state: "queued" } });
+        }
+        if (pathname.startsWith("/v1/")) return route.fulfill({ json: data[pathname] ?? [] });
+        return route.fulfill({ path: resolve("dist", pathname === "/" ? "index.html" : pathname.slice(1)) });
+      });
+      await page.routeWebSocket("wss://questions.example.test/v1/app/live", () => {});
+      await page.goto(origin + "/?session=" + id);
+      const card = page.getByTestId("codex-question-history");
+      await card.getByRole("radio", { name: "本地" }).click({ timeout: 8000 });
+      if (ended) {
+        const composer = page.locator("textarea").last();
+        await composer.fill("已写好的草稿");
+        await expect(card.getByText("填入回复框")).toBeDisabled();
+        await expect(composer).toHaveValue("已写好的草稿");
+        await composer.fill("");
+        await card.getByText("填入回复框").click({ timeout: 5000 });
+        await expect(page.locator("textarea").last()).toHaveValue("关于「范围？」，我的回答是「本地」。");
+        await expect(card.getByText("填入回复框")).toBeDisabled();
+        expect(posts).toEqual([]);
+      } else {
+        await card.getByText("排队到下一回合").click({ timeout: 5000 });
+        expect(posts).toEqual([]);
+        await card.getByText("确认排队发送").click();
+        await expect(page.getByTestId("pending-codex-question")).toHaveCount(0);
+        expect(posts).toEqual([[path + "/replies", expect.objectContaining({ id: "qnext-q", text: "关于「范围？」，我的回答是「本地」。",
+          model: "", durable: true, steerOnly: false, expectedTurnId: "", attachments: [] })]]);
+        await expect(card.getByText("已回答")).toHaveCount(0);
+      }
+    });
+  }
+}
