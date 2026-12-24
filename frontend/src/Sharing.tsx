@@ -400,6 +400,69 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
   );
 }
 
+export function useMemberDispatch(m: Member | undefined, device: string, busy: boolean) {
+  const [options, optionsSet] = useState<string[]>([]);
+  const blocked = m?.Grant.Blocked?.[device] ?? [];
+  const localDisabled = blocked.includes("localGit");
+  const git = localDisabled && m?.Grant.Git === "choice" ? "personal" : m?.Grant.Git;
+  const rights = (m?.Grant.Rights ?? []).filter(
+    (k) => !blocked.includes(k) && !(localDisabled && git === "local" && ["push", "pull", "pr"].includes(k)),
+  );
+  function chooseOption(k: string) {
+    let selected = toggle(options, k);
+    if (selected.includes(k)) {
+      if (k === "pr" && !selected.includes("push")) selected.push("push");
+      if (selected.includes("push") && !selected.includes("commit")) selected.push("commit");
+    } else {
+      if (k === "commit") selected = selected.filter((x) => x !== "push" && x !== "pr");
+      if (k === "push") selected = selected.filter((x) => x !== "pr");
+    }
+    optionsSet(selected);
+  }
+  const payload = {
+    Commit: options.includes("commit"),
+    Push: options.includes("push"),
+    Pull: options.includes("pull"),
+    PR: options.includes("pr"),
+    PersonalGit: git === "personal" || (git === "choice" && options.includes("personal")),
+  };
+  const controls = m && <>
+    <View style={common.row}>
+      {rights
+        .filter((k) => ["pull", "commit", "push", "pr"].includes(k))
+        .map((k) => (
+          <Action
+            key={k}
+            label={rightsNames(k)}
+            selected={options.includes(k)}
+            disabled={busy ||
+              (k === "pr" && !rights.includes("push")) ||
+              (["push", "pr"].includes(k) && !rights.includes("commit"))
+            }
+            onPress={() => chooseOption(k)}
+          />
+        ))}
+      {git === "choice" && (
+        <Action
+          label="使用个人 Git 授权" disabled={busy}
+          selected={options.includes("personal")}
+          onPress={() => optionsSet(toggle(options, "personal"))}
+        />
+      )}
+    </View>
+    <Text style={common.muted}>
+      {git === "personal" ? "仅个人 Git" : localDisabled ? "禁用本机远端 Git" : "本机 Git 可用"} · 本机
+      Skills ·{" "}
+      {blocked.includes("localSkills")
+        ? "无"
+        : m.Grant.AllSkills
+          ? "全部"
+          : m.Grant.Skills.join(", ") || "无"}
+    </Text>
+  </>;
+  return { rights, git, localDisabled, reset: () => optionsSet([]), controls, payload };
+}
+
 export function MemberDashboard({
   profile,
   api,
@@ -407,12 +470,8 @@ export function MemberDashboard({
   expire,
   initial,
   mode,
-  allowedDevices,
-  done,
 }: {
-  mode?: "settings" | "dispatch";
-  allowedDevices?: string[];
-  done?: (id: string) => void;
+  mode?: "settings";
   profile: Profile;
   api: API;
   logout: () => Promise<void>;
@@ -451,7 +510,6 @@ export function MemberDashboard({
   const [device, choose] = useState("");
   const [project, pick] = useState("");
   const [agent, setAgent] = useState("");
-  const [options, optionsSet] = useState<string[]>([]);
   const [prompt, compose] = useState("");
   const [remote, setRemote] = useState("");
   const [token, setToken] = useState("");
@@ -492,30 +550,14 @@ export function MemberDashboard({
   const m = home?.member;
   const d = home?.devices.find((d) => d.id === device);
   const t = home?.tasks.find((t) => t.id === id);
-  const blocked = m?.Grant.Blocked?.[t?.deviceId ?? device] ?? [];
-  const localDisabled = blocked.includes("localGit");
-  const git = localDisabled && m?.Grant.Git === "choice" ? "personal" : m?.Grant.Git;
-  const rights = (m?.Grant.Rights ?? []).filter(
-    (k) => !blocked.includes(k) && !(localDisabled && git === "local" && ["push", "pull", "pr"].includes(k)),
-  );
-  function chooseOption(k: string) {
-    let selected = toggle(options, k);
-    if (selected.includes(k)) {
-      if (k === "pr" && !selected.includes("push")) selected.push("push");
-      if (selected.includes("push") && !selected.includes("commit")) selected.push("commit");
-    } else {
-      if (k === "commit") selected = selected.filter((x) => x !== "push" && x !== "pr");
-      if (k === "push") selected = selected.filter((x) => x !== "pr");
-    }
-    optionsSet(selected);
-  }
+  const { rights, git, localDisabled, reset, controls, payload } = useMemberDispatch(m, t?.deviceId ?? device, busy);
   async function send(action: object) {
     if (busy) return;
     wait(true);
     fail("");
     try {
       const result = await api.memberAction(action);
-      if (result?.id) { if (done) done(result.id); else select(result.id); }
+      if (result?.id) select(result.id);
       compose("");
       bump((n) => n + 1);
     } catch (e) {
@@ -624,7 +666,7 @@ export function MemberDashboard({
               {mode !== "settings" && <View style={common.card}>
                 <Text style={common.label}>授权设备</Text>
                 <View style={common.row}>
-                  {home.devices.filter((x) => !allowedDevices || allowedDevices.includes(x.id)).map((x) => (
+                  {home.devices.map((x) => (
                     <Action
                       key={x.id}
                       label={x.name + (x.online ? " · 在线" : " · 离线")}
@@ -633,7 +675,7 @@ export function MemberDashboard({
                         choose(x.id);
                         pick("");
                         setAgent("");
-                        optionsSet([]);
+                        reset();
                       }}
                     />
                   ))}
@@ -654,38 +696,7 @@ export function MemberDashboard({
                           <Action key={k} label={k} selected={agent === k} onPress={() => setAgent(k)} />
                         ))}
                     </View>
-                    <View style={common.row}>
-                      {rights
-                        .filter((k) => ["pull", "commit", "push", "pr"].includes(k))
-                        .map((k) => (
-                          <Action
-                            key={k}
-                            label={rightsNames(k)}
-                            selected={options.includes(k)}
-                            disabled={
-                              (k === "pr" && !rights.includes("push")) ||
-                              (["push", "pr"].includes(k) && !rights.includes("commit"))
-                            }
-                            onPress={() => chooseOption(k)}
-                          />
-                        ))}
-                      {git === "choice" && (
-                        <Action
-                          label="使用个人 Git 授权"
-                          selected={options.includes("personal")}
-                          onPress={() => optionsSet(toggle(options, "personal"))}
-                        />
-                      )}
-                    </View>
-                    <Text style={common.muted}>
-                      {git === "personal" ? "仅个人 Git" : localDisabled ? "禁用本机远端 Git" : "本机 Git 可用"} · 本机
-                      Skills ·{" "}
-                      {blocked.includes("localSkills")
-                        ? "无"
-                        : m.Grant.AllSkills
-                          ? "全部"
-                          : m.Grant.Skills.join(", ") || "无"}
-                    </Text>
+                    {controls}
                     <Field label="任务内容" multiline value={prompt} onChangeText={compose} />
                     <Action
                       kind="primary"
@@ -698,18 +709,14 @@ export function MemberDashboard({
                           Project: project,
                           Prompt: prompt,
                           Agent: agent,
-                          Commit: options.includes("commit"),
-                          Push: options.includes("push"),
-                          Pull: options.includes("pull"),
-                          PR: options.includes("pr"),
-                          PersonalGit: git === "personal" || (git === "choice" && options.includes("personal")),
+                          ...payload,
                         })
                       }
                     />
                   </>
                 )}
               </View>}
-              {mode !== "dispatch" && m.Grant.Git !== "local" && (
+              {m.Grant.Git !== "local" && (
                 <View style={common.card}>
                   <Text style={common.label}>个人 Git 授权</Text>
                   <Notice message="仅向可信 Hub 和 Worker 提供限定仓库权限的临时令牌。保存在主 Hub 内存中，8 小时或重启后失效。" />
@@ -731,7 +738,7 @@ export function MemberDashboard({
                   <Action label="撤销令牌" disabled={busy} onPress={() => void send({ Action: "credentials" })} />
                 </View>
               )}
-              {mode !== "dispatch" && rights.includes("privateSkills") && (
+              {rights.includes("privateSkills") && (
                 <View style={common.card}>
                   <Text style={common.label}>我的 Skills · 仅用于我的共享任务</Text>
                   {Object.keys(home.skills ?? {}).map((n) => (

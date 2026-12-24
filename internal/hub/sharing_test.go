@@ -459,6 +459,34 @@ func TestShareMemberBoundaryAndMigration(t *testing.T) {
 		t.Fatalf("queued task remained active %s %v", status, err)
 	}
 	do("GET", "me", b, nil, 200)
+	t.Run("member dispatch models follow device and agent grants", func(t *testing.T) {
+		for _, device := range []string{d, extra} {
+			for _, query := range []string{
+				`INSERT INTO device_dispatch_agents VALUES(?, '["codex","claude-code"]')`,
+				`INSERT INTO workflow_agents VALUES(?, '[{"id":"sonnet","name":"Sonnet"}]', unixepoch('subsec')*1000)`,
+				`INSERT INTO worker_codex_models VALUES(?, '[{"id":"test-model","name":"Test","reasoningEfforts":["high"]}]', unixepoch('subsec')*1000)`,
+			} {
+				if _, err := h.db.Exec(query, device); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		do("GET", "workflow-models", b, nil, 403)
+		for _, path := range []string{"workspace/devices", "workspace/workflow-models"} {
+			data := do("GET", path, b, nil, 200).Body.String()
+			if !strings.Contains(data, d) || !strings.Contains(data, "codex") || strings.Contains(data, extra) || strings.Contains(data, "claude-code") {
+				t.Fatal(path, data)
+			}
+		}
+		request := sharedOptions{Action: "create", Device: d, Project: "repo", Agent: "codex", Prompt: "model test"}
+		request.Model = "missing"
+		do("POST", "shared", b, request, 409)
+		request.Model, request.Effort = "test-model", "high"
+		var task protocol.Task
+		if err := json.Unmarshal(do("POST", "shared", b, request, 201).Body.Bytes(), &task); err != nil || task.Model != request.Model || task.ReasoningEffort != request.Effort {
+			t.Fatalf("model selection: %+v %v", task, err)
+		}
+	})
 	checkPersonal()
 	tx, _ = h.db.Begin()
 	defer tx.Rollback()

@@ -1,5 +1,5 @@
 import Skills from "./Skills";
-import { MemberActivity, MemberDashboard, Sharing } from "./Sharing";
+import { MemberActivity, MemberDashboard, Sharing, useMemberDispatch } from "./Sharing";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import QRCode from "react-native-qrcode-svg";
@@ -951,15 +951,13 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
         switchHub={onSwitchHub ? () => onSwitchHub({ sessionId: `w-${acceptanceID}` }) : undefined} />}
       {activity && <MemberActivity api={api} selected={creator?.id} close={() => setActivity(false)}
         choose={(id, name) => { if (route) closeDetail(); setCreator(id && name ? { id, name } : undefined); setActivity(false); }} />}
-      {profile.member && (panel === "dispatch" || panel === "member-account") &&
-        <Dialog title={label(panel === "dispatch" ? "派活" : "共享账号")} close={() => setPanel(panel === "dispatch" ? null : "settings")}>
-        <MemberDashboard mode={panel === "dispatch" ? "dispatch" : "settings"} profile={profile} api={api} expire={onExpired} logout={onLogout}
-          allowedDevices={devices.map((d) => d.id)} done={(id) => { setPanel(null); select("t-" + id); refresh(); }} />
+      {profile.member && panel === "member-account" && <Dialog title={label("共享账号")} close={() => setPanel("settings")}>
+        <MemberDashboard mode="settings" profile={profile} api={api} expire={onExpired} logout={onLogout} />
       </Dialog>}
-      {!profile.member && panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
+      {panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
         spaceId={spaceId ?? (dispatchOrigin ? session?.spaceId ?? defaultSpaceId : undefined)}
         originSessionId={dispatchOrigin} devices={devices} knownAgents={knownAgents} close={() => setPanel(null)}
-        workflow={!dispatchOrigin && profile.workflows ? (id, targetSpace) => {
+        workflow={!profile.member && !dispatchOrigin && profile.workflows ? (id, targetSpace) => {
           desktopNotifications.watch(id, targetSpace);
           setPanel(null);
           select(id);
@@ -2111,6 +2109,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   api: API; pair?: Profile["hubPair"]; spaceId?: string; originSessionId?: string; devices: Device[]; knownAgents?: Record<string, Agent[]>; close: () => void;
   deviceSettings: () => void; projectReady: () => void; done: (id: string, space?: string) => void; workflow?: (id: string, space: string) => void;
 }) {
+  const member = api.workspace;
   const mobile = useWindowDimensions().width < 900;
   const options = devices.filter((device) => !device.revoked && (!spaceId || (device.spaceId ?? defaultSpaceId) === spaceId));
   const ready = options.filter((device) => dispatchAgents(device).length > 0 && device.projects.some((project) => !project.observeOnly));
@@ -2141,20 +2140,30 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   const [selection, setSelection] = useState<{ target: string; value: WorkflowModel }>();
   const target = JSON.stringify([workflowSpace, device?.id, agent]);
   const chosen = selection?.target === target ? selection.value : undefined;
-  const unavailable = (device ? knownAgents?.[device.id] ?? [] : []).filter((item) => !runnable.includes(item));
+  const unavailable = (!member && device ? knownAgents?.[device.id] ?? [] : []).filter((item) => !runnable.includes(item));
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const shared = useMemberDispatch(member, device?.id ?? "", busy);
   const request = useRef<{ key: string; id: string } | null>(null);
 
   async function send(value = prompt) {
     const text = value.trim();
     if (!device || !agent || !project || !text || busy) return;
-    const key = JSON.stringify([target, project.id, chosen, text]);
-    if (request.current?.key !== key) request.current = { key, id: randomID("task") };
     setBusy(true);
     setError("");
     try {
+      if (member) {
+        const result = await api.memberAction({
+          Action: "create", Device: device.id, Agent: agent, Project: project.id, Prompt: text,
+          ...chosen, ...shared.payload,
+        });
+        if (!result?.id) throw new Error("未收到共享任务编号");
+        done(result.id, targetSpace);
+        return;
+      }
+      const key = JSON.stringify([target, project.id, chosen, text]);
+      if (request.current?.key !== key) request.current = { key, id: randomID("task") };
       const result = await api.create({ id: request.current.id, deviceId: device.id, spaceId: targetSpace, originSessionId, agent, projectId: project.id, prompt: text, ...chosen });
       done(result.id, targetSpace);
     } catch (error) { setError(spaceError(error)); }
@@ -2199,19 +2208,21 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
       projectReady();
     }} />;
   if (projectPanel === "pick" && device) return <ProjectPicker device={device} projects={projects} selected={project?.id}
-    close={() => setProjectPanel(null)} choose={chooseProject} create={canCreateProject(device) ? () => setProjectPanel("create") : undefined} />;
+    close={() => setProjectPanel(null)} choose={chooseProject} create={!member && canCreateProject(device) ? () => setProjectPanel("create") : undefined} />;
 
   return <Dialog title={label(originSessionId ? "从本会话派活" : "给电脑派活")} close={close}
     footer={<Action label={label("发送任务")} kind="primary" onPress={() => void send()}
       disabled={busy || !device || !agent || !project || !prompt.trim()} />}>
     <View style={common.block}>
       {workflow && workflowSpace && <View style={common.row}><Action label={label("编排任务")} onPress={() => setOrchestrating(true)} /></View>}
-      {!options.length && <Empty text={label("先在设备页接入一台电脑。")} />}
+      {!options.length && <Empty text={member ? "当前空间没有已授权的电脑。" : label("先在设备页接入一台电脑。")} />}
       {!!options.length && <>
         <Text style={common.label}>{label("电脑")}</Text>
         <View style={common.row}>{options.map((item) => <Action key={item.id} selected={device?.id === item.id}
           label={item.online || item.standby || item.peerOnline ? item.name : label("{p0} · 离线", { p0: item.name })}
           onPress={() => {
+            if (device?.id === item.id) return;
+            shared.reset();
             setDevice(item.id);
             setSelection(undefined);
             setAgent("");
@@ -2229,7 +2240,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
             <Action selected={!!chosen} label={chosen ? [chosen.model, chosen.reasoningEffort && reasoningLabel(chosen.reasoningEffort)].filter(Boolean).join(" · ") : label("Agent 默认")}
               disabled={busy} onPress={() => { Keyboard.dismiss(); setChoosingModel(true); }} />
           </View>}
-          {!runnable.length && <Notice message={label("这台电脑未检测到可派活的 Agent。")} />}
+          {!runnable.length && <Notice message={member ? "这台电脑没有已授权且可用的 Agent，请联系 Hub 所有者。" : label("这台电脑未检测到可派活的 Agent。")} />}
           {!!unavailable.length && <Text style={common.muted}>{unavailable.map(agentName).join("、")} {label("暂不可在这台电脑派活。")}</Text>}
           <Text style={common.label}>{label("项目")}</Text>
           <ProjectRow name={project?.name ?? "选择项目"}
@@ -2237,6 +2248,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
             onPress={() => setProjectPanel("pick")} disabled={busy || (!projects.length && !canCreateProject(device))} />
         </>}
         {!!device && <>
+          {member && !!agent && !!projects.length && shared.controls}
           {!device.online && <Text style={common.muted}>{label("任务会在电脑上线后执行。")}</Text>}
           <View testID="dispatch-prompt" style={styles.mobileReplyRow}>
             <View style={styles.mobileTaskPrompt}>
@@ -2247,8 +2259,8 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
           </View>
         </>}
         {!projects.length && device && <>
-          <Notice message={label("这台电脑暂无可派活的项目。")} />
-          <Action label={label("查看设备")} onPress={deviceSettings} />
+          <Notice message={member ? "这台电脑没有可派活的授权项目，请联系 Hub 所有者。" : label("这台电脑暂无可派活的项目。")} />
+          {!member && <Action label={label("查看设备")} onPress={deviceSettings} />}
         </>}
       </>}
       {!!error && <Notice danger message={error} />}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -106,6 +107,7 @@ var workspaceRoutes = []string{
 	"DELETE /v1/app/workspace/sessions/{id}/replies/{reply}", "POST /v1/app/workspace/sessions/{id}/replies/{reply}/handoff",
 	"POST /v1/app/workspace/sessions/{id}/approvals/{approval}/decision",
 	"GET /v1/app/workspace/sessions/{id}/attachments/{attachment}", "POST /v1/app/workspace/sessions/{id}/attachments",
+	"GET /v1/app/workspace/workflow-models",
 	"GET /v1/app/workspace/devices", "GET /v1/app/workspace/approvals",
 	"GET /v1/app/workspace/session-agents", "GET /v1/app/workspace/session-projects",
 	"GET /v1/app/workspace/sessions", "GET /v1/app/workspace/sessions/{id}",
@@ -281,6 +283,30 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 	switch r.Pattern {
 	case "GET /v1/app/workspace/approvals":
 		s.approvals(w, r.WithContext(context.WithValue(ctx, workspaceKey{}, ws)))
+	case "GET /v1/app/workspace/workflow-models":
+		// Member spaces differ from owner spaces. Use the scoped device list
+		// and only return models for Agents this member may dispatch.
+		result := map[string]workflowCatalog{}
+		for _, device := range ws.devices {
+			if len(device.Projects) == 0 || device.DispatchAgents == nil || len(*device.DispatchAgents) == 0 {
+				continue
+			}
+			catalog, err := loadWorkflowCatalog(ctx, s.reader(), device.ID)
+			if errors.Is(err, errWorkflowWorker) {
+				continue
+			}
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			for agent := range catalog {
+				if !slices.Contains(*device.DispatchAgents, agent) {
+					delete(catalog, agent)
+				}
+			}
+			result[device.ID] = catalog
+		}
+		write(w, 200, result)
 	case "GET /v1/app/workspace/devices":
 		write(w, 200, ws.devices)
 	case "GET /v1/app/workspace/sessions":

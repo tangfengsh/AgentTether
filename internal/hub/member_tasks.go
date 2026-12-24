@@ -59,6 +59,7 @@ func (s *Server) relayMember(w http.ResponseWriter, r *http.Request) {
 }
 
 type sharedOptions struct {
+	workflowModel
 	RequestID                                  string
 	Turn                                       int
 	ContinueFrom                               string
@@ -94,8 +95,20 @@ func (s *Server) memberDevices(ctx context.Context, m member, ws *memberWorkspac
 		online := s.online[d.ID] != nil || s.workerOnlineOnPeer(d.ID)
 		s.mu.Unlock()
 		v := protocol.Device{ID: d.ID, Name: d.Name, Platform: d.Platform, Online: online, Projects: []protocol.Project{}}
+		g := m.Grant.on(d.ID)
+		available := []string{protocol.AgentCodex}
+		if d.DispatchAgents != nil {
+			available = *d.DispatchAgents
+		}
+		agents := []string{}
+		for _, agent := range available {
+			if g.has("create") && g.has(agent) {
+				agents = append(agents, agent)
+			}
+		}
+		v.DispatchAgents = &agents
 		for _, p := range d.Projects {
-			if ws != nil && ws.member.Grant.on(d.ID).has("viewLocal") && m.Grant.project(d.ID, p.ID) &&
+			if ws != nil && g.has("viewLocal") && m.Grant.project(d.ID, p.ID) &&
 				(p.ID != protocol.AllAgentSessionsID || m.Grant.AllProjects) {
 				ws.local[d.ID+"/"+p.ID] = true
 			}
@@ -203,7 +216,7 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request, m member) 
 			return
 		}
 		id := "member-" + protocol.Token()
-		data, _ := json.Marshal(map[string]string{"id": id, "deviceId": o.Device, "projectId": o.Project, "agent": o.Agent, "prompt": o.Prompt})
+		data, _ := json.Marshal(map[string]string{"id": id, "deviceId": o.Device, "projectId": o.Project, "agent": o.Agent, "prompt": o.Prompt, "model": o.Model, "reasoningEffort": o.Effort})
 		req := r.WithContext(context.WithValue(ctx, memberKey{}, assignment{m, o}))
 		req.Body = io.NopCloser(bytes.NewReader(data))
 		s.createTask(w, req)

@@ -156,7 +156,7 @@ export function apiFor(connection: Connection, workspace?: Member) {
   async function responseFor(path: string, options: RequestInit = {}): Promise<Response> {
     const headers = new Headers(options.headers);
     if (connection.token) headers.set("Authorization", `Bearer ${connection.token}`);
-    const scoped = workspace && /^\/(?:devices|approvals|session-agents|session-projects|sessions|spaces|space-view)(?:[/?]|$)/.test(path);
+    const scoped = workspace && /^\/(?:devices|approvals|workflow-models|session-agents|session-projects|sessions|spaces|space-view)(?:[/?]|$)/.test(path);
     const response = await requestHTTPS(connection.origin + "/v1/app" + (scoped ? "/workspace" : "") + path, {
       ...options,
       headers,
