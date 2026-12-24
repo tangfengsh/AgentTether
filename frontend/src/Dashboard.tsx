@@ -720,7 +720,7 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
         <View style={styles.brand}>
           <View style={[styles.brandMark, wide && styles.smallMark]}><Text style={styles.mark}>AT</Text></View>
           <View style={{ flexShrink: 1 }}>
-            <Text accessibilityRole="header" style={[styles.product, wide && styles.smallProduct]}>AgentTether</Text>
+            <Text testID="hub-brand" accessibilityRole="header" style={[styles.product, wide && styles.smallProduct]}>AgentTether</Text>
             <Text style={common.muted} numberOfLines={1}>
               <Text style={styles.entrance}>{profile.member?.Name ?? (profile.hubPair ? (profile.hubPair.node === "home" ? label("主 Hub") : label("备用 Hub")) : profile.client === "web" ? label("Hub 管理端") : label("手机端"))}</Text>
               {" · "}{hubStatus === "offline" ? label("Hub 重连中") : hubStatus === "connecting" ? label("正在连接 Hub…") :

@@ -47,6 +47,7 @@ export async function readClientPreference(key: string) {
 
 export async function writeClientPreference(key: string, value: string) {
   localStorage.setItem(key, value);
+  if (key === "agenttether.hubs.v2") window.dispatchEvent(new Event("agenttether-hubs-changed"));
 }
 
 export function browserSpace() {

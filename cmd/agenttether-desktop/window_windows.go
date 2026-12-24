@@ -220,14 +220,26 @@ func (w *hubWindow) create() error {
 
 func (w *hubWindow) windowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
-	case 0x117: // WM_INITMENUPOPUP
-		if wParam != 0 && wParam == w.switcher.menu {
-			w.populateSwitcher()
+	case 0x112: // WM_SYSCOMMAND
+		if wParam&0xfff0 == sysShowHubs {
+			user32.NewProc("PostMessageW").Call(hwnd, wmShowHubs, 0, 0)
 			return 0
 		}
-	case 0x111: // WM_COMMAND
-		if lParam == 0 && w.switchCommand(wParam) {
-			return 0
+	case wmShowHubs:
+		w.showHubs()
+		return 0
+	case 0x2c: // WM_MEASUREITEM
+		if len(w.switcher.rows) > 0 && wParam == 0 && lParam != 0 {
+			item := (*hubMeasure)(unsafe.Pointer(lParam))
+			if item.kind == 1 && item.id > 0 && item.id <= uint32(len(w.switcher.rows)) {
+				item.width = uint32(w.switcher.px(420))
+				item.height = uint32(w.switcher.rows[item.id-1].height)
+				return 1
+			}
+		}
+	case 0x2b: // WM_DRAWITEM
+		if len(w.switcher.rows) > 0 && wParam == 0 && lParam != 0 && w.drawHub((*hubDraw)(unsafe.Pointer(lParam))) {
+			return 1
 		}
 	case wmEraseBackground:
 		return w.paintBackground(hwnd, wParam)

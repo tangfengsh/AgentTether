@@ -133,7 +133,7 @@ Under **Settings → Sharing and users**, invite a trusted member to the whole H
 
 ## Windows desktop console
 
-In the Windows app, use the **切换 Hub** (Switch Hub) menu at the top of the window. The address from `hub-url.txt` stays first. Add another Hub through **Settings → My Hubs**. Clearing recent addresses does not sign you out.
+On Windows, click the Hub name next to AgentTether or press **Ctrl+Shift+H**. The list shows names, accounts and full addresses. The app remembers the last Hub and keeps the address from `hub-url.txt` available. Add or rename entries in **Settings → My Hubs**. If the page fails to load, press **Alt+Space** and select **切换 Hub**.
 
 The portable desktop app embeds the Hub console using Microsoft WebView2
 Runtime. It stores its Hub login in the app's own WebView2 data directory.

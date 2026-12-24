@@ -114,7 +114,7 @@ Hub 所有者可以查看本 Hub 的全部会话，在「成员任务」查看�
 
 ## Windows 桌面版
 
-在 Windows 窗口顶部点「切换 Hub」，可在启动 Hub 和最近访问的 Hub 之间切换。`hub-url.txt` 中的地址始终排在首位。通过「设置 → 我的 Hub」添加新地址。清除访问记录不会退出登录。
+在 Windows 桌面版点左上角 AgentTether 旁的 Hub 名称，或按 **Ctrl+Shift+H**，可按名称、身份和完整地址切换。重启后恢复上次使用的 Hub，保留 `hub-url.txt` 中的启动地址。可在「设置 → 我的 Hub」添加或改名。如果页面打不开，按 **Alt+空格**，选择「切换 Hub」。
 
 桌面版在应用窗口内使用 Microsoft WebView2 Runtime 打开已有 Hub。Hub 登录保存在桌面版自己的应用数据目录里。
 

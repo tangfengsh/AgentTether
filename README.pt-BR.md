@@ -60,7 +60,7 @@ Cada tarefa usa uma cópia separada do Git. Por padrão, usa as credenciais do W
 
 ## Console de desktop para Windows
 
-No Windows, use **切换 Hub** (Trocar de Hub) no topo da janela. O endereço de `hub-url.txt` fica sempre em primeiro lugar. Adicione outros em **Configurações → Meus Hubs**. Limpar o histórico não encerra a sessão.
+No Windows, clique no nome do Hub ao lado de AgentTether ou pressione **Ctrl+Shift+H**. A lista mostra nomes, contas e endereços completos. O aplicativo reabre o último Hub e mantém o endereço de `hub-url.txt`. Adicione ou renomeie Hubs em **Configurações → Meus Hubs**. Se a página não carregar, pressione **Alt+Espaço** e escolha **切换 Hub**.
 
 Extraia `AgentTether-Windows-BUILD.zip` na pasta de sua preferência. Abra `AgentTether.exe` em computadores Intel ou AMD x64 e `AgentTether-arm64.exe` em computadores ARM64. Mantenha `hub-url.txt` ao lado do executável e informe nele o endereço HTTPS do Hub. Após entrar, selecione o nome do espaço no canto superior direito para alternar ou gerenciar espaços. Preserve `hub-url.txt` nas atualizações. [Como gerar o pacote (em inglês)](README.md#windows-desktop-console)
 

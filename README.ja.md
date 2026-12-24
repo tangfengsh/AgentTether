@@ -60,7 +60,7 @@ Hub の所有者はその Hub の全会話を閲覧でき、メンバー別の�
 
 ## Windows デスクトップ版
 
-Windows ウィンドウ上部の「切换 Hub」で、起動時の Hub と最近開いた Hub を切り替えられます。`hub-url.txt` のアドレスは常に先頭に表示されます。「設定 → マイ Hub」でアドレスを追加できます。履歴を消してもログアウトされません。
+Windows では左上の AgentTether の横にある Hub 名をクリックするか、**Ctrl+Shift+H** を押します。名前、アカウント、完全なアドレスを確認して切り替えられます。再起動時は前回の Hub に戻り、`hub-url.txt` の接続先も残ります。追加や名前の変更は「設定 → マイ Hub」で行います。 開けない場合は **Alt+Space** で「切换 Hub」を選びます。
 
 `AgentTether-Windows-BUILD.zip` を任意のフォルダーに展開します。Intel または AMD の x64 PC では `AgentTether.exe`、ARM64 PC では `AgentTether-arm64.exe` を開きます。実行ファイルと同じフォルダーの `hub-url.txt` に Hub の HTTPS アドレスを設定します。ログイン後、右上のスペース名から切り替えや管理ができます。更新時は既存の `hub-url.txt` を残してください。[ビルド方法（英語）](README.md#windows-desktop-console)
 

@@ -60,7 +60,7 @@ Hub 擁有者可查看此 Hub 的全部對話，在「成員任務」查看統�
 
 ## Windows 桌面版
 
-在 Windows 視窗頂端點選「切换 Hub」，可在啟動 Hub 和最近造訪的 Hub 之間切換。`hub-url.txt` 中的位址固定排在首位。透過「設定 → 我的 Hub」新增位址。清除造訪記錄不會登出。
+在 Windows 桌面版點選左上角 AgentTether 旁的 Hub 名稱，或按 **Ctrl+Shift+H**，可依名稱、身分和完整位址切換。重新開啟時會回到上次使用的 Hub，並保留 `hub-url.txt` 的啟動位址。在「設定 → 我的 Hub」新增或重新命名。 若頁面無法開啟，按 **Alt+空白鍵** 並選擇「切换 Hub」。
 
 將 `AgentTether-Windows-BUILD.zip` 解壓縮到自選資料夾。Intel 或 AMD x64 電腦開啟 `AgentTether.exe`，ARM64 電腦開啟 `AgentTether-arm64.exe`。將 `hub-url.txt` 放在程式旁邊，並填入可連線的 Hub HTTPS 位址。登入後，點選右上角的空間名稱即可切換或管理空間。更新時保留原有的 `hub-url.txt`。[打包方式](README.md#windows-desktop-console)
 
