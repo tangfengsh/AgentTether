@@ -259,7 +259,11 @@ func historyQuery(q sessionQuery) (string, []any) {
 		args[5] = ""
 	}
 	if q.project != "" {
-		query += sessionProjectCatalog
+		if q.workspace != nil {
+			query += memberProjectCatalog
+		} else {
+			query += sessionProjectCatalog
+		}
 		from = "project_members"
 	}
 	query += `, scoped AS (SELECT * FROM ` + from + ` c WHERE (?1='' OR device_id=?1)
@@ -526,10 +530,13 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 				visible = append(visible, item)
 			}
 		}
-		write(w, 200, visible)
-		return
+		items = visible
+		if len(ws.local) == 0 {
+			write(w, 200, items)
+			return
+		}
 	}
-	rows, err = s.reader().QueryContext(ctx, `SELECT a.session_id,s.device_id,s.project_id,a.id,a.text,a.expires_at,a.tool,a.tool IN (?,?),COALESCE(o.can_approve,0),o.approval_id IS NOT NULL, COALESCE(CASE WHEN q.state IN ('queued','sending') AND q.expires_at<=? THEN 'failed' ELSE q.state END,''),
+	rows, err = s.reader().QueryContext(ctx, `SELECT a.session_id,s.device_id,s.project_id,a.id,a.text,a.expires_at,a.tool,a.tool IN (?,?),COALESCE(o.can_approve,0),o.approval_id IS NOT NULL, COALESCE(CASE WHEN `+revokedDecision()+` THEN '' WHEN q.state IN ('queued','sending') AND q.expires_at<=? THEN 'failed' ELSE q.state END,''),
 		CASE WHEN a.tool IN (?,?) THEN `+observedQuestions+` ELSE '[]' END,
 		CASE WHEN a.tool=?5 AND a.turn_id<>'' THEN `+codexReplyGranted+` ELSE c.approval_id IS NOT NULL END,
 		CASE WHEN c.handoff=1 THEN c.turn_id ELSE '' END
@@ -553,6 +560,9 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&item.SessionID, &item.DeviceID, &item.ProjectID, &item.ID, &item.Text, &item.ExpiresAt, &item.Tool, &item.LiveStatus, &item.CanApprove, &item.RemoteDecision, &item.DecisionState, &questions, &answerable, &item.ClaudeHandoffTurnID); err != nil {
 			internalError(w, err)
 			return
+		}
+		if ws, ok := ctx.Value(workspaceKey{}).(*memberWorkspace); ok && (!ws.local[item.DeviceID+"/"+item.ProjectID] || !ws.member.Grant.on(item.DeviceID).has("approveLocal")) {
+			continue
 		}
 		if err := json.Unmarshal([]byte(questions), &item.Questions); err != nil {
 			internalError(w, err)

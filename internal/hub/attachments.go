@@ -123,9 +123,9 @@ func (s *Server) uploadAppAttachment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "未发送的附件过多")
 		return
 	}
-	const insert = `INSERT INTO session_attachments(id,session_id,project_id,issuer_id,name,media_type,body,created_at)
-		SELECT ?,s.id,s.project_id,?,?,?,?,? FROM observed_sessions s JOIN app_sessions a ON a.id=?
-		WHERE s.id=? AND s.project_id=? AND (a.expires_at=0 OR a.expires_at>?) AND ` + codexReplyGranted
+	insert := `INSERT INTO session_attachments(id,session_id,project_id,issuer_id,name,media_type,body,created_at)
+		SELECT ?,s.id,s.project_id,?,?,?,?,? FROM observed_sessions s LEFT JOIN app_sessions a ON a.id=?
+		WHERE s.id=? AND s.project_id=? AND ` + activeLocalIssuer("?7", "a") + ` AND ` + codexReplyGranted
 	result, err := tx.ExecContext(ctx, insert, a.ID, issuer, a.Name, a.MediaType, body, now.UnixMilli(),
 		issuer, session, project, now.UnixMilli())
 	if err != nil {
@@ -270,9 +270,9 @@ func (s *Server) workerReplyAttachment(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UnixMilli()
 	err := s.db.QueryRowContext(r.Context(), `SELECT f.name,f.media_type,f.body FROM session_attachments f
 		JOIN session_replies r ON r.id=f.reply_id JOIN observed_sessions s ON s.id=r.session_id
-		JOIN app_sessions a ON a.id=r.issuer_id
+		LEFT JOIN app_sessions a ON a.id=r.issuer_id
 		WHERE f.id=? AND r.id=? AND s.device_id=? AND s.project_id=f.project_id AND r.state IN ('sending','received')
-		AND r.expires_at>? AND (a.expires_at=0 OR a.expires_at>?) AND `+codexReplyGranted,
+		AND r.expires_at>? AND `+activeLocalIssuer("r.issuer_id", "a")+` AND `+codexReplyGranted,
 		r.PathValue("attachment"), r.PathValue("reply"), device, now, now).Scan(&a.Name, &a.MediaType, &data)
 	serveAttachment(w, a, data, err, true)
 }

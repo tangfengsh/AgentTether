@@ -336,11 +336,13 @@ func expireSessionReplies(ctx context.Context, tx *sql.Tx, device string, now in
 		SELECT 1 FROM observed_sessions s JOIN device_reply_inbox d ON d.device_id=s.device_id
 		JOIN session_reply_progress p ON p.reply_id=r.id
 		WHERE s.id=r.session_id AND d.supported=0 AND p.inbox_required=1)`
-	const expired = `r.state IN ('queued','sending','received') AND (r.expires_at<=? OR (` + unsupported + `)) AND
+	revoked := `r.state='queued' AND r.issuer_id LIKE 'member:%' AND EXISTS(
+		SELECT 1 FROM observed_sessions s WHERE s.id=r.session_id AND NOT ` + activeMemberIssuer("r.issuer_id") + `)`
+	expired := `r.state IN ('queued','sending','received') AND (r.expires_at<=? OR (` + unsupported + `) OR (` + revoked + `)) AND
 		EXISTS(SELECT 1 FROM observed_sessions s WHERE s.id=r.session_id AND s.device_id=?)`
 	if _, err := tx.ExecContext(ctx, `INSERT INTO observed_events(session_id,body)
 		SELECT r.session_id,json_object('kind','reply_result','controlId',r.id,'createdAt',?,'text',
-			CASE WHEN `+unsupported+` THEN '这台电脑的 Worker 需要更新，消息未送出'
+			CASE WHEN `+revoked+` THEN '共享授权已变更，消息未送出' WHEN `+unsupported+` THEN '这台电脑的 Worker 需要更新，消息未送出'
 			WHEN r.state='queued' THEN '排队期限已过' ELSE '送达待确认，请核对原会话' END,
 			'replyState',CASE r.state WHEN 'queued' THEN 'expired' ELSE 'unknown' END)
 		FROM session_replies r WHERE `+expired, now, now, device); err != nil {
@@ -371,14 +373,14 @@ func takeSessionReplyMode(ctx context.Context, tx *sql.Tx, device string, inbox,
 	// predicate SQLite can walk every historical reply for the lease OR.
 	err := tx.QueryRowContext(ctx, `SELECT r.id,s.native_id,r.project_id,r.body,r.expires_at,COALESCE(m.model,''), `+observedAgent+`, st.turn_id,COALESCE(p.inbox_required,0),COALESCE(h.allowed,0)
 		FROM session_replies r INDEXED BY one_pending_session_reply CROSS JOIN observed_sessions s ON s.id=r.session_id
-		JOIN app_sessions a ON a.id=r.issuer_id
+		LEFT JOIN app_sessions a ON a.id=r.issuer_id
 		LEFT JOIN session_reply_models m ON m.reply_id=r.id
 		LEFT JOIN session_reply_steers st ON st.reply_id=r.id
 		LEFT JOIN session_reply_progress p ON p.reply_id=r.id
 		LEFT JOIN claude_reply_handoffs h ON h.reply_id=r.id
 		WHERE r.state IN ('queued','sending') AND s.device_id=?
 		AND ((r.state='queued' AND COALESCE(p.lease_until,0)<=?3) OR (?2 AND r.state='sending' AND p.lease_until>0 AND p.lease_until<=?3)) AND s.project_id=r.project_id AND
-		(a.expires_at=0 OR a.expires_at>?) AND (? OR COALESCE(p.inbox_required,0)=0)
+		`+activeLocalIssuer("r.issuer_id", "a")+` AND (? OR COALESCE(p.inbox_required,0)=0)
 		AND (r.state<>'queued' OR COALESCE(p.inbox_required,0)=0 OR st.reply_id IS NOT NULL
 			OR s.status IN ('idle','ended') OR (`+observedAgent+`='claude-code' AND `+legacyClaudeExit+`))
 		AND NOT EXISTS(SELECT 1 FROM session_deletions j

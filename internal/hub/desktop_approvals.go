@@ -71,6 +71,11 @@ func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
 	issuer := currentApp(r).ID
+	// A revoked member's unsent decision must not block a new decision.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM desktop_decisions AS q WHERE q.session_id=? AND q.approval_id=? AND `+revokedDecision(), sessionID, approvalID); err != nil {
+		internalError(w, err)
+		return
+	}
 	var res sql.Result
 	if answering {
 		if !claude {
@@ -151,6 +156,11 @@ func (s *Server) createDesktopDecision(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusAccepted, map[string]bool{"queued": true})
 }
 
+func revokedDecision() string {
+	return `q.state='queued' AND q.issuer_id LIKE 'member:%' AND EXISTS (
+		SELECT 1 FROM observed_sessions s WHERE s.id=q.session_id AND NOT ` + activeMemberIssuer("q.issuer_id") + `)`
+}
+
 func takeDesktopDecision(ctx context.Context, tx *sql.Tx, device string) (*protocol.DesktopDecision, error) {
 	now := time.Now().UnixMilli()
 	var decision protocol.DesktopDecision
@@ -158,9 +168,9 @@ func takeDesktopDecision(ctx context.Context, tx *sql.Tx, device string) (*proto
 	err := tx.QueryRowContext(ctx, `SELECT q.session_id,q.approval_id,s.native_id,s.project_id,q.decision,q.expires_at,a.tool,a.turn_id
 		FROM desktop_decisions q JOIN observed_sessions s ON s.id=q.session_id
 		JOIN observed_approvals a ON a.session_id=q.session_id AND a.id=q.approval_id
-		JOIN app_sessions issuer ON issuer.id=q.issuer_id
+		LEFT JOIN app_sessions issuer ON issuer.id=q.issuer_id
 		WHERE s.device_id=? AND q.state='queued' AND q.expires_at>? AND a.expires_at>?
-		AND (issuer.expires_at=0 OR issuer.expires_at>?) ORDER BY q.expires_at LIMIT 1`, device, now, now, now).
+		AND `+activeLocalIssuer("q.issuer_id", "issuer")+` ORDER BY q.expires_at LIMIT 1`, device, now, now, now).
 		Scan(&sessionID, &decision.ApprovalID, &decision.ThreadID, &decision.ProjectID, &decision.Decision, &decision.ExpiresAt, &tool, &decision.TurnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

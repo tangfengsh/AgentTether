@@ -101,6 +101,11 @@ func (s *Server) memberStats(w http.ResponseWriter, r *http.Request) {
 // The workspace has its own route allowlist. Never forward member requests
 // to an unscoped owner handler, even when the URL otherwise looks familiar.
 var workspaceRoutes = []string{
+	"POST /v1/app/workspace/sessions/{id}/replies", "POST /v1/app/workspace/sessions/{id}/actions",
+	"GET /v1/app/workspace/sessions/{id}/models", "GET /v1/app/workspace/sessions/{id}/replies/{reply}",
+	"DELETE /v1/app/workspace/sessions/{id}/replies/{reply}", "POST /v1/app/workspace/sessions/{id}/replies/{reply}/handoff",
+	"POST /v1/app/workspace/sessions/{id}/approvals/{approval}/decision",
+	"GET /v1/app/workspace/sessions/{id}/attachments/{attachment}", "POST /v1/app/workspace/sessions/{id}/attachments",
 	"GET /v1/app/workspace/devices", "GET /v1/app/workspace/approvals",
 	"GET /v1/app/workspace/session-agents", "GET /v1/app/workspace/session-projects",
 	"GET /v1/app/workspace/sessions", "GET /v1/app/workspace/sessions/{id}",
@@ -113,6 +118,7 @@ var workspaceRoutes = []string{
 type workspaceKey struct{}
 type memberWorkspace struct {
 	member       member
+	local        map[string]bool
 	devices      []protocol.Device
 	Spaces       []spaceItem
 	Selected     string
@@ -131,8 +137,18 @@ func (ws *memberWorkspace) decorate(item *protocol.Session) {
 	item.SpaceID = ws.space(item.DeviceID)
 	item.CanDelete = false
 	item.Deletion = nil
-	item.Archived = ws.Archived[item.Reference]
 	g := ws.member.Grant.on(item.DeviceID)
+	if item.Source == "manual" {
+		item.Archived = ws.Archived[item.ID]
+		if !g.has("operateLocal") {
+			item.CanReply = false
+			item.ActiveTurnID = ""
+			item.TextReplyOnly = false
+			item.ReplyNeedsUpdate = false
+		}
+		return
+	}
+	item.Archived = ws.Archived[item.Reference]
 	item.CanReply = g.has("reply")
 	if item.CreatorID != ws.member.ID {
 		item.CanReply = g.has("others") && g.has("replyOthers")
@@ -141,12 +157,19 @@ func (ws *memberWorkspace) decorate(item *protocol.Session) {
 }
 
 // Limit the catalog before search, grouping or pagination. Only include
-// projects still registered for dispatch on non-revoked Workers.
+// registered projects allowed for each source on non-revoked Workers.
 const memberCatalog = `WITH catalog(id,reference,device_id,project_id,status,updated_at,source,agent,workspace) AS (
  ` + managedSessions + ` JOIN share_tasks a ON a.task=tasks.id
  JOIN (SELECT value FROM json_each(?7)) allowed ON json_extract(allowed.value,'$.device')=tasks.device_id AND json_extract(allowed.value,'$.project')=tasks.project_id
  WHERE (a.member=?8 OR json_extract(allowed.value,'$.others'))
  AND (a.task IN (SELECT key FROM json_each(?9)))=?10
+ UNION ALL
+ ` + manualSessions + `
+ AND s.device_id||'/'||s.project_id IN (SELECT key FROM json_each(?11))
+ AND (s.id IN (SELECT key FROM json_each(?9)))=?10
+ AND (COALESCE(source.agent,'codex')<>'codex' OR NOT EXISTS (
+ SELECT 1 FROM observed_events e INDEXED BY observed_codex_subagent_session WHERE e.session_id=s.id AND ` + codexSubagentMarker + `
+ ))
 )`
 
 func (ws *memberWorkspace) catalogArgs(space string, archived bool) []any {
@@ -161,7 +184,8 @@ func (ws *memberWorkspace) catalogArgs(space string, archived bool) []any {
 	}
 	data, _ := json.Marshal(allowed)
 	hidden, _ := json.Marshal(ws.Archived)
-	return []any{string(data), ws.member.ID, string(hidden), archived}
+	local, _ := json.Marshal(ws.local)
+	return []any{string(data), ws.member.ID, string(hidden), archived, string(local)}
 }
 
 func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m member, digest string) {
@@ -181,7 +205,7 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 		denyMember(w, r)
 		return
 	}
-	if strings.HasPrefix(r.Pattern, "GET /v1/app/workspace/sessions/") {
+	if strings.HasPrefix(r.Pattern, "GET /v1/app/workspace/sessions/") && strings.HasPrefix(r.PathValue("id"), "t-") {
 		id := r.PathValue("id")
 		task, ok := strings.CutPrefix(id, "t-")
 		if !ok || !protocol.MemberTask(task) || !sharedAccess(ctx, s.reader(), m, task, "") {
@@ -213,7 +237,7 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 				return err == nil && m.active() && sharedAccess(ctx, s.reader(), m, task, "") &&
 					(s.sharingPrimary() || s.confirmMember(r, digest, m.Revision))
 			})
-		default:
+		case "GET /v1/app/workspace/sessions/{id}":
 			item, err := s.readSessionSummary(ctx, id)
 			if err != nil {
 				internalError(w, err)
@@ -221,6 +245,8 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 			}
 			ws.decorate(&item)
 			write(w, 200, item)
+		default:
+			denyMember(w, r)
 		}
 		return
 	}
@@ -228,11 +254,9 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 	case "GET /v1/app/workspace/spaces":
 		write(w, 200, spaceList{Items: ws.Spaces, SelectedID: ws.Selected, Editable: s.sharingPrimary(), CurrentDeleted: space != "" && !ws.hasSpace(space)})
 		return
-	case "GET /v1/app/workspace/approvals":
-		s.approvals(w, r.WithContext(context.WithValue(ctx, workspaceKey{}, ws)))
-		return
 	}
-	devices, err := s.memberDevices(ctx, m)
+	ws.local = map[string]bool{}
+	devices, err := s.memberDevices(ctx, m, ws)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -244,7 +268,19 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 			ws.devices = append(ws.devices, d)
 		}
 	}
+	for key := range ws.local {
+		device, _, _ := strings.Cut(key, "/")
+		if !ws.inSpace(device, space) {
+			delete(ws.local, key)
+		}
+	}
+	if strings.Contains(r.Pattern, "/workspace/sessions/{id}") && r.Pattern != "PUT /v1/app/workspace/sessions/{id}/archive" {
+		s.localSessionRequest(w, r, ws, digest)
+		return
+	}
 	switch r.Pattern {
+	case "GET /v1/app/workspace/approvals":
+		s.approvals(w, r.WithContext(context.WithValue(ctx, workspaceKey{}, ws)))
 	case "GET /v1/app/workspace/devices":
 		write(w, 200, ws.devices)
 	case "GET /v1/app/workspace/sessions":
@@ -272,7 +308,7 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 
 func (s *Server) workspaceProjects(w http.ResponseWriter, r *http.Request, ws *memberWorkspace) {
 	args := append(make([]any, 6), ws.catalogArgs("", false)...)
-	rows, err := s.reader().QueryContext(r.Context(), memberCatalog+` SELECT device_id,project_id,agent,COUNT(*),MAX(updated_at) FROM catalog GROUP BY device_id,project_id,agent`, args...)
+	rows, err := s.reader().QueryContext(r.Context(), memberCatalog+memberProjectCatalog+` SELECT device_id,project_key,agent,COUNT(*),MAX(updated_at) FROM project_members GROUP BY device_id,project_key,agent`, args...)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -299,11 +335,23 @@ func (s *Server) workspaceProjects(w http.ResponseWriter, r *http.Request, ws *m
 		if !slices.Contains(agents[device], agent) {
 			agents[device] = append(agents[device], agent)
 		}
+		if filter := r.URL.Query().Get("deviceId"); filter != "" && device != filter {
+			continue
+		}
+		found := false
 		for i, p := range projects {
-			if p.DeviceID == device && p.Key == "id:"+project {
+			if p.DeviceID == device && p.Key == project {
+				found = true
 				projects[i].Count += count
 				projects[i].UpdatedAt = max(p.UpdatedAt, updated)
 			}
+		}
+		if !found {
+			name := strings.TrimPrefix(project, "name:")
+			if project == "standalone" {
+				name = "独立会话"
+			}
+			projects = append(projects, sessionProject{DeviceID: device, Key: project, Name: name, Count: count, UpdatedAt: updated})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -338,7 +386,13 @@ func (s *Server) changeWorkspace(w http.ResponseWriter, r *http.Request, ws *mem
 	switch r.Pattern {
 	case "PUT /v1/app/workspace/sessions/{id}/archive":
 		task, ok := strings.CutPrefix(id, "t-")
-		if !ok || !sharedAccess(ctx, s.reader(), ws.member, task, "") {
+		if strings.HasPrefix(id, "s-") {
+			task = id
+			_, ok = s.localSessionAccess(ctx, ws, id)
+		} else {
+			ok = ok && sharedAccess(ctx, s.reader(), ws.member, task, "")
+		}
+		if !ok {
 			denyMember(w, r)
 			return
 		}

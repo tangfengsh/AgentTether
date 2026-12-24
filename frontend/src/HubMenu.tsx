@@ -3,6 +3,8 @@ import { Platform, Text, View } from "react-native";
 import { errorMessage, type API, type Profile } from "./api";
 import { desktopPairCode, hubOrigin, pairURL, parsePairURL, webPairURL } from "./links";
 import { changeHubs, forgetHub, hubs, type SavedHub } from "./hubDirectory";
+import { label } from "./i18n";
+import { SettingsRow } from "./SettingsDialog";
 import { Sharing } from "./Sharing";
 import ScanPanel from "./ScanPanel";
 import { Action, common, Dialog, Field, Notice } from "./ui";
@@ -65,25 +67,29 @@ export function HubMenu({
   }
   if (sharing && api) return <Sharing api={api} close={() => manage(false)} />;
   const current = list.find((h) => (profile?.replyScope ? h.scope === profile.replyScope : h.origin === api?.origin));
+  const manageHubs = () => {
+    fail("");
+    setOpen(true);
+  };
+  // The desktop directory spans origins. Older clients only have the web list.
+  const [major = 0, minor = 0, patch = 0] = web ? (window.AgentTetherDesktopVersion ?? "").split(".").map(Number) : [];
+  const bridge = web && (major > 0 || minor > 1 || (minor === 1 && patch >= 142)) ? window.chrome?.webview : undefined;
   return (
-    <View style={{ paddingHorizontal: 12, paddingVertical: 3 }}>
-      <View style={common.row}>
-        <Action
-          compact
-          label="我的 Hub"
-          onPress={() => {
-            fail("");
-            setOpen(true);
-          }}
-        />
-        <Text numberOfLines={1} style={[common.muted, { flex: 1 }]}>
-          {current?.name || api?.origin}
-        </Text>
-        {profile?.sharing && <Action compact label="共享与用户" onPress={() => manage(true)} />}
-      </View>
+    <>
+      <SettingsRow title={label("切换 Hub")} value={current?.name || api?.origin} onPress={() => {
+        if (!bridge) return manageHubs();
+        try {
+          const bookmarks = list.map(({ origin, name, role }) => ({ origin, name, role }));
+          bridge.postMessage({ kind: "desktop-hub-open", hubs: bookmarks });
+        } catch {
+          manageHubs();
+        }
+      }} />
+      {!!bridge && <SettingsRow title={label("我的 Hub")} value={label("添加、重命名或移除")} onPress={manageHubs} />}
+      {!!profile?.sharing && !profile.member && <SettingsRow title="共享与用户" onPress={() => manage(true)} />}
       {open && (
         <Dialog
-          title="我的 Hub"
+          title={label("我的 Hub")}
           close={() => {
             setOpen(false);
             camera(false);
@@ -165,6 +171,6 @@ export function HubMenu({
           {!!error && <Notice danger message={error} />}
         </Dialog>
       )}
-    </View>
+    </>
   );
 }

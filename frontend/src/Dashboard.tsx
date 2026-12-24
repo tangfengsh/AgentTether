@@ -36,7 +36,7 @@ import { SessionProjects } from "./SessionProjects";
 import { SessionChanges, SessionReports } from "./SessionReview";
 import { SessionSubagents } from "./SessionSubagents";
 import { HubJoinDialog } from "./HubJoinDialog";
-import { DesktopUpdateSettings, SettingsDialog } from "./SettingsDialog";
+import { SettingsDialog } from "./SettingsDialog";
 import { spaceError, spaceName, SpaceDialog, type SpacePanel } from "./Spaces";
 import { Action, Chip, colors, common, Dialog, Empty, Field, Notice } from "./ui";
 import { useSpaces } from "./useSpaces";
@@ -98,7 +98,7 @@ function keepEqual<T>(previous: T | undefined, next: T): T {
 type Tab = "sessions" | "inbox" | "devices";
 type SessionView = "recent" | "projects" | "history";
 const detailTabs = [{ id: "chat", title: "对话" }, { id: "changes", title: "改动" }, { id: "reports", title: "报告" }] as const;
-type Panel = "skills" | "dispatch" | "project" | "link" | "desktop-link" | "worker" | "settings" | "worker-updates" | "login-sessions" | "hub-password" | "hub-join";
+type Panel = "member-account" | "skills" | "dispatch" | "project" | "link" | "desktop-link" | "worker" | "settings" | "worker-updates" | "login-sessions" | "hub-password" | "hub-join";
 type HistoryPage = { filter: HistoryFilter; items: Session[]; cursor?: Session; more: boolean };
 type ControlInput = Omit<Extract<Control, { kind: "steer" }>, "id"> | Omit<Extract<Control, { kind: "approve" }>, "id"> |
   Omit<Extract<Control, { kind: "answer" }>, "id"> | { kind: "stop" };
@@ -951,14 +951,9 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
         switchHub={onSwitchHub ? () => onSwitchHub({ sessionId: `w-${acceptanceID}` }) : undefined} />}
       {activity && <MemberActivity api={api} selected={creator?.id} close={() => setActivity(false)}
         choose={(id, name) => { if (route) closeDetail(); setCreator(id && name ? { id, name } : undefined); setActivity(false); }} />}
-      {profile.member && (panel === "dispatch" || panel === "settings") && <Dialog title={label(panel === "dispatch" ? "派活" : "设置")} close={() => setPanel(null)}>
-        {panel === "settings" && <>
-          {hubMenu}
-          <DesktopUpdateSettings />
-          <Action label="管理空间" onPress={() => { setPanel(null); openSpaces({ kind: "manage" }); }} />
-          {onSwitchHub && <Action label={switchLabel} onPress={() => void onSwitchHub(route)} />}
-        </>}
-        <MemberDashboard mode={panel} profile={profile} api={api} expire={onExpired} logout={onLogout}
+      {profile.member && (panel === "dispatch" || panel === "member-account") &&
+        <Dialog title={label(panel === "dispatch" ? "派活" : "共享账号")} close={() => setPanel(panel === "dispatch" ? null : "settings")}>
+        <MemberDashboard mode={panel === "dispatch" ? "dispatch" : "settings"} profile={profile} api={api} expire={onExpired} logout={onLogout}
           allowedDevices={devices.map((d) => d.id)} done={(id) => { setPanel(null); select("t-" + id); refresh(); }} />
       </Dialog>}
       {!profile.member && panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
@@ -990,14 +985,14 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
       {panel === "skills" && <Skills api={api} close={() => setPanel("settings")} />}
-      {!profile.member && panel === "settings" && <SettingsDialog hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
-        desktopNotifications={desktopNotifications} close={() => setPanel(null)}
+      {panel === "settings" && <SettingsDialog hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
+        desktopNotifications={desktopNotifications} close={() => setPanel(null)} onMemberAccount={() => setPanel("member-account")}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
         onSwitchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
         onLink={canManageHub ? () => setPanel("link") : undefined} onLogout={onLogout}
         onDesktopLink={canManageHub ? () => setPanel("desktop-link") : undefined}
         onUpdates={canManageHub ? () => setPanel("worker-updates") : undefined}
-        onHubJoin={profile.client === "web" && profile.hubPair?.node === "home" ? () => setPanel("hub-join") : undefined}
+        onHubJoin={canManageHub && profile.hubPair?.node === "home" ? () => setPanel("hub-join") : undefined}
         onSessions={() => setPanel("login-sessions")} onPassword={() => setPanel("hub-password")} />}
       {panel === "worker-updates" && canManageHub && <WorkerUpdateDialog api={api} devices={devices} active={active} close={() => setPanel(null)} />}
       {panel === "login-sessions" && <LoginSessionsDialog api={api} adminConsole={canManageHub} access={loginManagement} onAccessChange={setLoginManagement} active={active}
@@ -1667,7 +1662,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     setDetailTab(tab);
   }
   const reviewTabs = <View accessibilityRole="tablist" style={mobile ? styles.mobileReviewNav : styles.tools}>
-    {detailTabs.filter((tab) => !api.workspace || tab.id !== "reports").map((tab) => <Action key={tab.id} label={label(tab.title)} kind="quiet" role="tab"
+    {detailTabs.filter((tab) => !api.workspace || (tab.id !== "reports" && (tab.id !== "changes" || !id.startsWith("s-")))).map((tab) => <Action key={tab.id} label={label(tab.title)} kind="quiet" role="tab"
       dense={!mobile} compact={mobile} selected={detailTab === tab.id} onPress={() => openDetailTab(tab.id)} />)}
   </View>;
 
@@ -1717,7 +1712,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
             {sessionInfo}
           </View>
           {mobile && <View style={styles.sessionMenuReview}>
-            {detailTabs.filter((tab) => tab.id !== "chat" && (!api.workspace || tab.id !== "reports")).map((tab) => {
+            {detailTabs.filter((tab) => tab.id !== "chat" && (!api.workspace || (tab.id !== "reports" && (tab.id !== "changes" || !id.startsWith("s-"))))).map((tab) => {
               const name = label(tab.id === "changes" ? "查看改动" : "查看报告");
               return <Pressable key={tab.id} accessibilityRole="button" accessibilityLabel={name}
                 onPress={() => openDetailTab(tab.id)} style={({ pressed }) => [styles.sessionMenuEntry, pressed && styles.scopePressed]}>

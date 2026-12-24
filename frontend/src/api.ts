@@ -330,7 +330,7 @@ export function apiFor(connection: Connection, workspace?: Member) {
         method: "POST", body, signal, headers: { "Content-Type": "application/octet-stream" },
       }),
     attachmentSource: (sessionId: string, id: string, download = false) => ({
-      uri: `${connection.origin}/v1/app${attachmentPath(sessionId, id)}${download ? "?download=1" : ""}`,
+      uri: `${connection.origin}/v1/app${workspace ? "/workspace" : ""}${attachmentPath(sessionId, id)}${download ? "?download=1" : ""}`,
       ...(connection.token ? { headers: { Authorization: `Bearer ${connection.token}` } } : {}),
     }),
     attachmentBytes: async (sessionId: string, id: string) =>

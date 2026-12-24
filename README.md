@@ -12,7 +12,7 @@ answer questions and review approval requests through a self-hosted Hub.
 
 ## Start a local Hub and Worker
 
-New Workers sync past and new local Agent sessions by default. The Hub owner can read them. Shared members cannot. To opt out, deselect session sync in **Devices → Add computer** or use `-observe-agents=false` with `install` or `pair`.
+New Workers sync past and new local Agent sessions by default. Only the owner can see them by default. Under **Sharing and users**, grant local session viewing, control and approval separately. Control and approval require viewing. Project-specific grants exclude sessions without a matching project ID. To opt out, deselect session sync in **Devices → Add computer** or use `-observe-agents=false` with `install` or `pair`.
 
 **Windows quick start** — Download `AgentTether-Start-<build>.cmd` from the [rolling beta](https://github.com/tangfengsh/AgentTether/releases/tag/v0.1.0-beta), verify its checksum and double-click as a regular user. It checks the Setup ZIP, starts a loopback-only Hub on port 19443 and opens the console. Use the admin token from the displayed hub.env and the local CA under admin-tls/root.crt. Paste the one-time command from Devices → Add computer into the launcher. Keep the Hub window open. Reopening the same launcher reuses data in `%LOCALAPPDATA%\AgentTetherQuickStart\data`. Already have a Hub? Use Devices to add just the Worker.
 
@@ -120,7 +120,7 @@ HarmonyOS release asset. If you only need mobile access, use a phone browser.
 
 In **Connect a phone** or **Pair the desktop app**, choose the Hub owner or an existing member. Owner codes grant full access and are for your own devices only. A new member code replaces that member’s unused invitation. Check the name before confirming. In **Sign-ins**, you can see who signed in and disconnect a single device.
 
-Open **Settings → My Hubs** to add, rename or switch connections. The native app keeps the most recent connection as the startup default in secure storage. A primary and standby form one entry. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
+Owners and shared members can use **Settings → Switch Hub**. On Windows, use **My Hubs** to add or rename connections. The native app keeps the most recent connection as the startup default in secure storage. A primary and standby form one entry. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
 
 Under **Settings → Sharing and users**, invite a trusted member to the whole Hub (including future Workers) or selected Workers. Choose registered projects, Agent permissions, Git operations and Skills. Per-Worker restrictions can narrow these permissions. Invitations expire after ten minutes and work once. The member needs only the client. Existing owner sessions and Worker pairing stay in place.
 

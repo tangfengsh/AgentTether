@@ -12,19 +12,19 @@ import { LanguageOptions } from "./LanguageSelector";
 import { copyText, harmonySettings, notificationRegistration, notificationUnavailable, readNotificationPreference, saveNotificationPreference, windowsDesktop, type supportedProvider } from "./platform";
 import { Action, colors, common, Dialog, Notice } from "./ui";
 
-function SettingsRow({ title, value, onPress, disabled = false, expanded, navigate = true }: {
+export function SettingsRow({ title, value, onPress, disabled = false, expanded, navigate = true }: {
   title: string; value?: string; onPress: () => void; disabled?: boolean; expanded?: boolean; navigate?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={value}
     accessibilityState={{ disabled, expanded }} onPress={onPress} disabled={disabled}
     style={({ pressed }) => [styles.row, pressed && styles.pressed, disabled && styles.disabled]}>
     <Text style={styles.rowTitle}>{title}</Text>
-    {!!value && <Text style={styles.rowValue} numberOfLines={1}>{value}</Text>}
+    {!!value && <Text style={styles.rowValue}>{value}</Text>}
     {navigate && <Text accessible={false} style={styles.chevron}>{expanded ? "⌄" : "›"}</Text>}
   </Pressable>;
 }
 
-export function DesktopUpdateSettings() {
+function DesktopUpdateSettings() {
   const [expanded, setExpanded] = useState(false);
   if (Platform.OS !== "web" || !windowsDesktop) return null;
   return <>
@@ -34,11 +34,11 @@ export function DesktopUpdateSettings() {
   </>;
 }
 
-export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotifications, close, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
+export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotifications, close, onMemberAccount, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
   api: API; profile: Profile; provider: ReturnType<typeof supportedProvider>; desktopNotifications: DesktopNotificationSettings; close: () => void;
   hubMenu?: React.ReactNode;
   onHubJoin?: () => void;
-  onSkills: () => void; onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
+  onMemberAccount: () => void; onSkills: () => void; onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
   onLogout: () => Promise<void>; onSwitchHub?: () => Promise<void>;
 }) {
   const preference = useLanguage();
@@ -47,7 +47,7 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
   const [languageOpen, setLanguageOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [primaryUpdate, setPrimaryUpdate] = useState(false);
-  const canManagePrimary = profile.client === "web" && profile.hubPair?.node === "office";
+  const canManagePrimary = !profile.member && profile.client === "web" && profile.hubPair?.node === "office";
   const [notificationDetails, setNotificationDetails] = useState(false);
   const [latency, setLatency] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -123,16 +123,18 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
     {showAddress && <Notice message={label("长按选择并复制原文。")} />}
     <View style={styles.group}>
       {hubMenu}
-      <SettingsRow title={label("测试 Hub 延迟")} expanded={latency} onPress={() => setLatency((open) => !open)} />
-      {latency && <View style={styles.options}><HubLatency origin={api.origin} hubPair={profile.hubPair} /></View>}
-    </View>
-    <View style={styles.group}>
-      <SettingsRow title="技能中心" value="Worker 目录与同步" onPress={onSkills} />
-      {!!onSpaces && <SettingsRow title={t("manageSpaces")} onPress={onSpaces} />}
       {!!onSwitchHub &&
         <SettingsRow title={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")}
           value={switching ? label("正在切换…") : undefined} disabled={busy || switching} onPress={() => void switchHub()} />}
       {!!switchError && <View style={styles.options}><Notice message={switchError} danger /></View>}
+      <SettingsRow title={label("测试 Hub 延迟")} expanded={latency} onPress={() => setLatency((open) => !open)} />
+      {latency && <View style={styles.options}><HubLatency origin={api.origin} hubPair={profile.hubPair} /></View>}
+    </View>
+    <View style={styles.group}>
+      {profile.member
+        ? <SettingsRow title={label("共享账号")} value={profile.member.Name} onPress={onMemberAccount} />
+        : <SettingsRow title="技能中心" value="Worker 目录与同步" onPress={onSkills} />}
+      {!!onSpaces && <SettingsRow title={t("manageSpaces")} onPress={onSpaces} />}
       {canManagePrimary && <>
         <SettingsRow title={label("升级主 Hub")} expanded={primaryUpdate} onPress={() => setPrimaryUpdate((open) => !open)} />
         {primaryUpdate && <View style={styles.options}><PrimaryHubUpdate api={api} /></View>}
@@ -182,13 +184,13 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
         </>}
       </View>
     </View>
-    <View style={styles.section}>
+    {!profile.member && <View style={styles.section}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>{label("账号管理")}</Text>
       <View style={styles.group}>
         <SettingsRow title={label("登录会话")} onPress={onSessions} />
         <SettingsRow title={label("Hub 密码")} onPress={onPassword} />
       </View>
-    </View>
+    </View>}
     {!!status && <Notice message={label(status)} />}
     {!!error && <Notice danger message={label(error)} />}
   </Dialog>;

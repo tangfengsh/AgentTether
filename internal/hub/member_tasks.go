@@ -80,7 +80,7 @@ type assignment struct {
 	Options sharedOptions
 }
 
-func (s *Server) memberDevices(ctx context.Context, m member) ([]protocol.Device, error) {
+func (s *Server) memberDevices(ctx context.Context, m member, ws *memberWorkspace) ([]protocol.Device, error) {
 	ds, err := s.devices(ctx)
 	if err != nil {
 		return nil, err
@@ -95,6 +95,10 @@ func (s *Server) memberDevices(ctx context.Context, m member) ([]protocol.Device
 		s.mu.Unlock()
 		v := protocol.Device{ID: d.ID, Name: d.Name, Platform: d.Platform, Online: online, Projects: []protocol.Project{}}
 		for _, p := range d.Projects {
+			if ws != nil && ws.member.Grant.on(d.ID).has("viewLocal") && m.Grant.project(d.ID, p.ID) &&
+				(p.ID != protocol.AllAgentSessionsID || m.Grant.AllProjects) {
+				ws.local[d.ID+"/"+p.ID] = true
+			}
 			if !p.ObserveOnly && p.ID != protocol.DefaultWorkspaceID && m.Grant.project(d.ID, p.ID) {
 				v.Projects = append(v.Projects, protocol.Project{ID: p.ID, Name: p.Name})
 			}
@@ -105,7 +109,7 @@ func (s *Server) memberDevices(ctx context.Context, m member) ([]protocol.Device
 }
 func (s *Server) memberHome(w http.ResponseWriter, r *http.Request, m member) {
 	ctx := r.Context()
-	devices, err := s.memberDevices(ctx, m)
+	devices, err := s.memberDevices(ctx, m, nil)
 	if err != nil {
 		internalError(w, err)
 		return

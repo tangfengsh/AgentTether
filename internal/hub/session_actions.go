@@ -156,8 +156,8 @@ func takeSessionAction(ctx context.Context, tx *sql.Tx, device string) (*protoco
 	now := time.Now().UnixMilli()
 	var action protocol.SessionAction
 	err := tx.QueryRowContext(ctx, `SELECT a.id,a.kind,a.turn_id,a.expires_at,s.native_id,s.project_id,`+observedAgent+`
-		FROM session_actions a JOIN observed_sessions s ON s.id=a.session_id JOIN app_sessions issuer ON issuer.id=a.issuer_id
-		WHERE s.device_id=? AND a.state='queued' AND a.expires_at>? AND (issuer.expires_at=0 OR issuer.expires_at>?)
+		FROM session_actions a JOIN observed_sessions s ON s.id=a.session_id LEFT JOIN app_sessions issuer ON issuer.id=a.issuer_id
+		WHERE s.device_id=? AND a.state='queued' AND a.expires_at>? AND `+activeLocalIssuer("a.issuer_id", "issuer")+`
 		  AND s.project_id=a.project_id AND s.status='running' AND a.turn_id=`+observedActiveTurn+` AND `+stopTurnGranted+
 		` ORDER BY a.expires_at,a.id LIMIT 1`, device, now, now).
 		Scan(&action.ID, &action.Kind, &action.TurnID, &action.ExpiresAt, &action.ThreadID, &action.ProjectID, &action.Agent)

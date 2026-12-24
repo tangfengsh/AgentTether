@@ -10,6 +10,16 @@ test("member grants and Worker restrictions show complete labels at phone and de
   await button("设置").click();
   await button("共享与用户").click();
   await button("共享 Hub").click();
+  const local = (name: string) => page.getByRole("checkbox", {name: name + "电脑本机任务", exact:true});
+  for (const name of ["查看", "操作", "审批"]) await expect(local(name)).not.toBeChecked();
+  await local("操作").check();
+  await expect(local("查看")).toBeChecked();
+  await expect(local("审批")).not.toBeChecked();
+  await local("审批").check();
+  await local("查看").uncheck();
+  await expect(local("操作")).not.toBeChecked();
+  await expect(local("审批")).not.toBeChecked();
+  await local("查看").check();
   const name = "复用本机 Agent 的 API 配置";
   const grant = page.getByRole("checkbox", { name, exact: true });
   await grant.check();
@@ -63,17 +73,28 @@ test("owner invites a member without replacing the original login", async ({ pag
   const button = (name: string) => guest.getByRole("button", { name, exact: true });
   await button("设置").click();
   await expect(button("桌面版")).toHaveCount(0);
+  for (const name of ["切换 Hub", "测试 Hub 延迟", "语言", "管理空间", "退出登录"]) await expect(button(name)).toBeVisible();
+  for (const name of ["登录会话", "Hub 密码", "共享与用户", "技能中心", "升级主 Hub"]) await expect(button(name)).toHaveCount(0);
+  await button("切换 Hub").click();
+  await expect(button("当前 Hub")).toBeDisabled();
+  await guest.getByRole("button", { name: "关闭", exact: true }).last().click();
+  await button("共享账号").click();
+  await expect(guest.getByText(/Share test · .*台授权设备/)).toBeVisible();
+  await button("关闭").click();
+  await expect(button("共享账号")).toBeVisible();
   await button("关闭").click();
 
   const desktop = await guest.context().newPage();
   await desktop.addInitScript(() => {
-    window.AgentTetherDesktopVersion = "0.1.4";
+    window.AgentTetherDesktopVersion = "0.1.142";
     const bridge = new EventTarget();
-    Reflect.set(bridge, "postMessage", ({ kind }: { kind: string }) => {
+    Reflect.set(bridge, "postMessage", (message: { kind: string }) => {
+      const { kind } = message;
+      if (kind === "desktop-hub-open") Reflect.set(window, "openedHubMenu", message);
       const status = kind === "desktop-update-state" ? "current" : kind === "desktop-check-update" ? "available"
         : kind === "desktop-install-update" ? "restarting" : "";
       if (status) bridge.dispatchEvent(new MessageEvent("message", {
-        data: { kind: "desktop-update", status, latest: "0.1.139" },
+        data: { kind: "desktop-update", status, latest: "0.1.143" },
       }));
     });
     Reflect.set(window.chrome ??= {}, "webview", bridge);
@@ -83,9 +104,25 @@ test("owner invites a member without replacing the original login", async ({ pag
   await action("设置").click();
   await expect(action("Worker 更新")).toHaveCount(0);
   await expect(action("共享与用户")).toHaveCount(0);
+  await desktop.setViewportSize({ width: 390, height: 844 });
+  await expect(action("切换 Hub")).toBeInViewport();
+  await expect(action("我的 Hub")).toBeInViewport();
+  await action("我的 Hub").click();
+  await action("重命名").click();
+  await desktop.getByLabel("显示名称", { exact: true }).fill("Mac mini · 团队");
+  await action("保存").click();
+  await expect(desktop.getByText("Mac mini · 团队 · Share test", { exact: true })).toBeVisible();
+  await action("关闭").last().click();
+  await expect(action("切换 Hub")).toContainText("Mac mini · 团队");
+  await desktop.screenshot({ animations: "disabled", path: test.info().outputPath("member-settings.png") });
+  await action("切换 Hub").click();
+  const opened = await desktop.evaluate(() => Reflect.get(window, "openedHubMenu"));
+  expect(opened.kind).toBe("desktop-hub-open");
+  expect(opened.hubs).toContainEqual({ origin: new URL(desktop.url()).origin, name: "Mac mini · 团队", role: "Share test" });
+  expect(JSON.stringify(opened)).not.toContain("scope");
   await action("桌面版").click();
   await action("检查桌面版更新").click();
-  await expect(desktop.getByText("最新版本 v0.1.139")).toBeVisible();
+  await expect(desktop.getByText("最新版本 v0.1.143")).toBeVisible();
   await action("安装并重启桌面版").click();
   await expect(desktop.getByText("正在重启桌面版…")).toBeVisible();
   await desktop.evaluate(() => {
@@ -149,7 +186,7 @@ test("Hub bookmarks retain the owner session and never store a pairing secret", 
   await page.getByLabel("Hub 密码或管理员令牌").fill(admin);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "我的 Hub", exact: true }).click();
+  await page.getByRole("button", { name: "切换 Hub", exact: true }).click();
   await page.getByRole("button", { name: "重命名", exact: true }).click();
   await page.getByLabel("显示名称", { exact: true }).fill("Hub one");
   await page.getByRole("button", { name: "保存", exact: true }).click();
@@ -167,7 +204,7 @@ test("Hub bookmarks retain the owner session and never store a pairing secret", 
   await page.waitForURL("https://second.example.test/#pair=" + secret);
   await page.goto("/");
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "我的 Hub", exact: true }).click();
+  await page.getByRole("button", { name: "切换 Hub", exact: true }).click();
   await expect(page.getByText(/Hub one ·/)).toBeVisible();
   await expect(page.getByText(/second.example.test ·/)).toBeVisible();
   const saved = await page.evaluate(() => localStorage.getItem("agenttether.hubs.v2"));
@@ -229,5 +266,35 @@ test("phone codes identify the selected member and the owner can disconnect just
     expect((await page.request.get("/v1/app/me")).status()).toBe(200);
   } finally {
     await phone.close();
+  }
+});
+
+test("member can read local history with view permission alone", async ({ page, browser }) => {
+  const admin = process.env.AGENTTETHER_UI_ADMIN;
+  if (!admin || process.env.AGENTTETHER_UI_WRITE !== "1") throw Error("Test fixture required");
+  await page.goto("/");
+  await page.getByLabel("Hub 密码或管理员令牌").fill(admin);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "共享与用户" }).click();
+  await page.getByRole("button", { name: "共享 Hub" }).click();
+  await page.getByLabel("成员名称").fill("Local viewer");
+  await page.getByLabel("确认 Git 提交姓名").fill("Member");
+  await page.getByLabel("确认 Git 提交邮箱").fill("viewer@example.test");
+  await page.getByRole("checkbox", { name: "查看电脑本机任务", exact: true }).check();
+  await page.getByRole("button", { name: "生成邀请" }).click();
+  const link = await page.getByText(/^https:.*#pair=/).textContent();
+  const guestContext = await browser.newContext({ ignoreHTTPSErrors: true, locale: "zh-CN" });
+  const guest = await guestContext.newPage();
+  try {
+    await guest.goto(link!);
+    await guest.getByRole("button", { name: "确认登录" }).click();
+    await expect(guest.getByText(/Local viewer ·/)).toBeVisible();
+    const timeline = guest.waitForResponse(r => /workspace\/sessions\/s-[^/]+\/timeline/.test(r.url()));
+    await guest.getByRole("button", { name: /^打开会话 / }).first().click();
+    expect((await timeline).status()).toBe(200);
+    await expect(guest.getByRole("textbox", { name: "给原会话发指令" })).toHaveCount(0);
+  } finally {
+    await guestContext.close();
   }
 });

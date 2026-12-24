@@ -53,6 +53,9 @@ const rights: [string, string][] = [
   ["others", "查看其他成员任务"],
   ["replyOthers", "操作其他成员任务"],
   ["approveOthers", "审批其他成员任务"],
+  ["viewLocal", "查看电脑本机任务"],
+  ["operateLocal", "操作电脑本机任务"],
+  ["approveLocal", "审批电脑本机任务"],
   ["pull", "获取远端代码"],
   ["commit", "提交到任务分支"],
   ["push", "推送任务分支"],
@@ -253,10 +256,19 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
                 key={k}
                 title={title}
                 checked={g.Rights.includes(k)}
-                onPress={() => grant({ Rights: toggle(g.Rights, k) })}
+                onPress={() => {
+                  let next = toggle(g.Rights, k);
+                  if (k === "viewLocal" && !next.includes(k))
+                    next = next.filter(right => right !== "operateLocal" && right !== "approveLocal");
+                  if ((k === "operateLocal" || k === "approveLocal") && next.includes(k) && !next.includes("viewLocal"))
+                    next.push("viewLocal");
+                  grant({ Rights: next });
+                }}
               />
             ))}
           </View>
+          <Notice message="本机任务包含授权电脑上的历史和新增会话。操作或审批会同时开启查看。只选指定项目时，不显示未关联项目的会话。" />
+          {g.Rights.includes("operateLocal") && <Notice message="该成员可以在电脑原有会话中追加指令和停止任务，操作会直接影响本机工作目录。" />}
           <Text style={common.label}>Git 认证</Text>
           <View style={common.row}>
             {(
@@ -528,7 +540,7 @@ export function MemberDashboard({
             <Text style={common.section}>
               {m.Name} · {home.devices.length} 台授权设备
             </Text>
-            {mode !== "dispatch" && provider && (
+            {!mode && provider && (
               <Action
                 compact
                 label={subscribed ? "关闭任务通知" : "开启任务通知"}
@@ -536,7 +548,7 @@ export function MemberDashboard({
                 onPress={() => void notifications()}
               />
             )}
-            {mode !== "dispatch" && <Action compact label="退出登录" onPress={() => void logout().catch((e) => fail(errorMessage(e)))} />}
+            {!mode && <Action compact label="退出登录" onPress={() => void logout().catch((e) => fail(errorMessage(e)))} />}
           </View>
           <Text selectable style={common.muted}>
             Git · {m.Author} &lt;{m.Email}&gt; ·{" "}

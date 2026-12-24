@@ -46,6 +46,10 @@ export const messages = {
 } as const satisfies Record<string, Translation>;
 
 export const appLabels: Record<string, Translation> = {
+  "切换 Hub": ["Switch Hub", "切换 Hub", "切換 Hub", "Hub を切り替え", "Hub 전환"],
+  "我的 Hub": ["My Hubs", "我的 Hub", "我的 Hub", "マイ Hub", "내 Hub"],
+  "添加、重命名或移除": ["Add, rename or remove", "添加、重命名或移除", "新增、重新命名或移除", "追加・名前の変更・削除", "추가, 이름 변경 또는 삭제"],
+  "共享账号": ["Shared account", "共享账号", "共用帳號", "共有アカウント", "공유 계정"],
   "新码会替换该成员未使用的邀请，已登录的设备不受影响。": ["A new code replaces this member’s unused invitation. Signed-in devices stay connected.", "新码会替换该成员未使用的邀请，已登录的设备不受影响。", "新碼會取代該成員未使用的邀請，已登入的裝置不受影響。", "新しいコードは未使用の招待に代わります。ログイン済みの端末には影響しません。", "새 코드가 이 멤버의 미사용 초대를 대체합니다. 로그인된 기기에는 영향이 없습니다."],
   "配对用户": ["Pairing account", "配对用户", "配對使用者", "ペアリングするユーザー", "페어링 사용자"],
   "管理成员": ["Manage members", "管理成员", "管理成員", "メンバーを管理", "멤버 관리"],
@@ -923,7 +927,7 @@ export const appLabels: Record<string, Translation> = {
   "在目标 Mac 下载 Worker，在终端进入下载文件所在目录后执行安装命令。": ["Download the Worker on the target Mac and run the installation command in Terminal from the download folder.", "在目标 Mac 下载 Worker，在终端进入下载文件所在目录后执行安装命令。", "在目標 Mac 下載 Worker，在終端機進入下載資料夾後執行安裝指令。", "対象の Mac に Worker をダウンロードし、ターミナルでダウンロード先に移動してインストールコマンドを実行します。", "대상 Mac에 Worker를 다운로드한 뒤 터미널에서 다운로드 폴더로 이동해 설치 명령을 실행하세요."],
   "下载 Windows x64 接入包": ["Download Windows x64 package", "下载 Windows x64 接入包", "下載 Windows x64 連接套件", "Windows x64 パッケージをダウンロード", "Windows x64 패키지 다운로드"],
   "下载 Mac Worker": ["Download Mac Worker", "下载 Mac Worker", "下載 Mac Worker", "Mac Worker をダウンロード", "Mac Worker 다운로드"],
-  "Hub 所有者可查看本机历史和新增会话，共享成员无法查看。": ["The Hub owner can read past and new local sessions. Shared members cannot.", "Hub 所有者可查看本机历史和新增会话，共享成员无法查看。", "Hub 擁有者可查看本機歷史和新增對話，共用成員無法查看。", "Hub 所有者はこの端末の過去と新規のセッションを閲覧できます。共有メンバーは閲覧できません。", "Hub 소유자는 이 컴퓨터의 기존 세션과 새 세션을 볼 수 있습니다. 공유 멤버는 볼 수 없습니다."],
+  "Hub 所有者可查看本机历史和新增会话。共享成员默认不可见，需单独授权。": ["The Hub owner can read past and new local sessions. Shared members need separate permission.", "Hub 所有者可查看本机历史和新增会话。共享成员默认不可见，需单独授权。", "Hub 擁有者可查看本機歷史和新增對話，共用成員須另獲授權。", "Hub 所有者はこの端末の過去と新規のセッションを閲覧できます。共有メンバーには別途許可が必要です。", "Hub 소유자는 이 컴퓨터의 기존 세션과 새 세션을 볼 수 있습니다. 공유 멤버에게는 별도 권한이 필요합니다."],
   "同步这台电脑当前用户的 Agent 会话": ["Sync agent sessions for the current user on this computer", "同步这台电脑当前用户的 Agent 会话", "同步這部電腦目前使用者的 Agent 對話", "このコンピューターの現在のユーザーのエージェントセッションを同期", "이 컴퓨터의 현재 사용자 에이전트 세션 동기화"],
   "安装命令": ["Installation command", "安装命令", "安裝指令", "インストールコマンド", "설치 명령"],
   "复制安装命令": ["Copy installation command", "复制安装命令", "複製安裝指令", "インストールコマンドをコピー", "설치 명령 복사"],

@@ -60,7 +60,7 @@ export function WorkerPairing({ api, profile, close }: { api: API; profile: Prof
       onPress={() => void Linking.openURL(`${api.origin}/v1/app/installers/${platform.path}`).catch((problem) => setError(errorMessage(problem)))} />}
     <Action label={label("同步这台电脑当前用户的 Agent 会话")} selected={share}
       onPress={() => { setShare(!share); setCopied(false); }} />
-    {share && <Text style={common.muted}>{label("Hub 所有者可查看本机历史和新增会话，共享成员无法查看。")}</Text>}
+    {share && <Text style={common.muted}>{label("Hub 所有者可查看本机历史和新增会话。共享成员默认不可见，需单独授权。")}</Text>}
     {valid && !!command && <>
       <Field label={label("安装命令")} value={command} editable={false} selectTextOnFocus />
       <Action label={copied ? label("已复制") : label("复制安装命令")} onPress={() => void copyText(command)
