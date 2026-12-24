@@ -211,12 +211,18 @@ test("旧鸿蒙外壳中提示使用 App 更新，不让安装包进入报告预
 test("鸿蒙新版从设置打开原生更新和切换 Hub", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
-    Object.assign(window, { AgentTetherHarmony: { openAppSettings() { document.title = "应用设置"; } } });
+    Object.assign(window, { AgentTetherHarmonyVersion: "v0.1.9 #145", AgentTetherHarmony: {
+      openHubDirectory() { document.title = "原生 Hub 列表"; },
+      openAppSettings() { document.title = "应用设置"; }
+    } });
   });
   await dashboard(page, new Set());
-  const entry = page.getByText("App 更新与切换 Hub", { exact: true });
+  const entry = page.getByText("App 版本与更新", { exact: true });
   await expect(entry).toHaveCount(0);
   await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "切换 Hub", exact: true }).click();
+  await expect(page).toHaveTitle("原生 Hub 列表");
+  await expect(page.getByText(/^v0\.1\.9 #145 · OTA [0-9a-f]{10}$/)).toBeVisible();
   await entry.click();
   await expect(page).toHaveTitle("应用设置");
 });

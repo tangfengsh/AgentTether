@@ -658,6 +658,11 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
     <Text style={styles.scopeValue} numberOfLines={1}>{currentSpace}</Text>
     <Text accessible={false} style={common.muted}>⌄</Text>
   </Pressable>;
+  const memberFilter = profile.memberOverview && !profile.member && <View style={styles.memberFilter}>
+    <Action dense={wide} compact label={creator?.name ?? label("成员任务")} kind="quiet" selected={!!creator} onPress={() => setActivity(true)} />
+    {creator && <Action dense={wide} glyph="×" label="全部会话" kind="quiet" onPress={() => setCreator(undefined)} />}
+  </View>;
+  const separateHistoryFilters = !wide && !!memberFilter && !!switchSpace;
   const switchLabel = label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub");
   const recoverySwitch = onSwitchHub && (hubStatus === "offline" || (!spaces.item && spaces.error) ||
     (detail && slowSummary === detail.sessionId)) ?
@@ -765,20 +770,22 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
                   </Text>}
                 </View>
                 {browsingHistory ? <>
-                  {!wide && switchSpace}
+                  {!separateHistoryFilters && memberFilter}
+                  {!wide && !separateHistoryFilters && switchSpace}
                   <Action dense={wide} label={historyReturn === "projects" ? label("返回项目") : label("返回最近")} compact={!wide} onPress={() => {
                     if (route) closeDetail();
                     setSessionView(historyReturn);
                   }} />
-                </> : <View style={common.row}>
-                  <Action dense={wide} label={label("历史记录")} kind="quiet" onPress={() => openHistory()} />
+                </> : <View style={styles.listActions}>
+                  {memberFilter}
+                  <Action dense={wide} compact={!wide} label={label("历史记录")} kind="quiet" onPress={() => openHistory()} />
                   {sessionView === "projects" && devices.some(canCreateProject) &&
                     <Action dense={wide} label={label("新建项目")} onPress={() => selectPanel("project")} />}
                 </View>}
               </View>
-              {profile.memberOverview && <View style={common.row}>
-                <Action dense label={creator?.name ?? "成员任务"} kind="quiet" selected={!!creator} onPress={() => setActivity(true)} />
-                {creator && <Action dense label="全部会话" kind="quiet" onPress={() => setCreator(undefined)} />}
+              {browsingHistory && separateHistoryFilters && <View style={styles.listHeaderLine}>
+                {memberFilter}
+                {switchSpace}
               </View>}
               {!browsingHistory && <View style={styles.listHeaderLine}>
                 <View accessibilityRole="radiogroup" accessibilityLabel={label("会话")} style={styles.sessionModes}>
@@ -2452,6 +2459,8 @@ const styles = StyleSheet.create({
   listHeader: { gap: 4, width: "100%", maxWidth: 840, alignSelf: "center", paddingVertical: 8, paddingHorizontal: 16 },
   listHeaderLine: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   listHeading: { minWidth: 0, flexShrink: 1, gap: 2 },
+  listActions: { ...common.row, flexShrink: 1, justifyContent: "flex-end", gap: 4 },
+  memberFilter: { flexDirection: "row", alignItems: "center", gap: 2 },
   boardTitle: { color: colors.text, fontSize: 22, lineHeight: 28, fontWeight: "700" },
   sessionModes: { flexDirection: "row", alignItems: "center", gap: 2, backgroundColor: colors.raised, borderRadius: 11, padding: 1 },
   deviceOverview: { gap: 5 },

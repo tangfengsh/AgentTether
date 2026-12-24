@@ -147,6 +147,7 @@ El conector sale desde el Hub privado hacia la pasarela por WSS en el puerto 443
 ## Teléfono y Workers
 
 - Los navegadores y HarmonyOS NEXT pueden abrir la web móvil pública. Los clientes nativos de iOS y Android se emparejan mediante el Hub privado. [Conectar el teléfono](README.md#open-the-control-console)
+- En los ajustes de HarmonyOS NEXT puedes cambiar entre los Hubs personales y compartidos guardados en el teléfono y ver las versiones del HAP y de la interfaz OTA. Es posible que debas iniciar sesión de nuevo. Guarda los borradores antes de recargar. Al volver desde el inicio, la aplicación pasa a segundo plano.
 - Instala el Worker con [una invitación](README.md#pair-and-authorize-a-computer) en la cuenta de usuario que tiene acceso a los proyectos.
 - Usa [las actualizaciones firmadas](README.md#manage-signed-worker-updates) para distribuir nuevas versiones desde el Hub. El [manual completo en inglés](README.md) incluye sesiones, aprobaciones, notificaciones y verificación.
 

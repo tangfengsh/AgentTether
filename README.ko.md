@@ -147,6 +147,7 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 ./scripts/self-host.sh local
 ## 휴대전화와 Worker
 
 - 브라우저와 HarmonyOS NEXT에서는 공개 모바일 웹을 사용할 수 있습니다. iOS와 Android 네이티브 앱은 사설 Hub에서 페어링합니다. [휴대전화 연결](README.md#open-the-control-console)
+- HarmonyOS NEXT 앱 설정에서 휴대폰에 저장한 개인 및 공유 Hub를 전환하고 HAP 버전과 화면 OTA 버전을 확인할 수 있습니다. 다시 로그인해야 할 수 있습니다. 새로고침 전에 초안을 저장하세요. 홈 화면에서 뒤로 가면 앱이 백그라운드로 전환됩니다.
 - [Worker 페어링 안내](README.md#pair-and-authorize-a-computer)에 따라 작업 디렉터리 권한이 있는 사용자 계정으로 설치하고 실행합니다.
 - Hub에서 [서명된 Worker 업데이트](README.md#manage-signed-worker-updates)를 배포할 수 있습니다. [영어 전체 문서](README.md)에는 세션, 승인, 알림 및 검증 절차가 있습니다.
 

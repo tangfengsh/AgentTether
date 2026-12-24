@@ -147,6 +147,7 @@ AGENTTETHER_SETUP_PRIVATE_IP=192.168.1.20 ./scripts/self-host.sh local
 ## 手機與 Worker
 
 - 瀏覽器和 HarmonyOS NEXT 可使用公開手機頁面。iOS、Android 原生用戶端透過私有 Hub 入口配對。請查看[手機連線指南](README.md#open-the-control-console)。
+- 在 HarmonyOS NEXT 的設定中可切換本機儲存的個人與共享 Hub，並查看 HAP 和介面 OTA 版本。切換後可能需重新登入，重新整理前請儲存草稿。在首頁返回會讓應用程式進入背景。
 - 在工作電腦上依[Worker 配對指南](README.md#pair-and-authorize-a-computer)安裝，以持有專案權限的使用者帳戶執行。
 - [Worker 更新](README.md#manage-signed-worker-updates)由 Hub 發布簽章套件。[完整英文文件](README.md)涵蓋專案授權、既有對話、通知與驗證。
 

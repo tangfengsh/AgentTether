@@ -100,3 +100,36 @@ export function notificationPath(session: string, approval: string): string {
   return '/?session=' + encodeURIComponent(session) +
     (task.test(approval) ? '&approval=' + encodeURIComponent(approval) : '');
 }
+
+export interface HubBookmark {
+  origin: string;
+  name: string;
+  role: string;
+}
+
+// Only retain display data. Cookies, pairing secrets and reply scopes belong to the site.
+export function readBookmarks(raw: string): HubBookmark[] {
+  const result: HubBookmark[] = [];
+  try {
+    const items = JSON.parse(raw) as HubBookmark[];
+    if (!Array.isArray(items)) return result;
+    for (const item of items) {
+      if (!item || typeof item.origin !== 'string' || !item.origin || hubOrigin(item.origin) !== item.origin ||
+        result.some((h: HubBookmark) => h.origin === item.origin)) continue;
+      const name = typeof item.name === 'string' ? item.name.trim().slice(0, 64) : '';
+      const role = typeof item.role === 'string' ? item.role.trim().slice(0, 64) : '';
+      result.push({ origin: item.origin, name, role });
+    }
+  } catch (_) {}
+  return result;
+}
+
+export function hubDestination(value: string, current: string): PairLink | null {
+  const origin = hubOrigin(value);
+  const link: PairLink | null = origin ? { origin, code: '' } : parsePair(value);
+  if (!link) return null;
+  // Cookies are not isolated by port.
+  if (current && current !== link.origin &&
+    url.URL.parseURL(current).hostname === url.URL.parseURL(link.origin).hostname) return null;
+  return link;
+}

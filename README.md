@@ -1291,9 +1291,11 @@ the password. Regular login sessions can be revoked individually.
   the Hub address. You can also paste an AgentTether pairing link on this screen.
 - **HarmonyOS NEXT**. Use the built-in scanner to scan the **Mobile app** or
   **Public mobile browser** QR code. Confirm the Hub, then confirm pairing in
-  the console. From v0.1.6, open **Settings → App updates and Hub switching**
-  to check for updates or switch Hubs. Pressing Back on the home screen also
-  opens app settings. If the connection fails, you can switch Hubs directly.
+  the console. **Settings → Switch Hub** lists personal and shared Hub addresses
+  saved on this phone. A saved address may still require sign-in. Use **Settings →
+  App version and updates** to see the installed HAP and the current Hub’s web
+  UI (OTA) version. Save drafts before refreshing the UI. Back closes the top
+  dialog or returns from a session. At the root it backgrounds the app.
 
 All clients offer **Sessions**, **Devices**, **Approvals** and **New task**.
 For manual sessions, handle approvals in the original Codex window. For managed

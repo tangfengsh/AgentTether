@@ -134,6 +134,7 @@ test("owner invites a member without replacing the original login", async ({ pag
   await desktop.close();
 
   await expect(button("历史记录")).toBeVisible();
+  await expect(button("成员任务")).toHaveCount(0);
   await expect(guest.getByRole("button", { name: /^打开会话 / })).toHaveCount(0);
   const devices = await guest.evaluate(async () => (await fetch("/v1/app/workspace/devices")).json());
   const worker = devices.find((d: { online: boolean; projects: unknown[] }) => d.online && d.projects.length);
@@ -187,10 +188,28 @@ test("owner invites a member without replacing the original login", async ({ pag
   await expect(guest.getByText(/登录已过期/)).toBeVisible({ timeout: 12000 });
   await guestContext.close();
   await page.reload();
-  await page.getByRole("button", { name: "成员任务", exact: true }).click();
+  const ownerButton = (name: string) => page.getByRole("button", { name, exact: true });
+  for (const width of [320, 390, 1240]) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect(ownerButton("成员任务")).toBeInViewport();
+    const controls = [page.getByRole("heading", { name: "最近会话" }), ownerButton("成员任务"), ownerButton("历史记录")];
+    const boxes = await Promise.all(controls.map(control => control.boundingBox()));
+    const centers = boxes.map(box => box!.y + box!.height / 2);
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(2);
+    await page.screenshot({ animations: "disabled", path: test.info().outputPath("member-header-" + width + ".png") });
+  }
+  await ownerButton("成员任务").click();
   await page.getByRole("button", { name: "Share test", exact: true }).click();
   await expect(page.getByRole("button", { name: "打开会话 " + prompt })).toBeVisible();
   await expect(page.getByRole("button", { name: /^打开会话 / })).toHaveCount(1);
+  await page.setViewportSize({ width: 320, height: 820 });
+  await ownerButton("历史记录").click();
+  await expect(ownerButton("Share test")).toBeInViewport();
+  await expect(ownerButton("切换空间")).toBeInViewport();
+  await ownerButton("全部会话").click();
+  await ownerButton("返回最近").click();
+  await page.setViewportSize({ width: 1240, height: 820 });
+  await expect(ownerButton("成员任务")).toBeVisible();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("button", { name: "共享与用户" })).toBeVisible();
 });

@@ -17,7 +17,7 @@
       "srcEntry": "./ets/entryability/EntryAbility.ets",
       "label": "$string:app_name",
       "icon": "$media:start_icon",
-      "startWindowIcon": "$media:start_icon",
+      "startWindowIcon": "$media:splash_logo",
       "startWindowBackground": "$color:start_background",
       "launchType": "singleton",
       "exported": true,

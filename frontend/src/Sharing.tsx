@@ -801,7 +801,7 @@ export function MemberActivity({ api, selected, choose, close }: {
       .catch((reason) => { if (active) setError(errorMessage(reason)); });
     return () => { active = false; };
   }, [api]);
-  return <Dialog title="成员任务" close={close}>
+  return <Dialog title={label("成员任务")} close={close}>
     <View style={common.row}>
       <Action label="全部会话" selected={!selected} onPress={() => choose()} />
       <Action label="所有者和本机会话" selected={selected === "owner"} onPress={() => choose("owner", "所有者和本机")} />

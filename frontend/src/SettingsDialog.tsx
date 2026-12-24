@@ -102,6 +102,10 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
   const currentAppearance = appearance.preference === "system"
     ? appearanceLabels.system + " · " + appearanceLabels[appearance.scheme] : appearanceLabels[appearance.preference];
   const openAppSettings = harmonySettings();
+  const ota = openAppSettings && Platform.OS === "web"
+    ? Array.from(document.scripts, s => s.dataset.src || s.src).join(" ").match(/\/_expo\/static\/js\/web\/index-([a-f0-9]{32})\.js\b/)?.[1]?.slice(0, 10)
+    : undefined;
+  const shellVersion = openAppSettings && Platform.OS === "web" ? window.AgentTetherHarmonyVersion : undefined;
   const hubTitle = label(profile.hubPair?.node === "home" ? "主 Hub" : profile.hubPair?.node === "office" ? "备用 Hub" : "当前 Hub");
   return <Dialog title={label("设置")} close={close} bottom={width < 600} footer={
     <View style={styles.footer}>
@@ -156,7 +160,8 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
           </View>}
         </>}
         <DesktopUpdateSettings />
-        {openAppSettings && <SettingsRow title={t("appSettings")} onPress={openAppSettings} />}
+        {openAppSettings && <SettingsRow title={shellVersion ? t("appVersion") : t("appSettings")}
+          value={[shellVersion, ota && "OTA " + ota].filter(Boolean).join(" · ")} onPress={openAppSettings} />}
         <SettingsRow title={t("language")} value={currentLanguage} expanded={languageOpen} onPress={() => setLanguageOpen((open) => !open)} />
         {languageOpen && <View style={styles.options}><LanguageOptions /></View>}
         {windowsDesktop ? desktopNotifications.available ? <>

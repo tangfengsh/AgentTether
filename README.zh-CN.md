@@ -357,7 +357,7 @@ Codex 使用 `~/.agents/skills/agenttether` 目录软链接，Claude Code 在 `~
 | 自行编译、调试包或其他分发渠道 | 从 v0.1.9 起可通过 GitHub Releases 查新和下载 HAP，安装时仍需满足签名和设备要求。 |
 | 指定设备内测版（`internaltesting`） | 仅此渠道使用下方的 Hub 发布目录和签名描述文件。 |
 
-未配对时可直接打开「应用设置」。已连接后可从「设置 → App 更新与切换 Hub」查看来源，在首页使用系统返回键也可打开。自动安装由[华为应用市场设置](https://consumer.huawei.com/cn/support/content/zh-cn16010280/)控制。调试版更换为发行版时，先确认能够重新配对并保存未发送内容，参阅[华为覆盖安装校验](https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs-V5/faqs-app-debugging-32-V5)。
+未配对时可直接打开「应用设置」。已连接后，「设置 → 切换 Hub」列出本手机保存的个人和共享 Hub 地址，切换后可能需要重新登录。「设置 → App 版本与更新」分别显示原生 HAP 版本和当前 Hub 的界面 OTA 版本。刷新界面前请保存草稿。系统返回手势会关闭最上层弹窗或返回会话列表，在首页则退到后台。自动安装由[华为应用市场设置](https://consumer.huawei.com/cn/support/content/zh-cn16010280/)控制。调试版更换为发行版时，先确认能够重新配对并保存未发送内容，参阅[华为覆盖安装校验](https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs-V5/faqs-app-debugging-32-V5)。
 
 #### 使用 GitHub Releases 更新自编译版
 

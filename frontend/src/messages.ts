@@ -2,6 +2,7 @@
 export type Translation = readonly [en: string, zhCN: string, zhTW: string, ja: string, ko: string];
 
 export const messages = {
+  appVersion: ["App version and updates", "App 版本与更新", "App 版本與更新", "アプリのバージョンと更新", "앱 버전 및 업데이트"],
   appSettings: ["App updates and Hub switching", "App 更新与切换 Hub", "App 更新與切換 Hub", "アプリの更新と Hub の切り替え", "앱 업데이트 및 Hub 전환"],
   language: ["Language", "语言", "語言", "言語", "언어"],
   systemLanguage: ["Follow system", "跟随系统", "跟隨系統", "システムに従う", "시스템 설정 사용"],
@@ -49,6 +50,7 @@ export const appLabels: Record<string, Translation> = {
   "切换 Hub": ["Switch Hub", "切换 Hub", "切換 Hub", "Hub を切り替え", "Hub 전환"],
   "我的 Hub": ["My Hubs", "我的 Hub", "我的 Hub", "マイ Hub", "내 Hub"],
   "添加、重命名或移除": ["Add, rename or remove", "添加、重命名或移除", "新增、重新命名或移除", "追加・名前の変更・削除", "추가, 이름 변경 또는 삭제"],
+  "成员任务": ["Member tasks", "成员任务", "成員任務", "メンバーのタスク", "멤버 작업"],
   "共享账号": ["Shared account", "共享账号", "共用帳號", "共有アカウント", "공유 계정"],
   "新码会替换该成员未使用的邀请，已登录的设备不受影响。": ["A new code replaces this member’s unused invitation. Signed-in devices stay connected.", "新码会替换该成员未使用的邀请，已登录的设备不受影响。", "新碼會取代該成員未使用的邀請，已登入的裝置不受影響。", "新しいコードは未使用の招待に代わります。ログイン済みの端末には影響しません。", "새 코드가 이 멤버의 미사용 초대를 대체합니다. 로그인된 기기에는 영향이 없습니다."],
   "配对用户": ["Pairing account", "配对用户", "配對使用者", "ペアリングするユーザー", "페어링 사용자"],

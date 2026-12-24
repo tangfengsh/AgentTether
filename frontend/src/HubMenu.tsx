@@ -3,6 +3,7 @@ import { Platform, Text, View } from "react-native";
 import { errorMessage, type API, type Profile } from "./api";
 import { desktopPairCode, hubOrigin, pairURL, parsePairURL, webPairURL } from "./links";
 import { changeHubs, forgetHub, hubs, type SavedHub } from "./hubDirectory";
+import { harmonySettings, harmonyShell } from "./platform";
 import { label } from "./i18n";
 import { SettingsRow } from "./SettingsDialog";
 import { Sharing } from "./Sharing";
@@ -77,6 +78,14 @@ export function HubMenu({
   return (
     <>
       <SettingsRow title={label("切换 Hub")} value={current?.name || api?.origin} onPress={() => {
+        if (web && harmonyShell()) {
+          const shell = window.AgentTetherHarmony;
+          if (shell?.openHubDirectory) return shell.openHubDirectory();
+          const settings = harmonySettings();
+          if (settings) return settings();
+          setOpen(true);
+          return fail("请升级鸿蒙客户端后切换 Hub");
+        }
         if (!bridge) return manageHubs();
         try {
           const bookmarks = list.map(({ origin, name, role }) => ({ origin, name, role }));
@@ -113,7 +122,7 @@ export function HubMenu({
                       .catch((e) => fail(errorMessage(e)))
                   }
                 />
-                {web && (
+                {web && !harmonyShell() && (
                   <Action compact label="新窗口" onPress={() => window.open(h.origin, "_blank", "noopener,noreferrer")} />
                 )}
                 <Action

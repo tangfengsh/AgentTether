@@ -12,7 +12,7 @@ import { AppRelease, appUpdateRequest, parseAppRelease, UpdateChannel, updateCha
   DEFAULT_GITHUB_REPOSITORY, githubRepository, latestGithubUpdate, GithubUpdate } from '../shared/AppUpdates';
 import { ShellPalette, shellAppearance, shellPalette, validAppearance } from '../shared/Appearance';
 import { Dictation, SpeechEvent } from '../shared/Dictation';
-import { hubOrigin, parsePair, parsePairedHubSwitch, trustedNavigation, PairLink } from '../shared/Routes';
+import { HubBookmark, readBookmarks, hubDestination, hubOrigin, parsePair, parsePairedHubSwitch, trustedNavigation, PairLink } from '../shared/Routes';
 
 interface PushReply {
   token?: string;
@@ -20,6 +20,10 @@ interface PushReply {
 }
 
 class HarmonyBridge {
+  openHubDirectory(): void { this.openDirectory(); }
+  openDirectory: () => void = () => {};
+  reportOta(origin: string, current: string, latest: string): void { this.otaStatus(origin, current, latest); }
+  otaStatus: (origin: string, current: string, latest: string) => void = () => {};
   private readonly enable: () => void;
   private readonly dictation: Dictation;
   private readonly update: (id: number, status: number, body: string) => void;
@@ -55,6 +59,12 @@ class HarmonyBridge {
 @Entry
 @Component
 struct Index {
+  @State bookmarks: HubBookmark[] = [];
+  @State renaming: string = '';
+  @State alias: string = '';
+  @State ota: string = '';
+  @State latestOta: string = '';
+  private otaScript: string = '';
   @State origin: string = '';
   @State draft: string = '';
   @State source: string = '';
@@ -105,6 +115,23 @@ struct Index {
   private store?: preferences.Preferences;
 
   aboutToAppear(): void {
+    this.bridge.openDirectory = () => {
+      if (this.pageVisible && this.trustedPage()) this.editHub();
+    };
+    this.bridge.otaStatus = (origin: string, current: string, latest: string) => {
+      if (origin !== this.origin || !this.trustedPage() || typeof latest !== 'string' ||
+        typeof current !== 'string' || !/^[a-f0-9]{32}$/.test(current)) return;
+      const changed = this.latestOta !== latest.slice(0, 10);
+      this.ota = current.slice(0, 10);
+      this.latestOta = /^[a-f0-9]{32}$/.test(latest) ? latest.slice(0, 10) : '';
+      if (this.pageVisible && changed && this.latestOta && this.latestOta !== this.ota && !this.showAppUpdates) {
+        this.getUIContext().getPromptAction().showToast({ message: '有新版界面，可在应用设置中刷新 OTA' });
+      }
+    };
+    try {
+      this.otaScript = util.TextDecoder.create('utf-8').decodeToString(
+        this.context().resourceManager.getRawFileContentSync('harmony-ota.js'));
+    } catch (_) {}
     try {
       const app = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
       this.installedVersion = app.versionName;
@@ -151,22 +178,23 @@ struct Index {
       this.navigate('/');
       return true;
     }
-    if (this.trustedPage()) {
-      try {
-        const current = url.URL.parseURL(this.controller.getUrl());
-        if (current.pathname !== '/' || current.searchParams.has('session')) {
-          this.dictation.cancelActive();
-          if (this.controller.accessBackward()) {
-            this.controller.backward();
-          } else {
-            this.navigate('/');
-          }
-        } else {
-          // Older Hubs and the reconnect screen may not have a settings entry.
-          this.openAppSettings();
-        }
-      } catch (_) {}
-    }
+    if (!this.trustedPage()) return false;
+    const controller = this.controller;
+    controller.runJavaScript(`(() => {
+      if (!document.querySelector('[role="dialog"]')) return false;
+      document.dispatchEvent(new KeyboardEvent('keyup', {key:'Escape', bubbles:true}));
+      return true;
+    })()`).then((closed: string) => {
+      if (closed === 'true' || controller !== this.controller || !this.trustedPage() || !this.pageVisible) return;
+      const current = url.URL.parseURL(controller.getUrl());
+      if (current.pathname !== '/' || current.searchParams.has('session')) {
+        this.dictation.cancelActive();
+        if (controller.accessBackward()) controller.backward();
+        else this.navigate('/');
+      } else {
+        this.context().moveAbilityToBackground().catch(() => {});
+      }
+    }).catch(() => {});
     return true;
   }
 
@@ -221,6 +249,7 @@ struct Index {
 
   private openAppSettings(): void {
     this.showAppUpdates = true;
+    this.sendToPage('agenttether-ota-check', 'null');
     this.checkAppUpdate(true);
   }
 
@@ -508,6 +537,7 @@ struct Index {
       if (!this.store) this.store = await preferences.getPreferences(this.context(), { name: 'agenttether' });
       const appearance = await this.store.get('appearance', '');
       if (typeof appearance === 'string' && validAppearance(appearance)) this.appearance = appearance;
+      this.bookmarks = readBookmarks(String(this.store.getSync('hubBookmarks', '[]')));
       const value = await this.store.get('origin', '');
       if (typeof value === 'string') {
         this.origin = hubOrigin(value);
@@ -583,19 +613,34 @@ struct Index {
   }
 
   private async connect(origin: string, code: string = ''): Promise<void> {
+    if (this.switchingHub) return;
+    if (!hubDestination(origin, this.origin)) {
+      this.error = '独立 Hub 需要不同的主机名';
+      return;
+    }
+    this.switchingHub = true;
     try {
       await this.saveHubOrigin(origin);
+      if (this.origin !== origin && this.source) this.leaveHub();
       this.origin = origin;
       this.draft = origin;
       this.error = '';
       this.navigate(code ? '/#pair=' + encodeURIComponent(code) : this.pendingRoute || '/');
     } catch (_) {
       this.error = '无法保存 Hub 地址';
+    } finally {
+      this.switchingHub = false;
     }
   }
 
   private async saveHubOrigin(origin: string): Promise<void> {
     if (!this.store) this.store = await preferences.getPreferences(this.context(), { name: 'agenttether' });
+    for (const address of [this.origin, origin]) {
+      if (address && !this.bookmarks.some((h: HubBookmark) => h.origin === address)) {
+        this.bookmarks = [...this.bookmarks, { origin: address, name: '', role: '' } as HubBookmark];
+      }
+    }
+    this.store.putSync('hubBookmarks', JSON.stringify(this.bookmarks));
     await this.store.put('origin', origin);
     await this.store.flush();
   }
@@ -632,12 +677,13 @@ struct Index {
   }
 
   private openAddress(): void {
-    const origin = hubOrigin(this.draft);
-    if (!origin) {
-      this.error = '请输入不含路径和凭据的 HTTPS 地址';
+    const link = hubDestination(this.draft, this.origin);
+    if (!link) {
+      this.error = '请使用 HTTPS 地址或邀请链接。独立 Hub 需要不同的主机名。';
       return;
     }
-    this.connect(origin);
+    if (link.code) this.confirmLink(link);
+    else this.connect(link.origin);
   }
 
   private async scan(): Promise<void> {
@@ -723,6 +769,8 @@ struct Index {
   }
 
   private resetHubUpdate(): void {
+    this.ota = '';
+    this.latestOta = '';
     if (this.channel === UpdateChannel.Internal) {
       this.cancelNextCheck();
       this.stopAppUpdateCheck();
@@ -735,7 +783,54 @@ struct Index {
     }
   }
 
-  private editHub(): void {
+  private async editHub(): Promise<void> {
+    const controller = this.controller;
+    if (this.trustedPage()) {
+      try {
+        // Migrate the web menu on this origin only. Never give a Hub access to other sites' bookmarks.
+        const raw = await controller.runJavaScript("localStorage.getItem('agenttether.hubs.v2') || '[]'");
+        if (controller !== this.controller || !this.trustedPage()) return;
+        const items = readBookmarks(raw.startsWith('"') ? JSON.parse(raw) as string : raw);
+        const migration = 'importedHubs:' + this.origin;
+        const imported = this.store?.getSync(migration, false) === true;
+        for (const item of items) {
+          if (!hubDestination(item.origin, this.origin)) continue;
+          const found = this.bookmarks.find((h: HubBookmark) => h.origin === item.origin);
+          if (item.origin !== this.origin) {
+            if (imported || found) continue;
+            item.role = '';
+          }
+          if (!found) this.bookmarks = [...this.bookmarks, item];
+          else {
+            found.role = item.role;
+            if (!imported && !found.name) found.name = item.name;
+          }
+        }
+        this.store?.putSync(migration, true);
+      } catch (_) {}
+    }
+    if (controller !== this.controller) return;
+    try {
+      if (this.origin) await this.saveHubOrigin(this.origin);
+    } catch (_) {
+      this.error = '无法保存 Hub 列表';
+      return;
+    }
+    this.leaveHub();
+    this.draft = '';
+    this.renaming = '';
+  }
+
+  private changeBookmark(item: HubBookmark, remove: boolean): void {
+    const changed: HubBookmark = { origin: item.origin, role: item.role, name: this.alias.trim() };
+    this.bookmarks = remove ? this.bookmarks.filter((h: HubBookmark) => h.origin !== item.origin) :
+      this.bookmarks.map((h: HubBookmark) => h.origin === item.origin ? changed : h);
+    this.renaming = '';
+    this.store?.putSync('hubBookmarks', JSON.stringify(this.bookmarks));
+    this.store?.flush().catch(() => { this.error = '无法保存 Hub 列表'; });
+  }
+
+  private leaveHub(): void {
     this.stopLoading();
     this.detachBridge();
     this.showAppUpdates = false;
@@ -749,7 +844,7 @@ struct Index {
   appUpdatePanel() {
     Column({ space: 14 }) {
       Row() {
-        Text('应用设置').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground).layoutWeight(1)
+        Text('应用版本与更新').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground).layoutWeight(1)
         Button('关闭', { type: ButtonType.Normal }).height(44).borderRadius(9)
           .backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
           .onClick(() => { this.showAppUpdates = false; })
@@ -759,6 +854,25 @@ struct Index {
         Text(this.installedVersion ? `v${this.installedVersion} · #${this.installedCode}` : '未知')
           .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
       }.width('100%')
+      if (this.source) {
+        Row({ space: 8 }) {
+          Column({ space: 3 }) {
+            Text('界面 OTA · ' + (this.ota || '未知')).fontSize(15).fontColor(this.palette().foreground)
+            Text(!this.latestOta ? '未获取到最新版本' : this.latestOta === this.ota ? '已是当前 Hub 最新版' :
+              '可更新到 ' + this.latestOta).fontSize(12).fontColor(this.palette().muted)
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          Button('刷新界面').backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
+            .onClick(() => {
+              AlertDialog.show({ title: '重新加载当前 Hub？', message: '未发送的内容可能丢失。',
+                primaryButton: { value: '取消', action: () => {} },
+                secondaryButton: { value: '刷新', action: () => {
+                  this.showAppUpdates = false;
+                  this.controller.refresh();
+                } }
+              });
+            })
+        }.width('100%')
+      }
       Column({ space: 4 }) {
         Text('更新来源').fontSize(12).fontColor(this.palette().muted)
         Text(this.channel === UpdateChannel.Gallery ? '华为应用市场' :
@@ -785,7 +899,7 @@ struct Index {
             .backgroundColor(this.availableVersion ? this.palette().selected : this.palette().accent)
             .fontColor(this.availableVersion ? this.palette().accent : this.palette().accentInk)
             .enabled(!this.checkingAppUpdate && !this.openingInstaller)
-            .onClick(() => this.checkAppUpdate(true))
+            .onClick(() => this.openAppSettings())
           if (this.availableVersion) {
             Button(this.channel === UpdateChannel.Gallery ? '去应用市场更新' :
               this.channel === UpdateChannel.Local ? '下载 HAP' : '安装更新', { type: ButtonType.Normal }).height(44).borderRadius(10).layoutWeight(1)
@@ -822,21 +936,51 @@ struct Index {
           this.hubPage();
         }, (origin: string) => origin)
       } else {
-        Column({ space: 14 }) {
-          Text('AgentTether').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
-          if (this.installedVersion) Text(`App v${this.installedVersion}`).fontSize(13).fontColor(this.palette().muted)
-          Text('连接自托管 Hub').fontColor(this.palette().muted)
-          TextInput({ text: this.draft, placeholder: 'https://你的-hub' })
-            .type(InputType.Normal).backgroundColor(this.palette().panel).fontColor(this.palette().foreground)
-            .placeholderColor(this.palette().muted).onChange((value: string) => { this.draft = value; })
-          Button('打开 Hub').backgroundColor(this.palette().accent).fontColor(this.palette().accentInk).onClick(() => this.openAddress())
-          Button('扫码登录').backgroundColor(this.palette().raised).fontColor(this.palette().foreground).enabled(!this.scanning).onClick(() => { this.scan(); })
-          Button('应用设置').backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
-            .onClick(() => this.openAppSettings())
-          if (this.error) {
-            Text(this.error).fontColor(this.palette().danger)
-          }
-        }.padding(20).width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+        Scroll() {
+          Column({ space: 14 }) {
+            Text(this.bookmarks.length ? '我的 Hub' : 'AgentTether').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
+            if (this.installedVersion) Text(`App v${this.installedVersion}`).fontSize(13).fontColor(this.palette().muted)
+            ForEach(this.bookmarks, (item: HubBookmark) => {
+              Column({ space: 8 }) {
+                Text(item.name || item.origin.slice(8)).fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
+                Text(item.origin).fontSize(13).fontColor(this.palette().muted)
+                Text((item.origin === this.origin ? '当前 · ' : '') +
+                  (item.role === '所有者' ? item.role : item.role ? '共享 · ' + item.role : '已保存 · 登录状态待确认'))
+                  .fontSize(13).fontColor(this.palette().muted)
+                if (this.renaming === item.origin) {
+                  TextInput({ text: this.alias, placeholder: '显示名称' }).maxLength(64)
+                    .onChange((name: string) => { this.alias = name; })
+                  Button('保存').onClick(() => this.changeBookmark(item, false))
+                } else {
+                  Row({ space: 8 }) {
+                    Button(item.origin === this.origin ? '返回' : '切换').backgroundColor(this.palette().accent)
+                      .fontColor(this.palette().accentInk).onClick(() => {
+                        this.draft = item.origin;
+                        this.openAddress();
+                      })
+                    Button('重命名').backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
+                      .onClick(() => { this.renaming = item.origin; this.alias = item.name; })
+                    if (item.origin !== this.origin) {
+                      Button('移除').backgroundColor(this.palette().raised).fontColor(this.palette().danger)
+                        .onClick(() => this.changeBookmark(item, true))
+                    }
+                  }
+                }
+              }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(this.palette().panel).borderRadius(16)
+            }, (item: HubBookmark) => JSON.stringify(item))
+            Text('添加个人或共享 Hub').fontColor(this.palette().muted)
+            TextInput({ text: this.draft, placeholder: 'HTTPS 地址或邀请链接' })
+              .type(InputType.Normal).backgroundColor(this.palette().panel).fontColor(this.palette().foreground)
+              .placeholderColor(this.palette().muted).onChange((value: string) => { this.draft = value; })
+            Button('打开 Hub').backgroundColor(this.palette().accent).fontColor(this.palette().accentInk).onClick(() => this.openAddress())
+            Button('扫码登录').backgroundColor(this.palette().raised).fontColor(this.palette().foreground).enabled(!this.scanning).onClick(() => { this.scan(); })
+            Button('应用设置').backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
+              .onClick(() => this.openAppSettings())
+            if (this.error) {
+              Text(this.error).fontColor(this.palette().danger)
+            }
+          }.padding(20).width('100%')
+        }.width('100%').layoutWeight(1)
       }
     }.width('100%').height('100%').backgroundColor(this.palette().background)
       .bindSheet($$this.showAppUpdates, this.appUpdatePanel(), {
@@ -856,12 +1000,25 @@ struct Index {
       .mixedMode(MixedMode.None)
       .multiWindowAccess(false)
       .javaScriptProxy({ object: this.bridge, name: 'AgentTetherHarmony',
-        methodList: ['requestNotifications', 'startDictation', 'finishDictation', 'cancelDictation', 'receiveAppUpdate', 'setAppearance', 'openAppSettings', 'switchPairedHub'],
+        methodList: ['requestNotifications', 'startDictation', 'finishDictation', 'cancelDictation', 'receiveAppUpdate', 'setAppearance', 'openAppSettings', 'switchPairedHub', 'openHubDirectory', 'reportOta'],
         controller: this.controller, permission: this.bridgePermission() })
       .javaScriptOnDocumentStart([{ script: 'window.AgentTetherShellAppearance = ' +
-        shellAppearance(this.appearance, this.systemDark) + ';\n' + this.speechScript, scriptRules: [this.origin] }])
+        shellAppearance(this.appearance, this.systemDark) + ';\n' +
+        'window.AgentTetherHarmonyVersion = ' + JSON.stringify('v' + this.installedVersion + ' #' + this.installedCode) +
+        ';\n' + this.speechScript + '\n' + this.otaScript, scriptRules: [this.origin] }])
       .onControllerAttached(() => { this.attached = true; })
-      .onLoadIntercept((event) => !event || !trustedNavigation(event.data.getRequestUrl(), this.origin))
+      .onLoadIntercept((event) => {
+        if (!event) return true;
+        const target = event.data.getRequestUrl();
+        if (trustedNavigation(target, this.origin)) return false;
+        // Legacy web menus use location.assign. Keep the old WebView locked
+        // to its origin and require explicit confirmation in native UI.
+        if (event.data.isMainFrame() && event.data.isRequestGesture() && this.trustedPage()) {
+          const link = hubDestination(target, this.origin);
+          if (link) this.confirmLink(link);
+        }
+        return true;
+      })
       .onPageBegin((event) => {
         if (trustedNavigation(event.url, this.origin)) {
           this.dictation.cancelActive();

@@ -4,7 +4,8 @@ import { hubOrigin, isSecret, routeQuery, sessionRoute, validSpaceViewId, type S
 
 declare global {
   interface Window {
-    AgentTetherHarmony?: { requestNotifications(): void; openAppSettings?(): void; switchPairedHub?(url: string, pairID: string): Promise<boolean> };
+    AgentTetherHarmony?: { requestNotifications(): void; openAppSettings?(): void; openHubDirectory?(): void; switchPairedHub?(url: string, pairID: string): Promise<boolean> };
+    AgentTetherHarmonyVersion?: string;
     AgentTetherShellAppearance?: unknown;
     AgentTetherDesktopVersion?: string;
     AgentTetherVoiceTyping?: boolean;

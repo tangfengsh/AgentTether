@@ -10,7 +10,7 @@ const routes = readFileSync(source, 'utf8').replace("import { url } from '@kit.A
 const js = ts.transpileModule(routes, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { parsePairedHubSwitch } = await import('data:text/javascript,' + encodeURIComponent(js));
+const { parsePairedHubSwitch, readBookmarks, hubDestination } = await import('data:text/javascript,' + encodeURIComponent(js));
 
 test('the Harmony shell only opens the configured peer and carries the handoff route', () => {
   const id = 'a'.repeat(43);
@@ -27,4 +27,19 @@ test('the Harmony shell only opens the configured peer and carries the handoff r
   }
   assert.equal(parsePairedHubSwitch(office + path, home, 'c'.repeat(43), status), null);
   assert.equal(parsePairedHubSwitch(office + path, home, id, JSON.stringify({ ...pair, node: 'office' })), null);
+});
+
+test('phone bookmarks keep owners and shared members without carrying login data', () => {
+  const owner = 'https://home.test:9001';
+  const shared = 'https://office.test';
+  const code = 'a'.repeat(43);
+  const raw = JSON.stringify([{ origin: owner, name: ' Home ', role: '所有者', scope: code },
+    { origin: shared, role: 'Alice', token: code }, { origin: owner }, null, { origin: 'http://test' },
+    { origin: shared + '/#pair=' + code }]);
+  assert.deepEqual(readBookmarks(raw), [{ origin: owner, name: 'Home', role: '所有者' },
+    { origin: shared, name: '', role: 'Alice' }]);
+  assert.deepEqual(hubDestination(shared, owner), { origin: shared, code: '' });
+  assert.deepEqual(hubDestination(shared + '/#pair=' + code, owner), { origin: shared, code });
+  for (const bad of ['https://home.test:9900', 'http://test', 'https://user@office.test', shared + '/?token=foo',
+    shared + '/#pair=bad', shared + '/admin']) assert.equal(hubDestination(bad, owner), null);
 });
