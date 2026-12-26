@@ -6,7 +6,7 @@ import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from "react-nati
 import { APIError, apiFor, errorMessage, type API, type Connection, type Profile } from "./api";
 import { HubMenu } from "./HubMenu";
 import { MemberDashboard } from "./Sharing";
-import { rememberHub, forgetHub, hubs, storedLogin, type SavedHub } from "./hubDirectory";
+import { rememberHub, forgetHub, hubs, connectSavedHub, type SavedHub } from "./hubDirectory";
 import Dashboard from "./Dashboard";
 import { HubSwitchAction, ManualHubSwitch, type ManualHubTarget } from "./HubSwitch";
 import { browserHubReady, loadPairedNativeHub, peerOrigin, trustedHubPair, waitForBrowserHub } from "./hubPair";
@@ -142,21 +142,28 @@ function Entry() {
     if (connection && profile) void rememberHub(connection, profile).catch(() => {});
   }, [connection, profile]);
 
+  const switchingHub = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => switchingHub.current?.abort(), [connection]);
   const chooseHub = useCallback(async (item: SavedHub, target?: SessionRoute) => {
     if (Platform.OS === "web") {
       if (item.origin !== window.location.origin) window.location.assign(item.origin);
       return;
     }
-    const login = await storedLogin(item);
-    await saveConnection(login);
+    if (target?.hubScope && target.hubScope !== item.scope) throw new Error(label("请重新连接"));
+    switchingHub.current?.abort();
+    const request = new AbortController();
+    switchingHub.current = request;
+    // A temporarily unreachable Hub must not replace the last working login.
+    const selected = await timedRequest(request.signal, 7000, signal => connectSavedHub(item,signal));
+    if (request.signal.aborted) return;
+    await saveConnection(selected.connection);
+    if (request.signal.aborted) return;
     setManualTarget(null);
     setPending(null);
     setRoute(target ?? null);
-    setConnection(login);
-    setProfile(null);
-    setRestoring(true);
-    setError("");
-  }, []);
+    setConnection(selected.connection);
+    acceptProfile(selected.profile);
+  }, [acceptProfile]);
   useEffect(() => {
     if (startup) return;
     return listenNotifications((next) => {
@@ -504,7 +511,7 @@ function Entry() {
   if (api && profile && !webCode && !pending) {
     if (profile.member && !workspace) return <>{hubMenu}<MemberDashboard profile={profile} key={profile.replyScope} api={api} logout={logout} expire={expire} initial={route?.sessionId.slice(2)} /></>;
     return <>
-      <Dashboard hubMenu={hubMenu} key={JSON.stringify([profile.replyScope, workspace?.Revision])} api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
+      <Dashboard chooseHub={chooseHub} hubMenu={hubMenu} key={JSON.stringify([profile.replyScope, workspace?.Revision])} api={api} profile={profile} route={route} active={active} hubLive={hubLive} onReadHealth={onReadHealth}
         onComposing={setComposing} onRoute={setRoute} onExpired={expire} onLogout={logout} onSwitchHub={other ? switchPairedHub : undefined} />
       {manualSwitch}
     </>;

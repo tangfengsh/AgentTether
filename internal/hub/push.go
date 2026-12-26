@@ -248,9 +248,10 @@ func (s *Server) removeNotification(w http.ResponseWriter, r *http.Request) {
 }
 
 type pushMessage struct {
-	Title string    `json:"title"`
-	Body  string    `json:"body"`
-	Data  pushRoute `json:"data"`
+	Category string    `json:"category,omitempty"`
+	Title    string    `json:"title"`
+	Body     string    `json:"body"`
+	Data     pushRoute `json:"data"`
 }
 
 type pushRoute struct {
@@ -262,7 +263,7 @@ type pushRoute struct {
 func enqueuePush(ctx context.Context, tx *sql.Tx, e protocol.Event, sessionID string) error {
 	now := time.Now()
 	expires := now.Add(time.Hour).UnixMilli()
-	msg := pushMessage{Title: "AgentTether", Data: pushRoute{SessionID: sessionID}}
+	msg := pushMessage{Category: e.Kind, Title: "AgentTether", Data: pushRoute{SessionID: sessionID}}
 	switch e.Kind {
 	case "approval":
 		msg.Body = "有一项操作等待审批"
@@ -270,7 +271,8 @@ func enqueuePush(ctx context.Context, tx *sql.Tx, e protocol.Event, sessionID st
 			if e.CreatedAt < now.Add(-2*time.Minute).UnixMilli() {
 				return nil
 			}
-			msg.Body = "Claude Code 有问题等你回答"
+			msg.Category = "question"
+			msg.Body = "Agent 有问题等你回答"
 		}
 		msg.Data.ApprovalID = e.ApprovalID
 		expires = e.ExpiresAt
@@ -297,7 +299,11 @@ func enqueuePush(ctx context.Context, tx *sql.Tx, e protocol.Event, sessionID st
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO app_push_queue(registration_id,payload,due_at,expires_at)
 		SELECT r.id,?,?,? FROM app_push_registrations r JOIN app_sessions s ON s.id=r.session_id
-		WHERE s.expires_at=0 OR s.expires_at>?`, string(body), now.UnixMilli(), expires, now.UnixMilli())
+		WHERE (s.expires_at=0 OR s.expires_at>?)
+		AND (NOT ? OR EXISTS (SELECT 1 FROM app_space_views v WHERE v.session_id = s.id
+		  AND json_extract(v.notifications,'$."event-local"')='on'))`,
+		string(body), now.UnixMilli(), expires, now.UnixMilli(),
+		strings.HasPrefix(sessionID, "s-") && (e.Kind == "completed" || e.Kind == "failed"))
 	return err
 }
 
@@ -366,7 +372,7 @@ func (s *Server) deliverPush(ctx context.Context) (bool, error) {
 	if err := json.Unmarshal([]byte(stored), &msg); err != nil {
 		return false, err
 	}
-	muted, err := s.spacePushMuted(ctx, loginID, msg.Data.SessionID)
+	muted, err := s.spacePushMuted(ctx, loginID, msg.Data.SessionID, msg.Category)
 	if err != nil {
 		return false, err
 	}
@@ -421,6 +427,7 @@ const (
 )
 
 func (p pushConfig) send(ctx context.Context, r registration, msg pushMessage) pushResult {
+	msg.Category = "" // Internal routing metadata is not needed by the provider.
 	switch r.Provider {
 	case "expo":
 		return p.sendExpo(ctx, r.Address, msg)

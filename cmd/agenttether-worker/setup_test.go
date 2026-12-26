@@ -34,3 +34,40 @@ func TestPairingObservationChoice(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalAuthorizationIsLocalAndOptIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worker.json")
+	cfg := worker.Config{DeviceID: protocol.Token(), Hub: "https://example.test"}
+	if err := cfg.AddProject("repo", "Repo", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.AddObservedProject("readonly", "Readonly", t.TempDir(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	check := func(enabled bool) {
+		t.Helper()
+		loaded, err := worker.Load(path)
+		if err != nil || len(loaded.Projects) != 2 || loaded.Projects[0].Terminal != enabled || loaded.Projects[1].Terminal || loaded.DeviceID != cfg.DeviceID {
+			t.Fatalf("wrong saved project permissions (want enabled=%v): %v", enabled, err)
+		}
+	}
+	check(false)
+	for _, id := range []string{"readonly", "missing", ""} {
+		if err := run(t.Context(), []string{"project-terminal", "-config", path, "-id", id, "-enable"}); err == nil {
+			t.Fatalf("accepted %q", id)
+		}
+		check(false)
+	}
+	command := []string{"project-terminal", "-config", path, "-id", "repo"}
+	if err := run(t.Context(), append(command, "-enable")); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := run(t.Context(), command); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

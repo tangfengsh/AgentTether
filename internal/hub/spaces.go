@@ -353,30 +353,63 @@ func (s *Server) setSpaceNotifications(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "space_invalid")
 		return
 	}
+	s.saveNotificationRule(w, r, id, input.Mode, true)
+}
+
+func (s *Server) setNotificationRule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("rule")
+	var input struct{ Mode string }
+	if !readRequest(w, r, &input) {
+		return
+	}
+	if input.Mode != "on" && input.Mode != "off" {
+		fail(w, 400, "invalid notification mode")
+		return
+	}
+	switch id {
+	case "event-approval", "event-question", "event-completed", "event-failed", "event-local":
+	default:
+		session, ok := strings.CutPrefix(id, "mute-")
+		if !ok || !validSessionID(session) {
+			fail(w, 400, "invalid notification rule")
+			return
+		}
+	}
+	s.saveNotificationRule(w, r, id, input.Mode, false)
+}
+
+func (s *Server) saveNotificationRule(w http.ResponseWriter, r *http.Request, id, mode string, space bool) {
 	tx, ok := s.spaceMutation(w, r)
 	if !ok {
 		return
 	}
 	defer tx.Rollback()
 	ctx := r.Context()
-	err := activeSpace(ctx, tx, id)
+	var err error
+	if space {
+		err = activeSpace(ctx, tx, id)
+	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO app_space_views(session_id,space_id,notifications) VALUES(?,'default',json_object(?,?))
 			ON CONFLICT(session_id) DO UPDATE SET notifications=json_set(app_space_views.notifications,?,?)`,
-			currentApp(r).ID, id, input.Mode, `$."`+id+`"`, input.Mode)
+			currentApp(r).ID, id, mode, `$."`+id+`"`, mode)
 	}
 	if spaceResult(w, tx, err) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (s *Server) spacePushMuted(ctx context.Context, login, session string) (bool, error) {
+func (s *Server) spacePushMuted(ctx context.Context, login, session, category string) (bool, error) {
 	query, id := "SELECT device_id FROM observed_sessions WHERE id=?2", session
 	if task, managed := strings.CutPrefix(session, "t-"); managed {
 		query, id = "SELECT device_id FROM tasks WHERE id=?2", task
 	}
 	var muted bool
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT json_extract(notifications,'$."'||`+deviceSpaceSQL("("+query+")")+`||'"')='off'
-		FROM app_space_views WHERE session_id=?1),0)`, login, id).Scan(&muted)
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT coalesce(json_extract(notifications,'$."'||`+deviceSpaceSQL("("+query+")")+`||'"')='off',0)
+		OR coalesce(json_extract(notifications,?3)='off',0)
+		OR coalesce(json_extract(notifications,?4)='off',0)
+		OR (?5 AND coalesce(json_extract(notifications,'$."event-local"'),'off')<>'on')
+		FROM app_space_views WHERE session_id=?1),?5)`, login, id, `$."mute-`+session+`"`, `$."event-`+category+`"`,
+		strings.HasPrefix(session, "s-") && (category == "completed" || category == "failed")).Scan(&muted)
 	return muted, err
 }

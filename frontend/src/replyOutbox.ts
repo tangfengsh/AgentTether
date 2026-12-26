@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 
 import { APIError, errorMessage, type API } from "./api";
@@ -61,6 +61,7 @@ async function syncReply(api: API, pending: ReplyRecord, signal: AbortSignal) {
 export function useReplyOutbox(api: API, replyScope: string | undefined, active: boolean, onExpired: () => void) {
   const scope = replyScope ? `${api.storageOrigin}\x00${replyScope}` : "";
   const [records, setRecords] = useState<ReplyRecord[]>([]);
+  const [loaded, setLoaded] = useState("");
   const wake = useRef<() => void>(() => {});
   const expired = useRef(onExpired);
   expired.current = onExpired;
@@ -81,6 +82,7 @@ export function useReplyOutbox(api: API, replyScope: string | undefined, active:
         const items = await readReplyRecords(scope);
         if (request.signal.aborted) return;
         setRecords((current) => JSON.stringify(current) === JSON.stringify(items) ? current : items);
+        setLoaded(scope);
         const now = Date.now();
         const waitingSessions = new Set<string>();
         const outstanding = [...items].sort((a, b) => a.createdAt - b.createdAt).filter((item) => {
@@ -97,7 +99,16 @@ export function useReplyOutbox(api: API, replyScope: string | undefined, active:
         for (let offset = 0; offset < outstanding.length && !request.signal.aborted; offset += 4) {
           const batch = outstanding.slice(offset, offset + 4);
           const results = await Promise.allSettled(batch.map(async (item) => {
-            await syncReply(api, item, request.signal);
+            // Multiple visible tabs share the same durable record. The Hub
+            // also deduplicates the ID if a tab closes mid-request.
+            if (Platform.OS === "web" && navigator.locks) {
+              const acquired = await navigator.locks.request("agenttether.reply." + item.id, { ifAvailable: true }, async lock => {
+                if (!lock || request.signal.aborted) return false;
+                await syncReply(api, item, request.signal);
+                return true;
+              });
+              if (!acquired) return;
+            } else await syncReply(api, item, request.signal);
             lastCheck.set(item.id, Date.now());
           }));
           const rejected = results.find((entry) => entry.status === "rejected");
@@ -169,7 +180,8 @@ export function useReplyOutbox(api: API, replyScope: string | undefined, active:
     }
   }, [api]);
 
-  return { records: records.filter((item) => item.scope === scope), draftScope: replyScope, enqueue, retry, cancel, handoff };
+  const visible = useMemo(() => records.filter((item) => item.scope === scope), [records, scope]);
+  return { records: visible, ready: !!scope && loaded === scope, draftScope: replyScope, enqueue, retry, cancel, handoff };
 }
 
 export type ReplyOutbox = ReturnType<typeof useReplyOutbox>;

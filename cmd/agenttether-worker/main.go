@@ -28,7 +28,7 @@ func main() {
 	}
 }
 
-const usage = "usage: agenttether-worker <setup|install|install-service|pair|run|run-service|update-check|project-add|project-remove|report-share|skills-sync|codex-path|observe-agents|observe-codex|claude-hooks|codex-hooks|codex-reply>"
+const usage = "usage: agenttether-worker <setup|install|install-service|pair|run|run-service|update-check|project-add|project-remove|project-terminal|report-share|skills-sync|codex-path|observe-agents|observe-codex|claude-hooks|codex-hooks|codex-reply>"
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
@@ -320,6 +320,31 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("project not found")
 		}
 		return worker.Save(*config, cfg)
+	case "project-terminal":
+		id := flags.String("id", "", "locally authorized project ID")
+		enable := flags.Bool("enable", false, "allow Hub owners to open a full shell under this OS account (not sandboxed)")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *id == "" {
+			return errors.New("provide -id")
+		}
+		cfg, err := worker.Load(*config)
+		if err != nil {
+			return err
+		}
+		for i, p := range cfg.Projects {
+			if p.ID == *id && !p.ObserveOnly {
+				if *enable {
+					if _, err := cfg.ResolveProject(*id); err != nil {
+						return err
+					}
+				}
+				cfg.Projects[i].Terminal = *enable
+				return worker.Save(*config, cfg)
+			}
+		}
+		return errors.New("choose a locally authorized dispatch project")
 	case "report-share":
 		address := flags.String("url", "", "base URL of a local read-only report, such as http://127.0.0.1:8790/")
 		disable := flags.Bool("disable", false, "revoke access to this report source")

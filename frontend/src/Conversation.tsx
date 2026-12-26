@@ -277,7 +277,9 @@ function SendStatus({ stage, detail, queuedLabel }: { stage: ReplyStage; detail?
   </View>;
 }
 
-export default function Conversation({ api, sessionId, agent, events, approvalId, sendRecords, recover, queuedLabel, questionCards }: {
+export default function Conversation({ api, sessionId, agent, events, approvalId, sendRecords, recover, queuedLabel, questionCards, quote, position, focus, annotate }: {
+  annotate?: (uri: string) => void;
+  quote?: (e: TimelineEvent) => void; position?: (seq: number, y: number) => void; focus?: number;
   api: API; sessionId: string; agent?: Agent; events: TimelineEvent[]; approvalId?: string; sendRecords: ReplyRecord[];
   recover: (event: TimelineEvent, stage: ReplyStage, detail?: string) => React.ReactNode;
   queuedLabel?: string;
@@ -377,10 +379,23 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
         ? saved.state : receiptStage ?? saved?.state ?? eventReplyStage(entry);
       const detail = stage === "waiting_terminal" ? saved?.detail ?? receipt?.text : receipt?.text ?? saved?.detail;
       const completedTurn = stage === "completed" && !!receipt?.turnId;
-      return <View key={entry.seq} style={fromUser ? styles.user : styles.agent}>
+      const inlineQuote = !!quote && !fromUser && !!entry.text && entry.text.length <= 48 && !/[\n`[|]/.test(entry.text);
+      const body = entry.text && <MessageText text={entry.text} api={api} sessionId={sessionId} seq={fromUser ? undefined : entry.seq} />;
+      return <View key={entry.seq} testID={"message-" + entry.seq} onLayout={e => position?.(entry.seq,e.nativeEvent.layout.y)}
+        style={[fromUser ? styles.user : styles.agent, focus === entry.seq && styles.highlighted]}>
         {fromUser && <Text style={styles.speaker}>{label("你")}</Text>}
-        {!!entry.text && <MessageText text={entry.text} api={api} sessionId={sessionId} seq={fromUser ? undefined : entry.seq} />}
-        {entry.attachments?.map((file, index) => <MessageAttachment key={`${file.id}-${index}`} api={api} sessionId={sessionId} file={file} />)}
+        {!!entry.text && <View style={inlineQuote && styles.withQuote}>
+          <View style={inlineQuote && styles.shortMessage}>
+            {quote && Platform.OS !== "web" ? <Pressable accessible={false} onLongPress={() => quote(entry)}>
+              {body}
+            </Pressable> : body}
+          </View>
+          {quote && <Pressable accessibilityRole="button" accessibilityLabel={label("引用消息") + " #" + entry.seq}
+            hitSlop={6} onPress={() => quote(entry)} style={styles.quote}>
+            <Text style={common.muted}>{inlineQuote ? "↩" : "↩ " + label("引用")}</Text>
+          </Pressable>}
+        </View>}
+        {entry.attachments?.map((file, index) => <MessageAttachment annotate={annotate} key={`${file.id}-${index}`} api={api} sessionId={sessionId} file={file} />)}
         {fromUser && stage && !completedTurn && <SendStatus stage={stage} detail={detail} queuedLabel={queuedLabel} />}
         {entry.kind === "user_reply" && stage && recover(entry, stage, detail)}
       </View>;
@@ -393,7 +408,7 @@ export default function Conversation({ api, sessionId, agent, events, approvalId
       return <SendStatus key={entry.seq} stage={stage} detail={entry.text} />;
     }
     if (entry.kind === "progress") {
-      return <Text key={entry.seq} selectable style={[common.muted, styles.progress]}>{messageInline(entry.text ?? "", api, sessionId, entry.seq)}</Text>;
+      return <Text key={entry.seq} testID={"message-" + entry.seq} onLayout={e => position?.(entry.seq,e.nativeEvent.layout.y)} selectable style={[common.muted, styles.progress, focus === entry.seq && styles.highlighted]}>{messageInline(entry.text ?? "", api, sessionId, entry.seq)}</Text>;
     }
     const turnFailed = entry.kind === "interrupted" && entry.tool === "codexTurnError";
     if (turnFailed || entry.kind === "failed") {
@@ -431,5 +446,8 @@ const styles = StyleSheet.create({
   status: { paddingVertical: 4 },
   failure: { backgroundColor: colors.redWash, borderColor: colors.dangerBorder },
   failureTitle: { color: colors.danger },
+  withQuote: { flexDirection: "row", alignItems: "center", gap: 4 },
+  shortMessage: { flex: 1, minWidth: 0 },
+  quote: { alignSelf: "flex-end", paddingHorizontal: 6, minHeight: 24, justifyContent: "center" },
   highlighted: { borderColor: colors.accent, borderWidth: 1, borderRadius: 8, paddingHorizontal: 8 },
 });

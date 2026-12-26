@@ -60,6 +60,23 @@ O proprietário vê todas as conversas do Hub e as estatísticas por membro e po
 
 Cada tarefa usa uma cópia separada do Git. Por padrão, usa as credenciais do Worker e o nome e e-mail do membro confirmados pelo proprietário. É possível reutilizar as configurações de API do agente sem copiar sessões pessoais de OAuth. O reserva recusa o acesso se não puder confirmar a autorização com o primário. Pastas separadas na mesma conta do sistema não isolam código não confiável. Use uma conta restrita ou um Worker dedicado. [Mais detalhes](README.md#hub-sharing)
 
+## Ferramentas de sessão no celular
+
+Atualize o Hub, o Worker e o cliente juntos. Toque e segure uma sessão recente ou abra «⋯» para fixar, favoritar, definir um apelido, ocultar ou marcar como não lida neste dispositivo. Pesquise mensagens antigas, cite um trecho ou use `/` para escolher instruções globais, do projeto ou Skills do computador. A fila aceita até 30 instruções de texto que podem ser reordenadas, editadas ou combinadas. Inicie a fila e mantenha este Hub em primeiro plano. O envio avança após o sucesso do turno anterior e pausa com edição, falha ou confirmação incerta. Envie anexos diretamente.
+
+No iOS e Android, «⇄» reúne sessões recentes e aprovações dos Hubs conectados. Cada par principal e reserva aparece uma vez. O navegador mantém um login por site. Você pode escolher categorias de notificações, silenciar sessões e consultar a última cota informada pelo Codex.
+
+O proprietário do Hub pode pesquisar arquivos por nome em projetos cadastrados que aceitam tarefas, abrir ou baixar textos e imagens compatíveis de até 1 MiB e mencionar caminhos com `@`. O terminal independente vem desativado. Ao ativá-lo, o proprietário recebe as permissões da conta do Worker no sistema, inclusive fora do projeto. A prévia usa Chromium ou Chrome e só permite GET no caminho local compartilhado. Você pode interagir com a página e adicionar uma captura anotada ao rascunho em PNG.
+
+Execute no Worker apenas os comandos necessários. Substitua `repo` e a URL. No Windows use `agenttether-worker.exe`. Omita `-enable` para desativar o terminal. Adicione `-disable` ao segundo comando para cancelar o compartilhamento da página.
+
+```sh
+agenttether-worker project-terminal -id repo -enable
+agenttether-worker report-share -url http://127.0.0.1:8790/
+```
+
+[Referência técnica](README.md#phone-session-tools)
+
 ## Console de desktop para Windows
 
 No Windows, clique no nome do Hub ao lado de AgentTether ou pressione **Ctrl+Shift+H**. A lista mostra nomes, contas e endereços completos. O aplicativo reabre o último Hub e mantém o endereço de `hub-url.txt`. Adicione ou renomeie Hubs em **Configurações → Meus Hubs**. Se a página não carregar, pressione **Alt+Espaço** e escolha **切换 Hub**.

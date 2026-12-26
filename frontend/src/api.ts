@@ -102,6 +102,18 @@ export type ReplyStatus = { id: string; state: ReplyStage; revision: number; det
 export type TimelineEvent = { seq: number; model?: string; reasoningEffort?: string; kind: string; text?: string; tool?: string; toolTarget?: string; createdAt?: number; turnId?: string; approvalId?: string; questions?: Question[]; controlId?: string; replyState?: ReplyStage; success?: boolean; attachments?: Attachment[] };
 export type TimelineCursor = { createdAt: number; seq: number };
 export type TimelinePage = { latestModel?: Pick<TimelineEvent, "turnId" | "model" | "reasoningEffort">; events: TimelineEvent[]; before?: TimelineCursor; through: number; byTime?: boolean };
+export type WorkspaceRequest = {
+  kind: "files" | "file" | "quota" | "sources" | "terminal-open" | "terminal-poll" | "terminal-input" | "terminal-close"
+    | "preview-open" | "preview-poll" | "preview-reload" | "preview-click" | "preview-input" | "preview-scroll" | "preview-close";
+  path?: string; search?: string; offset?: number; handle?: string; sequence?: number;
+  input?: string; url?: string; x?: number; y?: number; mobile?: boolean;
+};
+export type WorkspaceResult = {
+  entries?: { name: string; directory?: boolean; size?: number }[];
+  sources?: string[]; windows?: { minutes: number; used: number; reset: number }[];
+  updated?: number; text?: string; content?: string; media?: string; more?: boolean; offset?: number;
+  exited?: boolean; sequence?: number;
+};
 export type SessionDiff = { base?: string; taskBase?: boolean; patch: string; untracked?: string[]; truncated?: boolean };
 export type SessionReport = { seq: number; createdAt: number; title?: string } & (ReportTarget | { file: Attachment });
 export type SessionReportPage = { items: SessionReport[]; nextBefore?: number };
@@ -255,6 +267,7 @@ export function apiFor(connection: Connection, workspace?: Member) {
     deleteSpace: (id: string, target: string) => request<void>(`${spacePath(id)}?moveTo=${encodeURIComponent(target)}`, { method: "DELETE" }),
     assignSpaceDevices: (id: string, deviceIds: string[]) => post<void>(`${spacePath(id)}/devices`, { deviceIds }),
     saveSpaceView: (spaceId: string) => change("/space-view", "PUT", { spaceId }),
+    notificationRule: (rule: string, mode: "on" | "off") => change("/notification-rules/" + encodeURIComponent(rule), "PUT", { mode }),
     spaceNotifications: (space: string, mode: "on" | "off") => change(`${spacePath(space)}/notifications`, "PUT", { mode }),
     deviceOverview: async (space?: string, signal?: AbortSignal) => {
       const segment = querySpace(space);
@@ -300,6 +313,8 @@ export function apiFor(connection: Connection, workspace?: Member) {
     },
     memberUpdates: (id: string, after: number, signal: AbortSignal) =>
       request<TimelineEvent[]>(`${sessionPath(id)}/events?after=${after}`, { signal }),
+    workspaceTool: (sessionId: string, input: WorkspaceRequest, signal?: AbortSignal) =>
+      post<WorkspaceResult>(sessionPath(sessionId) + "/tools", input, signal),
     sessionDiff: (sessionId: string, signal: AbortSignal) => request<SessionDiff>(`${sessionPath(sessionId)}/diff`, { signal }),
     sessionReports: (sessionId: string, signal: AbortSignal, before?: number) =>
       request<SessionReportPage>(`${sessionPath(sessionId)}/reports${before ? `?before=${before}` : ""}`, { signal }),

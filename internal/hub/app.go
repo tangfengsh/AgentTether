@@ -111,6 +111,7 @@ func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 		}
 		write(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("PUT /v1/app/notification-rules/{rule}", s.operator(s.setNotificationRule))
 	mux.HandleFunc("POST /v1/app/notifications", s.operator(s.registerNotification))
 	mux.HandleFunc("DELETE /v1/app/notifications/{provider}", s.operator(s.removeNotification))
 	if s.cluster != nil {
@@ -153,6 +154,7 @@ func (s *Server) appCommonRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/app/sessions/{id}/events", s.operator(s.sessionEvents))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/dispatches", s.operator(s.sessionDispatches))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/timeline", s.dashboardRead(s.sessionTimeline))
+	mux.HandleFunc("POST /v1/app/sessions/{id}/tools", s.operator(s.sessionTool))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/diff", s.operator(s.sessionDiff))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/reports", s.operator(s.sessionReports))
 	mux.HandleFunc("GET /v1/app/sessions/{id}/local-report", s.operator(s.openLocalReport))
@@ -236,7 +238,7 @@ func (s *Server) operator(next http.HandlerFunc) http.HandlerFunc {
 			log.Printf("could not record login session activity: %v", err)
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), appSessionKey{}, session)))
-		if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/v1/app/live-ticket" {
+		if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/v1/app/live-ticket" && r.Pattern != "POST /v1/app/sessions/{id}/tools" {
 			s.dataChanged()
 			s.overview.devices.Add(1)
 		}

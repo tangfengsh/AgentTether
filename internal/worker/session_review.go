@@ -39,7 +39,11 @@ func (w *taskWorker) readSessionDiff(media attachmentTransport, read protocol.Se
 	ctx, cancel := context.WithTimeout(w.ctx, 7*time.Second)
 	cwd, taskBase, err := w.sessionReviewWorkspace(ctx, read)
 	diff := protocol.SessionDiff{Error: "review_diff_workspace"}
-	if err == nil {
+	if err == nil && read.Tool != nil {
+		cancel()
+		ctx, cancel = context.WithTimeout(w.ctx, 17*time.Second)
+		diff.Result, diff.Error = w.workspaceRequest(ctx, cwd, read)
+	} else if err == nil {
 		diff = readWorkspaceDiff(ctx, cwd, taskBase)
 	}
 	cancel()

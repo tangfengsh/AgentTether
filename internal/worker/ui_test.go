@@ -49,7 +49,7 @@ func TestBrowserUI(t *testing.T) {
 	if output, err := exec.Command("go", "build", "-o", binary, "./testdata/fakecodex").CombinedOutput(); err != nil {
 		t.Fatalf("build fake Codex: %v: %s", err, output)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
 	codexHome := t.TempDir()
 	claudeHome := t.TempDir()

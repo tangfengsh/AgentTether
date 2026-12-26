@@ -163,12 +163,47 @@ test("QR login, worker dispatch, live output, approvals, and notification landin
     const back = page.getByRole("button", { name: "返回会话", exact: true });
     const recentResponse = page.waitForResponse((response) => response.ok() && response.url().endsWith("/timeline"));
     await row.click();
-    const recent = await (await recentResponse).json() as TimelinePage;
+    const timelineResponse = await recentResponse;
+    const recent = await timelineResponse.json() as TimelinePage;
     expect(recent.events).toHaveLength(50);
     expect(recent.before).toBeDefined();
     await expect(page.getByText("Hub 实时连接", { exact: true })).toBeVisible();
     await expect.poll(() => subscribedAfter).toBe(recent.through);
     await expect(page.getByRole("heading", { name: "manual session fixture", exact: true })).toBeVisible();
+    // Exercise the actual operator endpoint, signed Hub/Worker transport and
+    // history index. The fixture has a registered project but no terminal opt-in.
+    const ownerChecks = await page.evaluate(async url => {
+      const session = new URL(url).pathname.replace(/\/timeline$/, "");
+      const post = async (input: object) => {
+        const res = await fetch(session + "/tools", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(input) });
+        return { status: res.status, body: await res.text() };
+      };
+      const search = await fetch("/v1/app/sessions?q=Timeline%20archive%20012");
+      const matches = await search.json();
+      const rule = "mute-" + session.split("/").at(-1);
+      const setRule = async (mode: string) => {
+        const saved = await fetch("/v1/app/notification-rules/" + rule, {
+          method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode}),
+        });
+        if (!saved.ok) throw Error(await saved.text());
+        return (await (await fetch("/v1/app/spaces")).json()).notifications?.[rule];
+      };
+      return {
+        history: matches.some((row: {id:string}) => session.endsWith("/"+row.id)),
+        file: await post({kind:"file",path:"baseline.txt"}),
+        invalid: await post({kind:"file",path:"../baseline.txt"}),
+        terminal: await post({kind:"terminal-open",handle:"terminal-fixture"}),
+        muted: await setRule("off"),
+        unmuted: await setRule("on"),
+      };
+    }, timelineResponse.url());
+    expect(ownerChecks.history).toBe(true);
+    expect(ownerChecks.file.status, ownerChecks.file.body).toBe(200);
+    expect(JSON.parse(ownerChecks.file.body).text).toBe("initial");
+    expect(ownerChecks.invalid.status).toBe(400);
+    expect(ownerChecks.terminal.body).toContain("terminal_disabled");
+    expect(ownerChecks.muted).toBe("off");
+    expect(ownerChecks.unmuted).not.toBe("off");
     // The sidebar clamps to 356 or 290 px, including its divider, page padding and list borders.
     for (const [width, sidebarWidth] of [[1907, 356], [900, 290]] as const) {
       await page.setViewportSize({ width, height: 900 });

@@ -1,3 +1,10 @@
+import { ImageNotes } from "./ImageNotes";
+import { BrowserPreview, ProjectFiles, Quota, Terminal, type Tool } from "./WorkspaceTools";
+import { LibraryProvider, MarkDialog, useLibrary } from "./Library";
+import { ListFilters, FindMessages, useSortedSessions, type ListMode } from "./SessionLibrary";
+import { ShortcutDialog, QuoteDialog, QueueDialog } from "./ComposerTools";
+import { maxMessage as composerTextLimit, unread } from "./organizer";
+import { HubFeed, type ChooseHub } from "./HubFeed";
 import Skills from "./Skills";
 import { MemberActivity, MemberDashboard, Sharing, useMemberDispatch } from "./Sharing";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentRef } from "react";
@@ -106,7 +113,6 @@ type ControlFn = (task: string, command: ControlInput) => Promise<boolean>;
 const tabs: { id: Tab; title: string }[] = [
   { id: "sessions", title: "会话" }, { id: "inbox", title: "待审批" }, { id: "devices", title: "设备" },
 ];
-const composerTextLimit = 2600;
 
 function appendDictation(draft: string, transcript: string) {
   return draft.trim() ? draft + (/\s$/.test(draft) ? "" : "\n") + transcript : transcript;
@@ -181,7 +187,7 @@ type DashboardProps = {
   api: API; profile: Profile; route: SessionRoute | null; onRoute: (route: SessionRoute | null) => void;
   active: boolean; onExpired: () => void; onLogout: () => Promise<void>;
   hubLive?: HubLive; onReadHealth?: ReadHealth; onComposing?: (value: boolean) => void;
-  hubMenu?: React.ReactNode;
+  hubMenu?: React.ReactNode; chooseHub: ChooseHub;
   onSwitchHub?: (route: SessionRoute | null) => Promise<void>;
 };
 
@@ -197,15 +203,15 @@ export default function Dashboard(props: DashboardProps) {
     replaceRoute(null);
     onRoute(null);
   };
-  return <>
+  return <LibraryProvider key={profile.replyScope} scope={profile.replyScope} api={api} outbox={replyOutbox} active={active}>
     <SpaceDashboard key={`${api.origin}:${spaces.selectedId}`} {...props} replyOutbox={replyOutbox}
       active={active && !!spaces.item} spaces={spaces} openSpaces={setPanel} />
     {panel && spaces.list && <SpaceDialog api={api} list={spaces.list} selected={spaces.selectedId}
       entry={panel} close={() => setPanel(null)} choose={chooseSpace} changed={spaces.refresh} />}
-  </>;
+  </LibraryProvider>;
 }
 
-function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, onComposing, replyOutbox, spaces, openSpaces }: DashboardProps & {
+function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRoute, active, onExpired, onLogout, onSwitchHub, hubLive, onReadHealth, onComposing, replyOutbox, spaces, openSpaces }: DashboardProps & {
   replyOutbox: ReplyOutbox; spaces: ReturnType<typeof useSpaces>; openSpaces: (panel: SpacePanel) => void;
 }) {
   const [creator, setCreator] = useState<{ id: string; name: string }>();
@@ -646,7 +652,11 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
   }, [approvals]);
   const registered = useMemo(() => supportedProvider(profile), [profile, panel]);
   const dispatchOrigin = profile.linkedDispatches && tab === "sessions" && session?.source === "manual" && !belongsElsewhere ? session.id : undefined;
-  const listedSessions = browsingHistory ? historySessions : sessions;
+  const [feed, setFeed] = useState(false);
+  const [listMode, setListMode] = useState<ListMode>("all");
+  const [organize, setOrganize] = useState<Session>();
+  const sorted = useSortedSessions(api, sessions, listMode, active && !creator && !browsingHistory && sessionView === "recent", spaceId);
+  const listedSessions = browsingHistory ? historySessions : sorted;
   const pairedDevices = devices.filter((device) => !device.revoked);
   const inboxCount = approvals.length + workflowAcceptances.length;
   const tabLabel = (item: typeof tabs[number]) => item.id === "inbox" && inboxCount
@@ -686,7 +696,7 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
   const sessionRows = (items: Session[], inProject = false) => (
     <View style={!inProject && styles.sessionList}>
       {items.map((item, index) => (
-        <SessionRow key={item.id} item={item} device={devices.find((device) => device.id === item.deviceId)} presenceKnown={presenceKnown}
+        <SessionRow key={item.id} item={item} organize={() => setOrganize(item)} device={devices.find((device) => device.id === item.deviceId)} presenceKnown={presenceKnown}
           divided={index > 0} waiting={waiting.get(item.id)} selected={routeId === item.id} inProject={inProject}
           open={() => { setSummary(item); select(item.id); }} />
       ))}
@@ -798,6 +808,7 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
             </View>
             <ScrollView key={listKey} ref={listPagination.scrollView} testID="session-list-scroll" style={styles.scroll} contentContainerStyle={[styles.page, styles.board]}
               keyboardShouldPersistTaps="handled" onScroll={listPagination.onScroll} scrollEventThrottle={64}>
+              {sessionView === "recent" && <ListFilters mode={listMode} change={setListMode} feed={() => setFeed(true)} />}
               {browsingHistory && !historyProject && profile.member && <View style={styles.sessionModes}>
                 <Action dense={wide} label="会话" selected={!archived} onPress={() => setArchived(false)} />
                 <Action dense={wide} label="已归档" selected={archived} onPress={() => setArchived(true)} />
@@ -850,7 +861,7 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
           <WorkflowDetail key={detail.sessionId} api={api} id={session.reference} active={active} onExpired={onExpired}
             close={closeDetail} open={select} openAcceptance={() => setAcceptanceID(session.reference)} />
         ) : (
-          <SessionDetail key={detail.sessionId} api={api} session={session} id={detail.sessionId} approvalId={detail.approvalId} devices={devices}
+          <SessionDetail onRules={spaces.refresh} searchHint={browsingHistory ? searchTerm : ""} key={detail.sessionId} api={api} session={session} id={detail.sessionId} approvalId={detail.approvalId} devices={devices}
             onReadHealth={onReadHealth} onComposing={onComposing} switchLabel={switchLabel}
             switchHub={!recoverySwitch && onSwitchHub ? () => onSwitchHub(detail) : undefined}
             approvals={approvals.filter((a) => a.sessionId === detail.sessionId)} onAnswerQueued={answerQueued} closeQuestions={closeQuestions} active={active} onExpired={onExpired}
@@ -961,6 +972,8 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
       {profile.member && panel === "member-account" && <Dialog title={label("共享账号")} close={() => setPanel("settings")}>
         <MemberDashboard mode="settings" profile={profile} api={api} expire={onExpired} logout={onLogout} />
       </Dialog>}
+      {feed && <HubFeed api={client} profile={profile} choose={chooseHub} open={select} active={active} close={() => setFeed(false)} />}
+      {organize && <MarkDialog api={api} refresh={spaces.refresh} item={organize} close={() => setOrganize(undefined)} />}
       {panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
         spaceId={spaceId ?? (dispatchOrigin ? session?.spaceId ?? defaultSpaceId : undefined)}
         originSessionId={dispatchOrigin} devices={devices} knownAgents={knownAgents} close={() => setPanel(null)}
@@ -990,7 +1003,7 @@ function SpaceDashboard({ hubMenu, api: client, profile, route, onRoute, active,
       {panel === "worker" && <WorkerPairing api={api} profile={profile} close={() => setPanel(null)} />}
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
       {panel === "skills" && <Skills api={api} close={() => setPanel("settings")} />}
-      {panel === "settings" && <SettingsDialog hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
+      {panel === "settings" && <SettingsDialog onRules={spaces.refresh} hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
         desktopNotifications={desktopNotifications} close={() => setPanel(null)} onMemberAccount={() => setPanel("member-account")}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
         onSwitchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
@@ -1029,7 +1042,7 @@ function HistoryFilters({ devices, agents, deviceId, agent, projectScoped, setDe
     <View style={styles.searchBox}>
       <Text accessible={false} style={styles.searchIcon}>⌕</Text>
       <TextInput accessibilityLabel={label("搜索会话")} value={search} onChangeText={setSearch} autoCorrect={false} maxLength={160}
-        placeholderTextColor={colors.subtle} placeholder={label("搜索会话标题或最近消息")} style={styles.searchInput} />
+        placeholderTextColor={colors.subtle} placeholder={label("搜索标题或历史消息")} style={styles.searchInput} />
       {!!search && <Action label={label("清空搜索")} kind="quiet" onPress={() => setSearch("")} />}
     </View>
     {picker === "device" && <Dialog title={label("选择电脑")} close={close}>
@@ -1045,11 +1058,13 @@ function HistoryFilters({ devices, agents, deviceId, agent, projectScoped, setDe
   </View>;
 }
 
-function SessionRow({ item, device, divided, waiting, selected, inProject, presenceKnown, open }: {
+function SessionRow({ item, device, divided, waiting, selected, inProject, presenceKnown, open, organize }: {
+  organize: () => void;
   item: Session; device?: Device; divided: boolean; waiting?: string; selected: boolean; inProject: boolean; presenceKnown: boolean; open: () => void;
 }) {
   const preview = sessionProgress(item.preview);
-  const title = sessionTitle(item, preview);
+  const mark = useLibrary().data.marks[item.id];
+  const title = mark?.alias || sessionTitle(item, preview);
   const showPreview = !inProject && item.source !== "managed" && !!item.title && preview && !preview.startsWith(title);
   const deviceName = device?.name ?? item.deviceId.slice(0, 9);
   const agent = item.source === "workflow" ? label("工作流") : agentName(item.agent ?? "codex");
@@ -1057,11 +1072,12 @@ function SessionRow({ item, device, divided, waiting, selected, inProject, prese
   const online = device?.online ?? item.online;
   const connectionLabel = online || !presenceKnown ? "" : label(device?.peerOnline ? "另一台 Hub 在线" : "离线");
   return <Pressable accessibilityRole="button" accessibilityLabel={label("打开会话 {p0}", { p0: title })}
-    accessibilityState={{ selected }} accessibilityHint={`${deviceName} · ${agent} · ${statusLabel}`} onPress={open}
+    accessibilityState={{ selected }} accessibilityHint={`${deviceName} · ${agent} · ${statusLabel}`} onPress={open} onLongPress={organize}
     style={({ pressed }) => [styles.sessionRow, inProject && styles.projectSessionRow, divided && styles.rowDivider,
       waiting ? styles.waitingRow : item.status === "running" && styles.runningRow,
       (selected || pressed) && styles.chosenRow]}>
     <View style={styles.rowLine}>
+      {(mark?.pin || mark?.star || unread(item,mark)) && <Text style={{ color: colors.accent, fontWeight: "700" }}>{mark?.pin ? "↑ " : ""}{mark?.star ? "★ " : ""}{unread(item,mark) ? "●" : ""}</Text>}
       <Text style={styles.sessionTitle} numberOfLines={1}>{title}</Text>
       <Text style={styles.sessionTime}>{sessionTime(item.updatedAt)}</Text>
     </View>
@@ -1097,8 +1113,8 @@ function captureWebTimelinePosition(view: ComponentRef<typeof ScrollView>) {
   };
 }
 
-function SessionDetail({ api, session, id, approvalId, devices, approvals, onAnswerQueued, closeQuestions, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, onArchived, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch, onReadHealth, onComposing, switchHub, switchLabel }: {
-  api: API; session: Session | undefined; id: string; approvalId?: string; devices: Device[]; approvals: Approval[];
+function SessionDetail({ onRules, searchHint, api, session, id, approvalId, devices, approvals, onAnswerQueued, closeQuestions, otherApproval, openApproval, active, onExpired, close, control, replyOutbox, onDeleted, onArchived, managedFollowups, watchTask, openTask, hubLive, presenceKnown, dispatchEnabled, onDispatch, onReadHealth, onComposing, switchHub, switchLabel }: {
+  onRules: () => void; searchHint: string; api: API; session: Session | undefined; id: string; approvalId?: string; devices: Device[]; approvals: Approval[];
   closeQuestions: (sessionId: string, resolved: Set<string>) => void;
   onAnswerQueued: (approval: Approval) => void;
   otherApproval?: Approval; openApproval: (approval: Approval) => void;
@@ -1117,6 +1133,31 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   const composer = useReplyDraft(replyOutbox.draftScope, id);
   const { text, files: draft, model, reasoningEffort } = composer.draft;
   const { setText } = composer;
+  const { data: library, mark } = useLibrary();
+  const [tools, tool] = useState<Tool | "marks" | "find" | "commands" | "queue" | "quote">();
+  const [markup, annotate] = useState<string>();
+  const mention = useRef(false);
+  const slash = useRef(false);
+  const [quote, setQuote] = useState<TimelineEvent>();
+  const [focus, setFocus] = useState<number>();
+  const pendingJump = useRef<number | undefined>(undefined);
+  const positions = useRef(new Map<number,number>());
+  const plan = library.queues[id];
+  const dismiss = () => { tool(undefined); setQuote(undefined); mention.current = false; };
+  useEffect(() => {
+    if (active && session && timeline.loaded) void mark(id, { visited: Date.now(), seen: session.updatedAt, unread: false, space: session.spaceId });
+  }, [active, id, session?.updatedAt, session?.spaceId, timeline.loaded, mark]);
+  function jump(seq: number) {
+    // A late scroll event from prepending history can still report the old
+    // bottom. Keep the selected result until the user returns to live output.
+    scrollMode.current = "result";
+    pendingJump.current = seq;
+    restoreScroll.current = undefined;
+    dialogTimeline.current = undefined;
+    dismiss();
+    setDetailTab("chat");
+    setFocus(seq);
+  }
   const [detailTab, setDetailTab] = useState<typeof detailTabs[number]["id"]>("chat");
   const [busy, setBusy] = useState(false);
   // Web drafts and pending uploads belong to the current origin. Never move
@@ -1156,7 +1197,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   const [questionId, setQuestionId] = useState(approvalId);
   const sendingReply = useRef(false);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const follow = useRef(true);
+  const scrollMode = useRef<"latest" | "history" | "result">("latest");
   const scrollOffset = useRef(0);
   const restoreScroll = useRef<(() => void) | undefined>(undefined);
   const dialogTimeline = useRef<(() => void) | undefined>(undefined);
@@ -1299,6 +1340,21 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     restore?.();
   }, [groups]);
   useLayoutEffect(() => {
+    const view = scroll.current;
+    if (!view || tools || detailTab !== "chat" || focus === undefined || pendingJump.current !== focus) return;
+    pendingJump.current = undefined;
+    if (Platform.OS === "web") {
+      // A prepend can move an existing DOM node without a new layout event.
+      const node = view.getScrollableNode() as unknown as HTMLElement;
+      const message = node.querySelector('[data-testid="message-' + focus + '"]');
+      if (message) {
+        node.scrollTop += message.getBoundingClientRect().top - node.getBoundingClientRect().top - 12;
+        return;
+      }
+    }
+    view.scrollTo({ y: Math.max(0, (positions.current.get(focus) ?? 0) - 12), animated: false });
+  }, [focus, tools, detailTab]);
+  useLayoutEffect(() => {
     const restore = dialogTimeline.current;
     if (!restore) return;
     const frame = requestAnimationFrame(() => {
@@ -1371,19 +1427,19 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
   }
 
   function loadEarlier() {
-    follow.current = false;
+    if (scrollMode.current === "latest") scrollMode.current = "history";
     const view = scroll.current;
     const anchor = Platform.OS === "web" && view ? captureWebTimelinePosition(view) : undefined;
     void timeline.loadOlder(() => {
       if (Platform.OS === "web" && view && view === scroll.current) {
-        restoreScroll.current = follow.current ? anchor : captureWebTimelinePosition(view) ?? anchor;
-        follow.current = false;
+        restoreScroll.current = scrollMode.current === "latest" ? anchor : captureWebTimelinePosition(view) ?? anchor;
+        if (scrollMode.current === "latest") scrollMode.current = "history";
       }
     });
   }
 
   function followLatest() {
-    if (detailTab === "chat" && !sessionMenu && !showDispatches && follow.current && (!approvalId || questionLink) && !timeline.loadingOlder) {
+    if (detailTab === "chat" && !sessionMenu && !showDispatches && scrollMode.current === "latest" && (!approvalId || questionLink) && !timeline.loadingOlder) {
       scroll.current?.scrollToEnd({ animated: false });
     }
   }
@@ -1542,7 +1598,8 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
         sessionId: id, text: resend.text, model: "", steerOnly: false, expectedTurnId: "",
       }, files);
       setResend(undefined);
-      follow.current = true;
+      setFocus(undefined);
+      scrollMode.current = "latest";
       followLatest();
     } catch (error) {
       setResendError(errorMessage(error));
@@ -1604,7 +1661,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     }
   }
 
-  const title = session ? sessionTitle(session) : location;
+  const title = library.marks[id]?.alias || (session ? sessionTitle(session) : location);
   const liveLabel = label(live === "live" ? "Hub 实时连接" : live === "offline" ? "Hub 重连中" : "正在连接 Hub…");
   const moreActions = <Action dense={!mobile} label={label("更多会话操作")} glyph="⋯" kind="quiet" onPress={() => {
     if (Platform.OS === "web" && scroll.current) dialogTimeline.current = captureWebTimelinePosition(scroll.current);
@@ -1615,7 +1672,24 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     {canReply && session.online && !replyNeedsUpdate && !running && (textReplyOnly || codexService === "desktop") ? ` · ${label("可接收回复")}` : ""}
     {canReply && session.online && codexService === "worker" ? ` · ${label("本机 Codex 已连接")}` : ""}
     {waitingForCodex ? ` · ${label(codexService === "checking" ? "正在连接本机 Codex" : "本机 Codex 未连接")}` : ""}</Text>;
+  const localProject = session && devices.find(d => d.id === session.deviceId)?.projects?.find(p => p.id === session.projectId);
+  const projectTools = !!session && session.source !== "workflow" && !api.workspace && !session.creatorId &&
+    session.projectId !== allAgentSessionsID && !localProject?.observeOnly && !localProject?.recent;
+  const canAnnotate = !!canReply && !textReplyOnly && composerReady;
+  const startNotes = (uri: string) => { dismiss(); annotate(uri); };
   const sessionActions = <>
+    {projectTools && <>
+      <Action label={label("项目文件")} kind="quiet" onPress={() => { setSessionMenu(false); tool("files"); }} />
+      {session.projectId !== defaultWorkspaceID && <Action label={label("独立终端")} kind="quiet" onPress={() => { setSessionMenu(false); tool("terminal"); }} />}
+      <Action label={label("网页预览")} kind="quiet" onPress={() => { setSessionMenu(false); tool("preview"); }} />
+    </>}
+    {!api.workspace && session?.source === "manual" && session.agent === "codex" &&
+      <Action label={label("额度快照")} kind="quiet" onPress={() => { setSessionMenu(false); tool("quota"); }} />}
+    {session && <Action label={label("整理会话")} kind="quiet" onPress={() => { setSessionMenu(false); tool("marks"); }} />}
+    <Action label={label("查找消息")} kind="quiet" onPress={() => { setSessionMenu(false); setDetailTab("chat"); tool("find"); }} />
+    {(canReply || canFollowUp || (task && running && canSteer)) && <Action label={label("快捷指令")} kind="quiet"
+      onPress={() => { setSessionMenu(false); tool("commands"); }} />}
+    {canReply && <Action label={label("待发队列")} kind="quiet" onPress={() => { setSessionMenu(false); tool("queue"); }} />}
     {api.workspace && !!session && <Action label={session.archived ? "取消归档" : "归档会话"} kind="quiet"
       onPress={() => {
         setSessionMenu(false);
@@ -1647,7 +1721,12 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
     : waitingForCodex ? (codexService === "checking" ? "正在连接本机 Codex" : "本机 Codex 未连接")
       : "等待本机 Codex 提供模型列表";
   const inputProps = {
-    value: text, onChangeText: setText, multiline: true, maxLength: composerTextLimit,
+    value: text, onChangeText: (value: string) => {
+      if (value === "/" && !text && session) { slash.current = true; Keyboard.dismiss(); tool("commands"); }
+      else if (projectTools && value === text + "@" && /(^|\s)@$/.test(value)) {
+        setText(value); mention.current = true; Keyboard.dismiss(); tool("files");
+      } else setText(value);
+    }, multiline: true, maxLength: composerTextLimit,
     placeholderTextColor: colors.subtle, numberOfLines: 1,
     onFocus: mobile ? () => setReplyFocused(true) : undefined,
     onBlur: mobile ? () => setReplyFocused(false) : undefined,
@@ -1707,6 +1786,40 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
           (deletion.state === "queued" ? label("删除请求已提交，等待电脑接收") :
             deletion.state === "sending" ? label("正在等待本机删除结果") : deletion.state === "failed" ? label("删除失败") : label("删除结果待确认"))} />}
       </View>
+      {tools === "quota" && <Quota api={api} id={id} close={dismiss} />}
+      {projectTools && tools === "files" && <ProjectFiles api={api} id={id} close={dismiss}
+        insert={canReply || canFollowUp || task && running && canSteer ? value => {
+          if (!composer.ready || composer.saving || busy) return label("草稿暂时不可编辑，请稍后再试。");
+          const before = mention.current && text.endsWith("@") ? text.slice(0,-1) : text;
+          const message = before + (before && !/\s$/.test(before) ? " " : "") + value;
+          if (message.length>composerTextLimit) return label("批注加上原草稿超出字数上限。");
+          setText(message); setDetailTab("chat");
+        } : undefined} />}
+      {projectTools && tools === "terminal" && <Terminal api={api} id={id} close={dismiss} height={height} active={active} />}
+      {projectTools && tools === "preview" && <BrowserPreview api={api} id={id} close={dismiss} annotate={canAnnotate ? startNotes : undefined} />}
+      {!!markup && <ImageNotes uri={markup} close={() => annotate(undefined)} submit={file => {
+        if (!canAnnotate) throw new Error("draft unavailable");
+        addFiles([file]); annotate(undefined); setDetailTab("chat");
+      }} />}
+      {tools === "marks" && session && <MarkDialog api={api} refresh={onRules} item={session} close={dismiss} />}
+      {tools === "find" && <FindMessages initial={searchHint} events={groups} more={timeline.hasOlder} loading={timeline.loadingOlder}
+        problem={timeline.olderError} load={loadEarlier} jump={jump} close={dismiss} />}
+      {tools === "commands" && session && <ShortcutDialog api={api} device={session.deviceId} project={session.projectId} agent={session.agent}
+        draft={text} saveText={quote?.text} insert={value => {
+          const problem = appendCodeReview(value);
+          if (!problem) slash.current = false;
+          return problem;
+        }} close={() => {
+          if (slash.current && !text) setText("/");
+          slash.current = false;
+          dismiss();
+        }} />}
+      {tools === "quote" && quote && <QuoteDialog event={quote} insert={appendCodeReview} close={dismiss} save={part => {
+        setQuote({...quote,text:part}); tool("commands");
+      }} />}
+      {tools === "queue" && session && canReply && <QueueDialog session={session} draft={{ text, model, reasoningEffort }}
+        hasFiles={!!draft.length} clear={() => composer.clearDraft(composer.draft)} close={dismiss} steering={steering}
+        steer={() => { dismiss(); void sendReply(); }} />}
       {(sessionMenu || showDispatches) && <Dialog bottom={mobile}
         title={label(showDispatches ? "本会话派活" : "会话详情")} maxWidth={showDispatches ? 540 : undefined}
         bodyKey={showDispatches ? "dispatches" : "menu"} close={() => { setSessionMenu(false); setShowDispatches(false); }}>
@@ -1777,7 +1890,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
             return;
           }
           const nearBottom = nativeEvent.contentSize.height - nativeEvent.layoutMeasurement.height - offset < 120;
-          if (movedUp || nearBottom) follow.current = nearBottom;
+          if (scrollMode.current !== "result" && (movedUp || nearBottom)) scrollMode.current = nearBottom ? "latest" : "history";
         }}
         scrollEventThrottle={32}
         onContentSizeChange={followLatest}>
@@ -1800,12 +1913,21 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
           {switchHub && <HubSwitchAction title={switchLabel} onSwitch={switchHub} />}
         </View> : <Empty text={timeline.loaded ? label("还没有会话消息。") : label("正在加载最近消息…")} />)}
         <Conversation api={api} sessionId={id} agent={session?.agent} events={groups} approvalId={approvalId} sendRecords={sendRecords} queuedLabel={queuedLabel}
+          annotate={canAnnotate ? startNotes : undefined}
+          position={(seq,y) => positions.current.set(seq,y)} focus={focus}
+          quote={canReply || canFollowUp || (task && running && canSteer) ? event => { setQuote(event); tool("quote"); } : undefined}
           questionCards={questionCards}
           recover={(event, stage, detail) =>
             recoveryActions(event.controlId ?? String(event.seq), event.text ?? "", stage, event.attachments ?? [], detail)} />
         {!api.workspace && session?.agent === "codex" && <SessionSubagents api={api} sessionId={id} active={active && detailTab === "chat"}
           running={running} onExpired={onExpired} />}
       </ScrollView>
+      {detailTab === "chat" && (focus !== undefined || !!searchHint) && <View style={common.row}>
+        {!!searchHint && <Action dense label={label("查找消息")} onPress={() => tool("find")} />}
+        {focus !== undefined && <Action dense label={label("回到最新")} onPress={() => {
+          setFocus(undefined); scrollMode.current = "latest"; scroll.current?.scrollToEnd({ animated: false });
+        }} />}
+      </View>}
       {pendingQuestion && <View style={[styles.detailApproval, mobile && styles.mobileApproval]} testID={pendingQuestion.tool === codexQuestionTool ? "pending-codex-question" : "pending-claude-question"}>
         <View style={styles.pendingBody}>
           <Text style={styles.pendingTitle}>{label(pendingQuestion.tool === codexQuestionTool ? (pendingQuestion.decisionState ? questionStatus(pendingQuestion) : "Codex 等待你回答")
@@ -1849,6 +1971,10 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
             <Text style={[common.muted, { flexShrink: 1 }]}>{localReply.problem || "连接恢复后会继续发送"}</Text>
           </View>}
           {mobile && !!queueHint && <Text testID="reply-queue-hint" style={styles.hint}>{queueHint}</Text>}
+          {(!!plan || steering) && <View style={common.row}>
+            <Action dense kind="quiet" label={label("待发队列") + (plan ? " · " + plan.items.length : "")} onPress={() => tool("queue")} />
+            {plan && <Text style={common.muted} numberOfLines={1}>{label(plan.paused ? "已暂停" : "逐轮发送中")} · {plan.items[0]?.text.slice(0,26)}</Text>}
+          </View>}
           <View testID="reply-box" style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox]}>
             {!!composer.error && <Notice danger message={composer.error} />}
             {composer.saving ? <Text style={common.muted}>{label("正在保存草稿附件…")}</Text> : mobile && composer.persisted && <Text style={common.muted}>{label("草稿已保存在此设备")}</Text>}
@@ -1864,7 +1990,7 @@ function SessionDetail({ api, session, id, approvalId, devices, approvals, onAns
                   placeholder={steering ? (mobile ? `${label("插话")}…` : label("插话：给当前回合追加指令…"))
                     : running ? label("给下一回合留言…") : mobile ? label("回复…") : label("继续这条 Codex 会话…")} />;
                 const files = draft.length > 0 && <ScrollView style={[styles.draftList, !mobile && styles.desktopDraftList]} contentContainerStyle={common.row} keyboardShouldPersistTaps="handled">
-                  {draft.map((file) => <DraftPreview dense={!mobile} key={file.id} file={file} disabled={!composerReady} remove={() => {
+                  {draft.map((file) => <DraftPreview annotate={canAnnotate ? startNotes : undefined} dense={!mobile} key={file.id} file={file} disabled={!composerReady} remove={() => {
                     composer.removeFile(file.id);
                     setReplyError("");
                   }} />)}
@@ -2143,6 +2269,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   const project = projectId ? projects.find((item) => item.id === projectId) : projects.length === 1 ? projects[0] : undefined;
   const runnable = device ? dispatchAgents(device) : [];
   const agent = agentId ? runnable.find((item) => item === agentId) : runnable[0];
+  const [shortcuts, showShortcuts] = useState(false);
   const [choosingModel, setChoosingModel] = useState(false);
   const [selection, setSelection] = useState<{ target: string; value: WorkflowModel }>();
   const target = JSON.stringify([workflowSpace, device?.id, agent]);
@@ -2257,6 +2384,15 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
         {!!device && <>
           {member && !!agent && !!projects.length && shared.controls}
           {!device.online && <Text style={common.muted}>{label("任务会在电脑上线后执行。")}</Text>}
+          {project && <View style={common.row}>
+            <Action dense label={label("快捷指令")} kind="quiet" onPress={() => showShortcuts(true)} />
+            {shortcuts && <ShortcutDialog api={api} device={device.id} project={project.id} agent={agent} draft={prompt} close={() => showShortcuts(false)}
+              insert={part => {
+                const next = prompt ? prompt+"\n"+part : part;
+                if (next.length > composerTextLimit) return label("批注加上原草稿超出字数上限。");
+                setPrompt(next);
+              }} />}
+          </View>}
           <View testID="dispatch-prompt" style={styles.mobileReplyRow}>
             <View style={styles.mobileTaskPrompt}>
               <Field label={label("任务指令")} value={prompt} onChangeText={setPrompt} multiline maxLength={composerTextLimit} placeholder={label("描述要执行的工作")} />

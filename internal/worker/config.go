@@ -14,6 +14,7 @@ import (
 
 type Workspace struct {
 	protocol.Project
+	Terminal        bool   `json:"terminal,omitempty"`
 	Root            string `json:"root"`
 	IncludeExisting bool   `json:"includeExisting,omitempty"`
 }

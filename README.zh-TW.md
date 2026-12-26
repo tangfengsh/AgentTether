@@ -60,6 +60,23 @@ Hub 擁有者可查看此 Hub 的全部對話，在「成員任務」查看統�
 
 任務使用獨立 Git 副本，預設採用 Worker 本機認證，由擁有者確認成員的提交姓名與信箱。可選擇沿用 Agent 的 API 設定，不複製個人 OAuth 工作階段。備援節點無法向主節點確認授權時會拒絕成員存取。同一系統帳號下的目錄無法隔離不可信任的程式碼，請使用受限帳號或獨立 Worker。[完整說明](README.md#hub-sharing)
 
+## 手機對話工具
+
+請一起更新 Hub、Worker 和用戶端。長按最近對話或選「⋯ → 整理對話」，即可在本機置頂、收藏、設定別名、隱藏或標為未讀。可搜尋歷史訊息、定位並引用段落。輸入 `/` 選擇專案或全域指令，以及電腦回報的 Skill。「待傳送佇列」支援 30 則文字指令，可排序、修改及合併。開始後請保持此 Hub 在前景，確認上一輪成功才繼續。修改、失敗或回執不明時會暫停。附件請直接傳送。
+
+iOS 和 Android 的「⇄」可合併顯示已登入 Hub 的近期對話與待處理事項，主備只列一次。瀏覽器按網站分別登入。可在設定選擇通知分類、單獨將對話靜音，並查看 Codex 最近回報的額度。
+
+Hub 擁有者可在允許派工的已登記專案中搜尋檔名、檢視或下載 1 MiB 以內的文字及支援的圖片，輸入 `@` 引用路徑。獨立終端機預設停用，啟用後擁有者可使用 Worker 系統帳號的權限存取專案外的資源。網頁預覽需要 Chromium 或 Chrome，僅以 GET 讀取明確分享的本機路徑，支援操作及截圖標註。標註後的 PNG 會加入草稿。
+
+按需在 Worker 電腦執行，替換 `repo` 和網址。Windows 使用 `agenttether-worker.exe`。省略 `-enable` 即可關閉終端機權限，第二個指令加上 `-disable` 可撤銷分享。
+
+```sh
+agenttether-worker project-terminal -id repo -enable
+agenttether-worker report-share -url http://127.0.0.1:8790/
+```
+
+[完整技術說明](README.md#phone-session-tools)
+
 ## Windows 桌面版
 
 在 Windows 桌面版點選左上角 AgentTether 旁的 Hub 名稱，或按 **Ctrl+Shift+H**，可依名稱、身分和完整位址切換。重新開啟時會回到上次使用的 Hub，並保留 `hub-url.txt` 的啟動位址。在「設定 → 我的 Hub」新增或重新命名。 若頁面無法開啟，按 **Alt+空白鍵** 並選擇「切换 Hub」。

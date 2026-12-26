@@ -51,7 +51,8 @@ export function useDesktopNotifications(api: API, scope: string | undefined, spa
       previous.add(approval.id);
       const space = devices.find((device) => device.id === approval.deviceId)?.spaceId ?? defaultSpaceId;
       const route = sessionRoute({ sessionId: approval.sessionId, approvalId: approval.id });
-      if (spacePreferences.current?.[space] === "off" || !route?.approvalId) continue;
+      if (spacePreferences.current?.[space] === "off" || spacePreferences.current?.["mute-" + approval.sessionId] === "off" ||
+        spacePreferences.current?.[approval.questions?.length ? "event-question" : "event-approval"] === "off" || !route?.approvalId) continue;
       bridge.postMessage({
         kind: "desktop-notifications-show",
         notification: { ...route, body: label(approval.questions?.length ? "Agent 正在等待你的回答" : "有一项操作等待审批") },
@@ -91,7 +92,8 @@ export function useDesktopNotifications(api: API, scope: string | undefined, spa
         return;
       }
       if (request.signal.aborted || !["completed", "failed", "stopped", "cancelled"].includes(status)) return;
-      const body = spacePreferences.current?.[space] === "off" ? "" :
+      const body = spacePreferences.current?.[space] === "off" || spacePreferences.current?.["mute-" + item.sessionId] === "off" ||
+        spacePreferences.current?.["event-" + status] === "off" ? "" :
         status === "completed" ? label("你派发的任务已完成") : status === "failed" ? label("你派发的任务执行失败") : "";
       bridge.postMessage({ kind: "desktop-notifications-finish", watch: item, notification: { body } });
     };

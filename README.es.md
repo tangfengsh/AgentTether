@@ -60,6 +60,23 @@ El propietario ve todas las conversaciones del Hub, las estadísticas por miembr
 
 Cada tarea usa una copia de Git independiente. Por defecto usa las credenciales del Worker y el nombre y correo del miembro confirmados por el propietario. Puedes reutilizar la configuración de API del agente sin copiar sesiones personales de OAuth. La réplica deniega el acceso si no puede verificar los permisos con el principal. Las carpetas separadas bajo una misma cuenta del sistema no aíslan código no confiable. Usa una cuenta restringida o un Worker dedicado. [Más detalles](README.md#hub-sharing)
 
+## Herramientas de sesión en el móvil
+
+Actualiza el Hub, el Worker y el cliente juntos. Mantén pulsada una sesión reciente o abre «⋯» para fijarla, marcarla como favorita o no leída, darle un alias u ocultarla en este dispositivo. Busca mensajes anteriores, cita un fragmento o usa `/` para elegir instrucciones globales, del proyecto o Skills del equipo. La cola admite hasta 30 instrucciones de texto que puedes ordenar, editar y combinar. Inicia la cola y mantén el Hub en primer plano. Solo avanza cuando el turno anterior termina con éxito. Se pausa al editar, ante un fallo o si falta confirmación. Envía los adjuntos directamente.
+
+En iOS y Android, «⇄» reúne sesiones recientes y aprobaciones de los Hubs con sesión iniciada. Cada par principal y de respaldo aparece una vez. El navegador mantiene un inicio de sesión por sitio. Puedes elegir categorías de avisos, silenciar sesiones y consultar la última cuota comunicada por Codex.
+
+El propietario del Hub puede buscar archivos por nombre en proyectos registrados que admiten tareas, ver o descargar textos e imágenes compatibles de hasta 1 MiB y citar rutas con `@`. El terminal independiente está desactivado por defecto. Al activarlo, el propietario obtiene los permisos de la cuenta del Worker en el sistema, incluso fuera del proyecto. La vista previa usa Chromium o Chrome y solo permite GET dentro de la ruta local compartida. Puedes interactuar con la página y añadir una captura anotada al borrador como PNG.
+
+En el Worker ejecuta solo los comandos que necesites. Sustituye `repo` y la URL. En Windows usa `agenttether-worker.exe`. Omite `-enable` para desactivar el terminal. Añade `-disable` al segundo comando para dejar de compartir la página.
+
+```sh
+agenttether-worker project-terminal -id repo -enable
+agenttether-worker report-share -url http://127.0.0.1:8790/
+```
+
+[Referencia técnica](README.md#phone-session-tools)
+
 ## Consola de escritorio para Windows
 
 En Windows, pulsa el nombre del Hub junto a AgentTether o usa **Ctrl+Mayús+H**. La lista muestra nombres, cuentas y direcciones completas. La aplicación recuerda el último Hub y conserva la dirección de `hub-url.txt`. Añade o renombra los Hubs en **Configuración → Mis Hubs**. Si la página no carga, pulsa **Alt+Espacio** y elige **切换 Hub**.

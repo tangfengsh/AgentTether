@@ -34,9 +34,9 @@ function DesktopUpdateSettings() {
   </>;
 }
 
-export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotifications, close, onMemberAccount, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
+export function SettingsDialog({ onRules, hubMenu, api, profile, provider, desktopNotifications, close, onMemberAccount, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
   api: API; profile: Profile; provider: ReturnType<typeof supportedProvider>; desktopNotifications: DesktopNotificationSettings; close: () => void;
-  hubMenu?: React.ReactNode;
+  hubMenu?: React.ReactNode; onRules?: () => void;
   onHubJoin?: () => void;
   onMemberAccount: () => void; onSkills: () => void; onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
   onLogout: () => Promise<void>; onSwitchHub?: () => Promise<void>;
@@ -48,6 +48,7 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [primaryUpdate, setPrimaryUpdate] = useState(false);
   const canManagePrimary = !profile.member && profile.client === "web" && profile.hubPair?.node === "office";
+  const [rules, setRules] = useState<Record<string, "on" | "off">>();
   const [notificationDetails, setNotificationDetails] = useState(false);
   const [latency, setLatency] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -159,6 +160,22 @@ export function SettingsDialog({ hubMenu, api, profile, provider, desktopNotific
               selected={mode === appearance.preference} onPress={() => setAppearancePreference(mode)} />)}
           </View>}
         </>}
+        {!profile.member && <SettingsRow title={label("通知分类")} expanded={!!rules} onPress={() => {
+          if (rules) setRules(undefined);
+          else void run(async () => setRules((await api.spaces()).notifications ?? {}));
+        }} />}
+        {rules && [["approval","操作审批"],["question","等待回答"],["completed","任务完成"],["failed","任务失败"],["local","本机会话回合结果"]].map(([id, name]) => {
+          const rule = "event-" + id;
+          const checked = (rules[rule] ?? (id === "local" ? "off" : "on")) === "on";
+          return <View key={id} style={styles.row}>
+            <Text style={styles.rowTitle}>{label(name!)}</Text>
+            <Switch value={checked} accessibilityLabel={label(name!)} disabled={busy} onValueChange={yes => void run(async () => {
+              const mode = yes ? "on" : "off";
+              await api.notificationRule(rule,mode);
+              setRules({ ...rules, [rule]: mode }); onRules?.();
+            })} />
+          </View>;
+        })}
         <DesktopUpdateSettings />
         {openAppSettings && <SettingsRow title={shellVersion ? t("appVersion") : t("appSettings")}
           value={[shellVersion, ota && "OTA " + ota].filter(Boolean).join(" · ")} onPress={openAppSettings} />}

@@ -384,7 +384,9 @@ test("paired mobile launcher keeps its login and selected space through public H
     await page.route(statusURL, probe);
     await switchToPrimary.click();
     await expect(label(page, "正在切换…")).toBeVisible();
-    await expect(label(page, "主 Hub")).toBeVisible();
+    // Allow the injected 3s delay, retry backoff and a cold page load the
+    // same time as the reverse failover above.
+    await expect(label(page, "主 Hub")).toBeVisible({ timeout: 12_000 });
     await page.unroute(statusURL, probe);
     expect(attempts).toBe(2);
     await expect(switchSpace).toHaveText(/Pair Shared/);

@@ -133,6 +133,25 @@ Shared members use the same dispatch form as owners. It selects an available com
 - Enable Agent API configuration reuse to load the Codex API key or Claude Code provider settings into the task environment. Personal OAuth sessions are excluded. Allow named local Skills, installed Hub Skills or member Markdown Skills separately. Member Skills and task history are stored on the Hub and replicated to its peer. Hub and Worker administrators are trusted.
 - An independent checkout and task home do not sandbox processes running under the same OS account. Project code, Agent tools and Skills may access resources available to that account. For untrusted workloads use a dedicated restricted account or isolated Worker. Avoid granting reusable credentials to untrusted code.
 
+## Phone session tools
+
+Update the Hub, Worker and client together. In Recent sessions, hold a row or open **⋯ → Organize session** to pin, star, rename, hide or mark it unread on this device. Search titles and older messages in History. **Find messages** jumps to a particular result. Quote a passage into a draft, or type `/` to pick a saved prompt or a Skill reported by that computer. Shortcuts can cover one project or all projects under this login.
+
+In a replyable local session, open **⋯ → Message queue** to add, reorder, edit or merge up to 30 text prompts. Press **Start sending in order** and keep this Hub in the foreground. Each next prompt waits for a successful turn. Editing, a failed turn or an uncertain receipt pauses the queue. Review the send history before resuming. Use **Send** for attachments. Drafts, shortcuts and queued prompts can contain private data. Use a trusted device.
+
+**⇄** combines recent sessions and pending decisions from saved iOS and Android logins. A paired primary and standby appear once. Browsers keep logins separate by site. Use **Settings → Notification categories** to opt into local results, or mute one session. **Usage snapshot** shows the last limits reported by that Codex session, when available.
+
+For Hub owners, **⋯ → Project files** lists files under the session directory of a registered project that accepts tasks. Search by name, open or download a text file or supported image up to 1 MiB, or type `@` to reference a path. Hidden and sensitive paths and symbolic links are excluded. Use only projects whose contents you trust the owner to read.
+
+**Separate terminal** is off by default. Enabling it gives Hub owners a new shell with the Worker's OS account privileges, including access outside the project. Closing the panel requests shutdown. Ten minutes without input ends the session. **Web preview** needs Chromium or Chrome on the Worker. It renders a shared loopback page in a separate browser using GET within the shared path. Share only trusted read-only endpoints. Switch between mobile and desktop, tap, scroll, type, or annotate a screenshot. A marked image is added to the reply as a new PNG for review before sending.
+
+Run only the commands for the features you want on the Worker. Replace `repo` and the URL with your project ID and local service. On Windows use `agenttether-worker.exe`. Omit `-enable` to disable the terminal. Append `-disable` to the second command to revoke the page share.
+
+```sh
+agenttether-worker project-terminal -id repo -enable
+agenttether-worker report-share -url http://127.0.0.1:8790/
+```
+
 ## Windows desktop console
 
 On Windows, click the Hub name next to AgentTether or press **Ctrl+Shift+H**. The list shows names, accounts and full addresses. The app remembers the last Hub and keeps the address from `hub-url.txt` available. Add or rename entries in **Settings → My Hubs**. If the page fails to load, press **Alt+Space** and select **切换 Hub**.

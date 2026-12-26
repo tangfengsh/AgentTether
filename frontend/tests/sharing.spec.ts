@@ -177,7 +177,15 @@ test("owner invites a member without replacing the original login", async ({ pag
   const sessions = await guest.evaluate(async () => (await fetch("/v1/app/workspace/sessions")).json());
   expect(sessions).toHaveLength(1);
   expect(sessions[0].sharedTurn).toBe(1);
+  const toolPath = "/v1/app/sessions/" + sessions[0].id + "/tools";
+  for (const client of [guest,page]) {
+    const response = await client.request.post(new URL(toolPath,client.url()).href, {
+      headers:{Origin:new URL(client.url()).origin},data:{kind:"files"},
+    });
+    expect(response.status()).toBe(403);
+  }
   await button("更多会话操作").click();
+  for (const name of ["项目文件","独立终端","网页预览","额度快照"]) await expect(button(name)).toHaveCount(0);
   await button("归档会话").click();
   await button("历史记录").click();
   await button("已归档").click();

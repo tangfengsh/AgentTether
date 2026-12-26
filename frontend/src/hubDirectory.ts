@@ -1,8 +1,8 @@
 import { Platform } from "react-native";
-import type { Connection, Profile } from "./api";
+import { apiFor, APIError, type Connection, type Profile } from "./api";
 import { migrateNotificationPreference, readClientPreference, writeClientPreference } from "./platform";
 import { hubOrigin, isSecret } from "./links";
-import { trustedHubPair } from "./hubPair";
+import { loadPairedNativeHub, trustedHubPair } from "./hubPair";
 
 export type SavedHub = { origin: string; name?: string; scope?: string; pair?: string; role?: string };
 const indexKey = "agenttether.hubs.v2";
@@ -55,6 +55,14 @@ export async function forgetHub(origin: string, scope?: string) {
     return items.filter((h) => h !== found);
   });
 }
+export async function connectSavedHub(hub: SavedHub, signal: AbortSignal) {
+  const login = await storedLogin(hub);
+  const selected = login.hubPair ? await loadPairedNativeHub(login, signal, true) :
+    { connection: login, profile: await apiFor(login).me(signal) };
+  if (selected.profile.replyScope !== hub.scope) throw new APIError(401, "请重新连接");
+  return selected;
+}
+
 export async function storedLogin(h: SavedHub): Promise<Connection> {
   if (Platform.OS === "web" || !h.scope) throw Error("请重新配对");
   const v = JSON.parse((await readClientPreference(slot(h.scope))) || "null");

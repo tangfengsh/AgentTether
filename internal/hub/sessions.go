@@ -297,6 +297,15 @@ func historyQuery(q sessionQuery) (string, []any) {
 				OR instr(lower(d.name),term.value)>0 OR instr(lower(summaries.workspace),term.value)>0
 				OR instr(lower(replace(summaries.agent,'-',' ')),term.value)>0
 				OR instr(lower(summaries.reference),term.value)>0
+				OR (summaries.source='manual' AND EXISTS(
+					SELECT 1 FROM observed_events e INDEXED BY observed_event_recent_messages
+					WHERE e.session_id=summaries.id AND json_extract(e.body,'$.kind') IN ('output','progress','user_message','user_reply')
+					AND (summaries.agent<>'claude-code' OR NOT ` + legacyClaudeCommand + `)
+					AND instr(lower(json_extract(e.body,'$.text')),term.value)>0))
+				OR (summaries.source='managed' AND EXISTS(
+					SELECT 1 FROM task_events e WHERE e.task_id=summaries.reference
+					AND json_extract(e.body,'$.kind') IN ('output','progress','user_message','user_reply')
+					AND instr(lower(json_extract(e.body,'$.text')),term.value)>0))
 			ORDER BY summaries.updated_at DESC,summaries.id LIMIT ?`
 		args = append(args, q.search, q.limit)
 	default:
@@ -882,6 +891,17 @@ func applyObservedEvent(ctx context.Context, tx *sql.Tx, device string, e protoc
 		return err
 	}
 	if e.TurnID != "" && (e.Kind == "turn_completed" || e.Kind == "interrupted") {
+		// Avoid broadcasting a historical import or a user-initiated stop.
+		if e.CreatedAt >= time.Now().Add(-2*time.Minute).UnixMilli() && (e.Kind == "turn_completed" || e.Tool == protocol.CodexTurnErrorTool) {
+			notice := e
+			notice.Kind = "completed"
+			if e.Kind == "interrupted" {
+				notice.Kind = "failed"
+			}
+			if err := enqueuePush(ctx, tx, notice, id); err != nil {
+				return err
+			}
+		}
 		return finishRepliesForObservedTurn(ctx, tx, device, id, e)
 	}
 	return nil

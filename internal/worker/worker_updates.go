@@ -343,7 +343,7 @@ func (w *taskWorker) finishWorkerUpdate(ctx context.Context, candidate *updateHa
 	u := w.updater
 	if candidate == nil || candidate != u.ready.Load() || more || w.active != nil ||
 		w.replying.Load() || w.actingOnSession.Load() || w.deletingSession.Load() || w.decidingDesktop.Load() ||
-		w.readingSessionDiff.Load() || w.localCodex.Load().RunningTurns() {
+		w.readingSessionDiff.Load() || w.tools.busy() || w.localCodex.Load().RunningTurns() {
 		return nil
 	}
 	textReply := false

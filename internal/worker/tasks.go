@@ -22,6 +22,7 @@ type activeTask struct {
 }
 
 type taskWorker struct {
+	tools                 workspaceTools
 	ctx                   context.Context
 	path                  string
 	identity              Config
@@ -61,7 +62,8 @@ func (w *taskWorker) serveConnection(ctx context.Context, conn *websocket.Conn, 
 	switchTo := make(chan string, 1)
 	if ready.HubPair != nil {
 		w.replyReceiptPoll = time.Time{}
-		go w.watchStandby(connection, ready, switchTo)
+		// Stop probing on reconnect and join outstanding probes before Run returns.
+		w.executions.Go(func() { w.watchStandby(connection, ready, switchTo) })
 	}
 	connectedAt := time.Now()
 	keepalive := time.NewTicker(15 * time.Second)

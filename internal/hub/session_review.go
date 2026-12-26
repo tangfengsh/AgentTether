@@ -47,6 +47,22 @@ func (s *Server) sessionDiff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readSessionDiff(w http.ResponseWriter, r *http.Request, stillAllowed func() bool) {
+	s.requestReview(w, r, nil, stillAllowed)
+}
+
+func (s *Server) sessionTool(w http.ResponseWriter, r *http.Request) {
+	var input protocol.WorkspaceRequest
+	if !readRequest(w, r, &input) {
+		return
+	}
+	if !input.Valid() {
+		fail(w, 400, "invalid workspace request")
+		return
+	}
+	s.requestReview(w, r, &input, nil)
+}
+
+func (s *Server) requestReview(w http.ResponseWriter, r *http.Request, tool *protocol.WorkspaceRequest, stillAllowed func() bool) {
 	session := r.PathValue("id")
 	if !validSessionID(session) {
 		fail(w, http.StatusNotFound, "session not found")
@@ -60,6 +76,15 @@ func (s *Server) readSessionDiff(w http.ResponseWriter, r *http.Request, stillAl
 	if err != nil {
 		internalError(w, err)
 		return
+	}
+	if tool != nil {
+		if protocol.MemberTask(read.TaskID) {
+			fail(w, 403, "workspace_denied")
+			return
+		}
+		login := sha256.Sum256([]byte("workspace\x00" + currentApp(r).ID))
+		read.Login = protocol.Encode(login[:])
+		read.Tool = tool
 	}
 	pending := s.queueSessionDiff(w, device, read)
 	if pending == nil {
@@ -86,6 +111,16 @@ func (s *Server) readSessionDiff(w http.ResponseWriter, r *http.Request, stillAl
 			fail(w, http.StatusConflict, diff.Error)
 			return
 		}
+		if tool != nil {
+			if diff.Result == nil {
+				fail(w, http.StatusConflict, "review_diff_update")
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			write(w, http.StatusOK, diff.Result)
+			return
+		}
+		diff.Result = nil
 		write(w, http.StatusOK, diff)
 	case <-timer.C:
 		fail(w, http.StatusGatewayTimeout, "review_diff_timeout")
@@ -125,6 +160,10 @@ func (s *Server) takeSessionDiff(device string) *protocol.SessionDiffRead {
 		return nil
 	}
 	job.leased = now.Add(12 * time.Second)
+	// Never re-offer an interactive operation after a lost acknowledgement.
+	if job.read.Tool != nil {
+		job.leased = now.Add(sessionDiffWait + time.Second)
+	}
 	return &job.read
 }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View, type ImageSourcePropType } from "react-native";
+import { imageData } from "./ImageNotes";
 import { label } from "./i18n";
 
 import { downloadAttachment } from "./AttachmentPicker";
@@ -25,7 +26,7 @@ export function ImagePreview({ title, source, close }: {
   </Dialog>;
 }
 
-export function DraftPreview({ file, remove, disabled, dense }: { dense?: boolean; file: DraftFile; remove: () => void; disabled: boolean }) {
+export function DraftPreview({ file, remove, disabled, dense, annotate }: { annotate?: (uri:string)=>void; dense?: boolean; file: DraftFile; remove: () => void; disabled: boolean }) {
   const [uri, setURI] = useState("");
   useEffect(() => {
     let active = true;
@@ -33,7 +34,7 @@ export function DraftPreview({ file, remove, disabled, dense }: { dense?: boolea
     return () => { active = false; };
   }, [file]);
   return <View style={[styles.draft, dense && styles.desktopDraft]}>
-    {!!uri && <Image source={{ uri }} style={styles.thumbnail} resizeMode="cover" />}
+    {!!uri && <Pressable accessibilityRole="button" accessibilityLabel={label("标注图片") + " " + file.name} disabled={!annotate} onPress={() => annotate?.(uri)}><Image source={{ uri }} style={styles.thumbnail} resizeMode="cover" /></Pressable>}
     <View style={styles.fileName}>
       <Text style={dense ? common.muted : common.label} numberOfLines={1}>{file.name}</Text>
       {!dense && <Text style={common.muted}>{sizeLabel(file.size)}</Text>}
@@ -44,7 +45,7 @@ export function DraftPreview({ file, remove, disabled, dense }: { dense?: boolea
   </View>;
 }
 
-export function MessageAttachment({ api, sessionId, file }: { api: API; sessionId: string; file: Attachment }) {
+export function MessageAttachment({ api, sessionId, file, annotate }: { annotate?: (uri:string)=>void; api: API; sessionId: string; file: Attachment }) {
   const [preview, setPreview] = useState(false);
   const [broken, setBroken] = useState(false);
   const [error, setError] = useState("");
@@ -76,6 +77,12 @@ export function MessageAttachment({ api, sessionId, file }: { api: API; sessionI
     {preview && <Dialog title={file.name} close={() => setPreview(false)}>
       <Image source={source} accessibilityLabel={file.name} style={styles.largeImage} resizeMode="contain" />
       {!!error && <Notice message={error} danger />}
+      {annotate && <Action label={label("标注图片")} disabled={busy} onPress={() => {
+        setBusy(true);
+        void api.attachmentBytes(sessionId,file.id).then(bytes => {
+          setPreview(false); annotate(imageData(bytes,file.mediaType));
+        }).catch(e => setError(errorMessage(e))).finally(() => setBusy(false));
+      }} />}
       <Action label={label("保存图片")} disabled={busy} onPress={() => void save()} />
     </Dialog>}
   </View>;

@@ -1,6 +1,7 @@
 import { APIError, apiFor, type Connection, type HubPair, type Profile } from "./api";
 import { hubOrigin, isSecret } from "./links";
 import { requestHTTPS } from "./transport";
+import { probeHubs } from "./hubProbes";
 
 export function trustedHubPair(value?: HubPair): HubPair | undefined {
   if (!value || !isSecret(value.id) || !["home", "office"].includes(value.node)) return undefined;
@@ -54,11 +55,9 @@ export async function loadPairedNativeHub(connection: Connection, signal?: Abort
   const pair = trustedHubPair(connection.hubPair);
   if (!pair || !connection.token) throw new Error("Hub 配对尚未就绪");
   const origins = new Set(preferCurrent ? [connection.origin, pair.home, pair.office] : [pair.home, pair.office, connection.origin]);
-  let failure: unknown;
-  let refused = 0;
-  for (const origin of origins) {
+  return probeHubs([...origins], async (origin, pending) => {
     const candidate = { ...connection, origin, storageOrigin: connection.storageOrigin ?? connection.origin };
-    const probe = probeSignal(signal);
+    const probe = probeSignal(pending);
     try {
       const profile = await apiFor(candidate).me(probe.signal);
       const verified = trustedHubPair(profile.hubPair);
@@ -66,11 +65,12 @@ export async function loadPairedNativeHub(connection: Connection, signal?: Abort
         throw new Error("Hub 与已保存的双 Hub 配对不符");
       }
       return { connection: { ...candidate, hubPair: verified }, profile };
-    } catch (error) {
-      if (error instanceof APIError && error.status === 401) refused++;
-      else failure = error;
     } finally { probe.stop(); }
-  }
-  if (refused === origins.size) throw new APIError(401, "登录已过期，请重新连接");
-  throw failure ?? new Error("两个 Hub 暂时无法连接");
+  }, errors => {
+    // Never erase a login because a stale standby rejected it while the
+    // primary is unreachable. Both must agree that it has expired.
+    const refused = (error: unknown) => error instanceof APIError && error.status === 401;
+    if (errors.every(refused)) return new APIError(401, "登录已过期，请重新连接");
+    return errors.find(error => !refused(error)) ?? new Error("两个 Hub 暂时无法连接");
+  },signal);
 }
