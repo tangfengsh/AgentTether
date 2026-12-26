@@ -6,19 +6,23 @@ import { appearanceModes, setAppearancePreference, useAppearancePreference } fro
 import type { DesktopNotificationSettings } from "./DesktopNotifications";
 import { DesktopUpdates } from "./DesktopUpdates";
 import { HubLatency } from "./HubLatency";
+import { peerOrigin, trustedHubPair } from "./hubPair";
 import { PrimaryHubUpdate } from "./PrimaryHubUpdate";
 import { label, languages, t, useLanguage } from "./i18n";
 import { LanguageOptions } from "./LanguageSelector";
 import { copyText, harmonySettings, notificationRegistration, notificationUnavailable, readNotificationPreference, saveNotificationPreference, windowsDesktop, type supportedProvider } from "./platform";
 import { Action, colors, common, Dialog, Notice } from "./ui";
 
-export function SettingsRow({ title, value, onPress, disabled = false, expanded, navigate = true }: {
-  title: string; value?: string; onPress: () => void; disabled?: boolean; expanded?: boolean; navigate?: boolean;
+export function SettingsRow({ title, value, detail, onPress, disabled = false, expanded, navigate = true }: {
+  title: string; value?: string; detail?: string; onPress: () => void; disabled?: boolean; expanded?: boolean; navigate?: boolean;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={value}
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={detail ?? value}
     accessibilityState={{ disabled, expanded }} onPress={onPress} disabled={disabled}
     style={({ pressed }) => [styles.row, pressed && styles.pressed, disabled && styles.disabled]}>
-    <Text style={styles.rowTitle}>{title}</Text>
+    {detail ? <View style={styles.rowBody}>
+      <Text style={common.label}>{title}</Text>
+      <Text style={common.muted}>{detail}</Text>
+    </View> : <Text style={styles.rowTitle}>{title}</Text>}
     {!!value && <Text style={styles.rowValue}>{value}</Text>}
     {navigate && <Text accessible={false} style={styles.chevron}>{expanded ? "⌄" : "›"}</Text>}
   </Pressable>;
@@ -34,9 +38,10 @@ function DesktopUpdateSettings() {
   </>;
 }
 
-export function SettingsDialog({ onRules, hubMenu, api, profile, provider, desktopNotifications, close, onMemberAccount, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub }: {
+export function SettingsDialog({ onRules, hubMenu, api, profile, provider, desktopNotifications, close, onMemberAccount, onSkills, onSpaces, onLink, onDesktopLink, onUpdates, onHubJoin, onSessions, onPassword, onLogout, onSwitchHub, onFeed, onSharing, onBots, onWorkflows }: {
   api: API; profile: Profile; provider: ReturnType<typeof supportedProvider>; desktopNotifications: DesktopNotificationSettings; close: () => void;
   hubMenu?: React.ReactNode; onRules?: () => void;
+  onFeed: () => void; onSharing?: () => void; onBots?: () => void; onWorkflows?: () => void;
   onHubJoin?: () => void;
   onMemberAccount: () => void; onSkills: () => void; onSpaces?: () => void; onLink?: () => void; onDesktopLink?: () => void; onUpdates?: () => void; onSessions: () => void; onPassword: () => void;
   onLogout: () => Promise<void>; onSwitchHub?: () => Promise<void>;
@@ -103,11 +108,14 @@ export function SettingsDialog({ onRules, hubMenu, api, profile, provider, deskt
   const currentAppearance = appearance.preference === "system"
     ? appearanceLabels.system + " · " + appearanceLabels[appearance.scheme] : appearanceLabels[appearance.preference];
   const openAppSettings = harmonySettings();
+  // Older shells include a leading v and an internal build number. Show only the installed version.
+  const shellVersion = openAppSettings && Platform.OS === "web"
+    ? window.AgentTetherHarmonyVersion?.match(/^v?(\d+\.\d+\.\d+)(?: #\d+)?$/)?.[1] : undefined;
   const ota = openAppSettings && Platform.OS === "web"
-    ? Array.from(document.scripts, s => s.dataset.src || s.src).join(" ").match(/\/_expo\/static\/js\/web\/index-([a-f0-9]{32})\.js\b/)?.[1]?.slice(0, 10)
-    : undefined;
-  const shellVersion = openAppSettings && Platform.OS === "web" ? window.AgentTetherHarmonyVersion : undefined;
-  const hubTitle = label(profile.hubPair?.node === "home" ? "主 Hub" : profile.hubPair?.node === "office" ? "备用 Hub" : "当前 Hub");
+    ? document.querySelector<HTMLMetaElement>('meta[name="agenttether-ota"]')?.content.match(/^[1-9]\d{0,8}$/)?.[0] : undefined;
+  const pair = trustedHubPair(profile.hubPair);
+  const peer = pair && peerOrigin(pair, api.origin);
+  const primary = api.origin === pair?.home;
   return <Dialog title={label("设置")} close={close} bottom={width < 600} footer={
     <View style={styles.footer}>
       <Pressable accessibilityRole="button" accessibilityLabel={label("退出登录")} disabled={busy} onPress={() => void run(onLogout)}
@@ -116,38 +124,46 @@ export function SettingsDialog({ onRules, hubMenu, api, profile, provider, deskt
       </Pressable>
     </View>
   }>
-    <View style={styles.summary}>
-      <View style={styles.summaryBody}>
-        <Text style={styles.summaryTitle}>{hubTitle}</Text>
-        <Text selectable style={styles.address} numberOfLines={showAddress ? undefined : 1}>
-          {showAddress ? api.origin : api.origin.replace(/^https?:\/\//, "")}
-        </Text>
+    <View style={styles.group} testID="current-hub">
+      <View style={styles.summary}>
+        <View style={styles.summaryBody}>
+          <Text accessibilityRole="header" style={styles.summaryTitle}>{label("当前 Hub")}{peer ? " · " + label(primary ? "主线路" : "备用线路") : ""}</Text>
+          <Text selectable style={styles.address}>{showAddress ? api.origin : api.origin.replace(/^https?:\/\//, "")}</Text>
+        </View>
+        <Action label={label(copied ? "已复制" : "复制地址")} kind="quiet" compact onPress={() => void copyAddress()} />
       </View>
-      <Action label={label(copied ? "已复制" : "复制地址")} kind="quiet" compact onPress={() => void copyAddress()} />
-    </View>
-    {showAddress && <Notice message={label("长按选择并复制原文。")} />}
-    <View style={styles.group}>
-      {hubMenu}
-      {!!onSwitchHub &&
-        <SettingsRow title={label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub")}
-          value={switching ? label("正在切换…") : undefined} disabled={busy || switching} onPress={() => void switchHub()} />}
+      {showAddress && <View style={styles.options}><Notice message={label("长按选择并复制原文。")} /></View>}
+      {!!onSwitchHub && !!peer &&
+        <SettingsRow title={label(primary ? "切换到备用线路" : "切回主线路")}
+          detail={peer.replace(/^https?:\/\//, "")} value={switching ? label("正在切换…") : label("同一 Hub")}
+          disabled={busy || switching} onPress={() => void switchHub()} />}
       {!!switchError && <View style={styles.options}><Notice message={switchError} danger /></View>}
-      <SettingsRow title={label("测试 Hub 延迟")} expanded={latency} onPress={() => setLatency((open) => !open)} />
+      <SettingsRow title={label(peer ? "测试主备线路延迟" : "测试当前 Hub 延迟")} expanded={latency} onPress={() => setLatency((open) => !open)} />
       {latency && <View style={styles.options}><HubLatency origin={api.origin} hubPair={profile.hubPair} /></View>}
+      {!!onHubJoin && <SettingsRow title={label("主备配对")} onPress={onHubJoin} />}
     </View>
-    <View style={styles.group}>
-      {profile.member
-        ? <SettingsRow title={label("共享账号")} value={profile.member.Name} onPress={onMemberAccount} />
-        : <SettingsRow title="技能中心" value="Worker 目录与同步" onPress={onSkills} />}
-      {!!onSpaces && <SettingsRow title={t("manageSpaces")} onPress={onSpaces} />}
-      {canManagePrimary && <>
-        <SettingsRow title={label("升级主 Hub")} expanded={primaryUpdate} onPress={() => setPrimaryUpdate((open) => !open)} />
-        {primaryUpdate && <View style={styles.options}><PrimaryHubUpdate api={api} /></View>}
-      </>}
-      {!!onHubJoin && <SettingsRow title={label("添加备用 Hub")} onPress={onHubJoin} />}
-      {!!onLink && <SettingsRow title={label("连接手机")} onPress={onLink} />}
-      {!!onDesktopLink && <SettingsRow title={label("配对桌面版")} onPress={onDesktopLink} />}
-      {!!onUpdates && <SettingsRow title={label("Worker 更新")} onPress={onUpdates} />}
+    <View style={styles.group} testID="hub-directory">
+      {hubMenu}
+      <SettingsRow title={label("跨 Hub 会话")} onPress={onFeed} />
+    </View>
+    <View style={styles.section}>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>{label("当前 Hub 设置")}</Text>
+      <View style={styles.group}>
+        {!!onSharing && <SettingsRow title={label("共享与用户")} onPress={onSharing} />}
+        {!!onBots && <SettingsRow title={label("管理 Bot")} onPress={onBots} />}
+        {!!onWorkflows && <SettingsRow title={label("多机工作流")} onPress={onWorkflows} />}
+        {profile.member
+          ? <SettingsRow title={label("共享账号")} value={profile.member.Name} onPress={onMemberAccount} />
+          : <SettingsRow title={label("技能中心")} value={label("Worker 目录与同步")} onPress={onSkills} />}
+        {!!onSpaces && <SettingsRow title={t("manageSpaces")} onPress={onSpaces} />}
+        {canManagePrimary && <>
+          <SettingsRow title={label("升级主 Hub")} expanded={primaryUpdate} onPress={() => setPrimaryUpdate((open) => !open)} />
+          {primaryUpdate && <View style={styles.options}><PrimaryHubUpdate api={api} /></View>}
+        </>}
+        {!!onLink && <SettingsRow title={label("连接手机")} onPress={onLink} />}
+        {!!onDesktopLink && <SettingsRow title={label("配对桌面版")} onPress={onDesktopLink} />}
+        {!!onUpdates && <SettingsRow title={label("Worker 更新")} onPress={onUpdates} />}
+      </View>
     </View>
     <View style={styles.section}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>{label("使用偏好")}</Text>
@@ -178,7 +194,7 @@ export function SettingsDialog({ onRules, hubMenu, api, profile, provider, deskt
         })}
         <DesktopUpdateSettings />
         {openAppSettings && <SettingsRow title={shellVersion ? t("appVersion") : t("appSettings")}
-          value={[shellVersion, ota && "OTA " + ota].filter(Boolean).join(" · ")} onPress={openAppSettings} />}
+          detail={[shellVersion && "App " + shellVersion, ota && "OTA " + ota].filter(Boolean).join("   ·   ")} onPress={openAppSettings} />}
         <SettingsRow title={t("language")} value={currentLanguage} expanded={languageOpen} onPress={() => setLanguageOpen((open) => !open)} />
         {languageOpen && <View style={styles.options}><LanguageOptions /></View>}
         {windowsDesktop ? desktopNotifications.available ? <>
@@ -220,7 +236,7 @@ export function SettingsDialog({ onRules, hubMenu, api, profile, provider, deskt
 
 const styles = StyleSheet.create({
   summary: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 11, paddingVertical: 7,
-    borderRadius: 11, backgroundColor: colors.greenWash },
+    backgroundColor: colors.greenWash },
   summaryBody: { flex: 1, minWidth: 0, gap: 3 },
   summaryTitle: { ...common.label, color: colors.accent },
   address: { ...common.muted, flexShrink: 1 },
@@ -230,6 +246,7 @@ const styles = StyleSheet.create({
   row: { minHeight: 44, paddingVertical: 6, paddingHorizontal: 11, backgroundColor: colors.panel,
     flexDirection: "row", alignItems: "center", gap: 8 },
   rowTitle: { ...common.text, fontWeight: "600", flex: 1, minWidth: 0 },
+  rowBody: { flex: 1, minWidth: 0, gap: 2 },
   notificationLabel: { flex: 1, minWidth: 0, gap: 2 },
   rowValue: { ...common.muted, flexShrink: 1, minWidth: 0, maxWidth: "55%" },
   chevron: { color: colors.subtle, fontSize: 20, lineHeight: 23 },

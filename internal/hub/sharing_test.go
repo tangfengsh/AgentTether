@@ -226,6 +226,68 @@ func TestShareMemberBoundaryAndMigration(t *testing.T) {
 	o.Push = true
 	do("POST", "shared", a, o, 403)
 	o.Push = false
+	t.Run("member Bot and orchestration grants", func(t *testing.T) {
+		for id, device := range map[string]string{"bot-a": d, "bot-hidden": extra} {
+			if _, err := h.db.Exec("INSERT OR IGNORE INTO device_workflow_tasks(device_id) VALUES(?)", device); err != nil {
+				t.Fatal(err)
+			}
+			bot := workflowBot{ID: id, DeviceID: device, Name: id, Role: "develop", Agent: "codex", Instructions: "private template"}
+			do("PUT", "workflow-bots/"+id, owner, bot, 200)
+		}
+		makeLogin := func(rights ...string) string {
+			m := member{Name: "Plan", Author: "Plan", Email: "plan@example.org", Grant: grant{Devices: []string{d}, Projects: []string{d + "/repo"}, Rights: append([]string{"create", "codex"}, rights...), Git: "local"}}
+			return invite(m)
+		}
+		botOnly := makeLogin("useBot")
+		planOnly := makeLogin("orchestrate")
+		both := makeLogin("useBot", "orchestrate")
+		restricted := m
+		restricted.ID, restricted.Revision = "", ""
+		restricted.Grant.Rights = []string{"create", "codex", "useBot", "orchestrate"}
+		restricted.Grant.Blocked = map[string][]string{d: {"useBot", "orchestrate"}}
+		blocked := invite(restricted)
+		if s := do("GET", "workspace/workflow-bots", blocked, nil, 200).Body.String(); strings.Contains(s, "bot-a") {
+			t.Fatal(s)
+		}
+		do("GET", "workspace/workflow-bots", a, nil, 403)
+		do("GET", "workflow-bots", both, nil, 403)
+		do("POST", "workflows", both, nil, 403)
+		catalog := do("GET", "workspace/workflow-bots", botOnly, nil, 200).Body.String()
+		if !strings.Contains(catalog, "bot-a") || strings.Contains(catalog, "bot-hidden") || strings.Contains(catalog, "private template") {
+			t.Fatal(catalog)
+		}
+		checkBotAssignments(t, h, origin, owner, d, extra, a, blocked, planOnly, botOnly, both, do)
+		request := o
+		request.Stages = []memberStage{{BotID: "bot-hidden"}}
+		do("POST", "shared", both, request, 403)
+		request.Stages = []memberStage{{BotID: "bot-a"}}
+		do("POST", "shared", a, request, 403)
+		do("POST", "shared", planOnly, request, 403)
+		do("POST", "shared", blocked, request, 403)
+		var staged protocol.Task
+		if json.Unmarshal(do("POST", "shared", botOnly, request, 201).Body.Bytes(), &staged) != nil {
+			t.Fatal("missing Bot task")
+		}
+		checkAssignment := func(want bool) {
+			tx, err := h.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if loadAssignment(t.Context(), tx, &protocol.Dispatch{TaskID: staged.ID}) != want {
+				t.Fatal("stale Bot grant")
+			}
+		}
+		checkAssignment(true)
+		request.Stages = append(request.Stages, memberStage{Role: "review"})
+		do("POST", "shared", botOnly, request, 403)
+		do("POST", "shared", both, request, 201)
+		request.Stages[0] = memberStage{Role: "develop"}
+		do("POST", "shared", blocked, request, 403)
+		do("POST", "shared", planOnly, request, 201)
+		do("PUT", "workflow-bots/bot-a", owner, workflowBot{ID: "bot-a", Name: "Updated", DeviceID: d, Role: "develop", Agent: "codex"}, 200)
+		checkAssignment(false)
+	})
 	do("POST", "shared", a, sharedOptions{Action: "skills", Skills: map[string]string{"private": "# skill"}}, 204)
 	var job protocol.Task
 	if json.Unmarshal(do("POST", "shared", a, o, 201).Body.Bytes(), &job) != nil || !protocol.MemberTask(job.ID) {
@@ -233,6 +295,9 @@ func TestShareMemberBoundaryAndMigration(t *testing.T) {
 	}
 	do("GET", "shared/"+job.ID, b, nil, 403)
 	session := "workspace/sessions/t-" + job.ID
+	do("POST", session+"/local-report", b, map[string]any{"localFile": "./x.java", "seq": 1}, 403)
+	do("GET", session+"/local-report?localFile=./x.java&seq=1", b, nil, 403)
+	do("POST", session+"/local-report", a, map[string]any{"localFile": "./x.java", "seq": 1}, 403)
 	do("GET", "sharing/stats", a, nil, 403)
 	do("GET", "sharing/stats", owner, nil, 200)
 	for _, suffix := range []string{"", "/timeline", "/diff", "/events?after=0"} {

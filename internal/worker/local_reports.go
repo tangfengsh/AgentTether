@@ -184,7 +184,7 @@ func (w *taskWorker) fetchSessionFile(ctx context.Context, cfg Config, scope pro
 		}
 		file = filepath.Join(cwd, file)
 	}
-	if project, ok := cfg.workspace(scope.ProjectID); ok && workflow == nil {
+	if project, ok := cfg.workspace(scope.ProjectID); ok && workflow == nil && !protocol.MemberTask(scope.TaskID) {
 		rootPath, err = project.resolveRoot()
 		if err != nil {
 			return http.StatusForbidden, "", "", nil
@@ -211,7 +211,7 @@ func (w *taskWorker) fetchSessionFile(ctx context.Context, cfg Config, scope pro
 		}
 	}
 	if _, ok := sharedReportPath(rootPath, file); !ok {
-		if absolute && scope.Agent == protocol.AgentCodex && scope.ThreadID != "" {
+		if messageFile != protocol.ProjectOnlyMessageFile && absolute && scope.Agent == protocol.AgentCodex && scope.ThreadID != "" {
 			return fetchCodexSessionImage(cfg.CodexHome, scope.ThreadID, file, target)
 		}
 		return http.StatusForbidden, "", "", nil

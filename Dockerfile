@@ -4,6 +4,7 @@ ENV EXPO_NO_TELEMETRY=1
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend ./
+COPY harmony/entry/src/main/resources/rawfile/harmony-ota.js /harmony/entry/src/main/resources/rawfile/harmony-ota.js
 RUN npm run build:web
 
 FROM golang:1.26-alpine AS go-source

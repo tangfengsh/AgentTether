@@ -498,7 +498,7 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UnixMilli()
 	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.device_id,t.project_id,a.id,a.can_approve,a.expires_at,json_extract(e.body,'$.text'),
-		COALESCE(json_extract(e.body,'$.questions'),'[]')
+		COALESCE(json_extract(e.body,'$.questions'),'[]'),COALESCE(json_extract(e.body,'$.botChoices'),'[]')
 		FROM task_approvals a JOIN tasks t ON t.id=a.task_id JOIN devices d ON d.id=t.device_id
 		JOIN task_events e ON e.task_id=t.id AND json_extract(e.body,'$.kind')='approval' AND json_extract(e.body,'$.approvalId')=a.id
 		WHERE a.state='pending' AND a.expires_at>?1 AND t.status='running' AND d.revoked=0
@@ -511,13 +511,18 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		item := protocol.Approval{Source: "managed", RemoteDecision: true}
 		var detail sql.NullString
-		var questions string
-		if err := rows.Scan(&item.TaskID, &item.DeviceID, &item.ProjectID, &item.ID, &item.CanApprove, &item.ExpiresAt, &detail, &questions); err != nil {
+		var questions, choices string
+		if err := rows.Scan(&item.TaskID, &item.DeviceID, &item.ProjectID, &item.ID, &item.CanApprove, &item.ExpiresAt, &detail, &questions, &choices); err != nil {
 			rows.Close()
 			internalError(w, err)
 			return
 		}
 		if err := json.Unmarshal([]byte(questions), &item.Questions); err != nil {
+			rows.Close()
+			internalError(w, err)
+			return
+		}
+		if err := json.Unmarshal([]byte(choices), &item.BotChoices); err != nil {
 			rows.Close()
 			internalError(w, err)
 			return
@@ -536,6 +541,9 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 		visible := []protocol.Approval{}
 		for _, item := range items {
 			if ws.inSpace(item.DeviceID, r.URL.Query().Get("space")) && sharedAccess(ctx, s.reader(), ws.member, item.TaskID, "approve") {
+				if !canChangeBot(ws.member, item.DeviceID) {
+					item.BotChoices = nil
+				}
 				visible = append(visible, item)
 			}
 		}

@@ -23,6 +23,44 @@ def previous():
 
 
 class BetaTests(unittest.TestCase):
+    def test_harmony_and_ota_have_independent_release_numbers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder)
+            app = src / publisher.APP
+            ota = src / publisher.OTA
+            shell = src / "harmony/Index.ets"
+            ui = src / "frontend/src/App.tsx"
+            app.parent.mkdir(parents=True)
+            ui.parent.mkdir(parents=True)
+            manifest = {"app": {"versionName": "1.0.0", "versionCode": 147, "bundleName": "test"}}
+            app.write_text(json.dumps(manifest))
+            ota.write_text("1")
+            shell.write_text("shell")
+            ui.write_text("ui")
+            version, serial, checkpoint = publisher.mobile_versions(src, previous())
+            self.assertEqual((version, serial), ("1.0.0", 1))
+            prior = {"body": "release notes\n" + checkpoint}
+            manifest["app"]["versionCode"] += 1
+            app.write_text(json.dumps(manifest))
+            (ui.parent / "App.test.ts").write_text("test")
+            self.assertEqual(publisher.mobile_versions(src, prior), (version, serial, checkpoint))
+            ui.write_text("new ui")
+            web_release = publisher.mobile_versions(src, prior)
+            self.assertEqual(web_release[:2], ("1.0.0", 2))
+            self.assertEqual(publisher.mobile_versions(src, prior), web_release)
+            prior["body"] = web_release[2]
+            shell.write_text("new shell")
+            native_release = publisher.mobile_versions(src, prior)
+            self.assertEqual(native_release[:2], ("1.0.1", 2))
+            prior["body"] = native_release[2]
+            self.assertEqual(publisher.mobile_versions(src, prior), native_release)
+            manifest["app"]["versionName"] = "1.1.0"
+            app.write_text(json.dumps(manifest))
+            self.assertEqual(publisher.mobile_versions(src, prior)[:2], ("1.1.0", 2))
+            ota.write_text("0")
+            with self.assertRaises(ValueError):
+                publisher.mobile_versions(src, prior)
+
     def test_increment_and_channel_boundaries(self):
         self.assertEqual(publisher.next_build([], 110), 110)
         row = previous()
@@ -174,7 +212,7 @@ class BetaTests(unittest.TestCase):
              patch.object(publisher, "upload", return_value=12) as upload:
             files = [Path(folder) / n for n in ["AgentTether-Setup.zip", "project", "windows", "mac", "linux", "apk", "ipa", "sums", "new.hap"]]
             files[0].touch()
-            publisher.publish("new", 111, files)
+            publisher.publish("new", 111, files, "test checkpoint")
             self.assertEqual(upload.call_count, len(files))
             self.assertEqual([c.args[1] for c in upload.call_args_list[1:]], files[1:])
             self.assertEqual(upload.call_args.args, (41, files[-1]))
@@ -183,3 +221,5 @@ class BetaTests(unittest.TestCase):
             self.assertEqual(deleted, [f"releases/assets/{i}" for i in [0, 1, 2, 3, 5]])
             self.assertTrue(any(p == "git/refs/tags/" + publisher.TAG for p, _ in calls))
             self.assertTrue(any(p == "releases/41" for p, _ in calls))
+            self.assertTrue(any(arg.startswith("body=") and arg.endswith("test checkpoint")
+                                for p, args in calls if p == "releases/41" for arg in args))

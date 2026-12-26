@@ -59,6 +59,8 @@ func (s *Server) relayMember(w http.ResponseWriter, r *http.Request) {
 }
 
 type sharedOptions struct {
+	Bot    *botPick
+	Stages []memberStage
 	workflowModel
 	RequestID                                  string
 	Turn                                       int
@@ -96,6 +98,7 @@ func (s *Server) memberDevices(ctx context.Context, m member, ws *memberWorkspac
 		s.mu.Unlock()
 		v := protocol.Device{ID: d.ID, Name: d.Name, Platform: d.Platform, Online: online, Projects: []protocol.Project{}}
 		g := m.Grant.on(d.ID)
+		v.BotDispatch = d.BotDispatch && g.has("create") && g.has("useBot")
 		available := []string{protocol.AgentCodex}
 		if d.DispatchAgents != nil {
 			available = *d.DispatchAgents
@@ -203,6 +206,10 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request, m member) 
 		return
 	}
 	ctx := r.Context()
+	if (len(o.Stages) > 0 || o.Bot != nil) && (o.Action != "create" || o.ContinueFrom != "" || len(o.Stages) > 0 && o.Bot != nil) {
+		denyMember(w, r)
+		return
+	}
 	if o.Action == "resume" || (o.Action == "create" && o.ContinueFrom != "") {
 		s.resumeMemberTask(w, r, m, o)
 		return
@@ -268,6 +275,13 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request, m member) 
 			denyMember(w, r)
 			return
 		}
+		if o.Control.BotRole != "" {
+			var device string
+			if tx.QueryRowContext(ctx, "SELECT device_id FROM tasks WHERE id=?", o.ID).Scan(&device) != nil || !canChangeBot(m, device) {
+				denyMember(w, r)
+				return
+			}
+		}
 		err = storeControl(ctx, tx, o.ID, o.Control)
 		if err != nil {
 			fail(w, 409, "任务或审批状态已更新")
@@ -299,6 +313,11 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request, m member) 
 	}
 	w.WriteHeader(204)
 }
+func canChangeBot(m member, device string) bool {
+	g := m.Grant.on(device)
+	return g.has("create") && g.has("useBot") && g.has("orchestrate")
+}
+
 func storeAssignment(ctx context.Context, tx *sql.Tx, id string, a assignment) error {
 	return writeAssignment(ctx, tx, id, a, nil)
 }
@@ -311,6 +330,13 @@ func writeAssignment(ctx context.Context, tx *sql.Tx, id string, a assignment, t
 		return err
 	}
 	opt := protocol.SharedTask{Member: m.ID, Author: m.Author, Email: m.Email, Skills: m.Grant.Skills, AllSkills: m.Grant.AllSkills, HubSkills: m.Grant.has("hubSkills"), ReuseAgent: m.Grant.has("reuseAgent"), Pull: o.Pull, Commit: o.Commit, Push: o.Push, PR: o.PR, PersonalGit: o.PersonalGit}
+	if turn == nil && len(o.Stages) > 0 {
+		stages, err := memberPlan(ctx, tx, m.Grant, o)
+		if err != nil {
+			return err
+		}
+		opt.Stages = stages
+	}
 	if m.Grant.has("privateSkills") {
 		var raw string
 		if err := tx.QueryRowContext(ctx, "SELECT skills FROM share_skills WHERE member=?", m.ID).Scan(&raw); err == nil {
@@ -339,6 +365,17 @@ func writeAssignment(ctx context.Context, tx *sql.Tx, id string, a assignment, t
 		return err
 	}
 	ops := []string{"create", o.Agent}
+	if o.Bot != nil && o.Bot.BotID != "" {
+		ops = append(ops, "bot:"+o.Bot.BotID)
+	}
+	if len(opt.Stages) > 1 {
+		ops = append(ops, "orchestrate")
+	}
+	for _, stage := range opt.Stages {
+		if stage.BotID != "" {
+			ops = append(ops, "bot:"+stage.BotID)
+		}
+	}
 	if opt.Commit {
 		ops = append(ops, "commit")
 	}
@@ -350,6 +387,13 @@ func writeAssignment(ctx context.Context, tx *sql.Tx, id string, a assignment, t
 	}
 	return audit(ctx, tx, m.ID, strings.Join(ops, " "), id)
 }
+func (g grant) permitsBot(t *protocol.BotTicket, device, project, agent string) bool {
+	if t == nil {
+		return true
+	}
+	g = g.on(device)
+	return g.project(device, project) && g.has(agent) && g.has("create") && g.has("useBot") && (!t.Handoff || g.has("orchestrate"))
+}
 func loadAssignment(ctx context.Context, tx *sql.Tx, job *protocol.Dispatch) bool {
 	var raw, policy string
 	err := tx.QueryRowContext(ctx, `SELECT t.options,m.policy FROM share_tasks t JOIN share_members m ON m.id=t.member AND m.revision=t.revision WHERE task=?`, job.TaskID).Scan(&raw, &policy)
@@ -357,11 +401,54 @@ func loadAssignment(ctx context.Context, tx *sql.Tx, job *protocol.Dispatch) boo
 	if err != nil || json.Unmarshal([]byte(policy), &m) != nil || !m.active() || json.Unmarshal([]byte(raw), &job.Shared) != nil || job.Shared == nil || job.Shared.Member != m.ID {
 		return false
 	}
+	if !loadBotTicket(ctx, tx, job) {
+		return false
+	}
+	var device, project, agent string
+	if job.Bot != nil {
+		if tx.QueryRowContext(ctx, "SELECT device_id,project_id,"+taskExecutionAgent+" FROM tasks WHERE id=?", job.TaskID).Scan(&device, &project, &agent) != nil {
+			return false
+		}
+		if !m.Grant.permitsBot(job.Bot, device, project, agent) {
+			return false
+		}
+	}
+	// Recheck saved Bot definitions on dispatch and each lease. A removed or
+	// reassigned Bot must not continue running from a stale queued snapshot.
+	for _, stage := range job.Shared.Stages {
+		if stage.BotID == "" {
+			continue
+		}
+		var spec string
+		if tx.QueryRowContext(ctx, `SELECT b.spec FROM workflow_bots b JOIN tasks t ON b.device_id=t.device_id WHERE t.id=? AND b.id=?`, job.TaskID, stage.BotID).Scan(&spec) != nil || memberDigest(spec) != stage.BotRevision {
+			return false
+		}
+	}
 	if job.Shared.Responder == "" {
 		return true
 	}
 	var actor member
-	return tx.QueryRowContext(ctx, "SELECT policy FROM share_members WHERE id=? AND revision=?", job.Shared.Responder, job.Shared.ResponderRevision).Scan(&policy) == nil && json.Unmarshal([]byte(policy), &actor) == nil && actor.active() && sharedAccess(ctx, tx, actor, job.TaskID, "reply")
+	return tx.QueryRowContext(ctx, "SELECT policy FROM share_members WHERE id=? AND revision=?", job.Shared.Responder, job.Shared.ResponderRevision).Scan(&policy) == nil && json.Unmarshal([]byte(policy), &actor) == nil && actor.active() && actor.Grant.permitsBot(job.Bot, device, project, agent) && sharedAccess(ctx, tx, actor, job.TaskID, "reply")
+}
+
+// The Worker never sends credentials here. Check the effective grant of
+// whoever initiated this turn, even if the original task belongs to another
+// member. loadAssignment has already checked the pinned grant revisions.
+func mayUseCodexLogin(ctx context.Context, tx *sql.Tx, task, device string, p *protocol.SharedTask) bool {
+	if !p.ReuseAgent {
+		return false
+	}
+	actor := p.Member
+	if p.Responder != "" {
+		actor = p.Responder
+	}
+	var policy, project string
+	var m member
+	if tx.QueryRowContext(ctx, "SELECT policy,project_id FROM tasks JOIN share_members m ON m.id=? WHERE tasks.id=? AND tasks.device_id=? AND "+taskExecutionAgent+"='codex'", actor, task, device).Scan(&policy, &project) != nil || json.Unmarshal([]byte(policy), &m) != nil {
+		return false
+	}
+	g := m.Grant.on(device)
+	return g.has("reuseAgent") && g.has("codex") && g.project(device, project)
 }
 
 // Optional per-user Git tokens are short lived, scoped to one HTTPS remote and
@@ -400,7 +487,8 @@ func (s *Server) memberLease(w http.ResponseWriter, r *http.Request) {
 		denyMember(w, r)
 		return
 	}
-	if !(action == "run" || action == "check" || action == "push" && p.Push || action == "commit" && p.Commit || action == "pull" && p.Pull || action == "pr" && p.PR) {
+	if !(action == "run" || action == "check" || action == "codex-login" && mayUseCodexLogin(ctx, tx, id, device, p) ||
+		action == "push" && p.Push || action == "commit" && p.Commit || action == "pull" && p.Pull || action == "pr" && p.PR) {
 		denyMember(w, r)
 		return
 	}
@@ -414,7 +502,11 @@ func (s *Server) memberLease(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if action != "check" {
-		if err = audit(ctx, tx, p.Member, "worker."+action, id); err == nil {
+		actor := p.Member
+		if action == "codex-login" && p.Responder != "" {
+			actor = p.Responder
+		}
+		if err = audit(ctx, tx, actor, "worker."+action, id); err == nil {
 			err = tx.Commit()
 		}
 		if err != nil {

@@ -28,7 +28,7 @@ func main() {
 	}
 }
 
-const usage = "usage: agenttether-worker <setup|install|install-service|pair|run|run-service|update-check|project-add|project-remove|project-terminal|report-share|skills-sync|codex-path|observe-agents|observe-codex|claude-hooks|codex-hooks|codex-reply>"
+const usage = "usage: agenttether-worker <setup|install|install-service|pair|run|run-service|update-check|project-add|project-remove|project-terminal|report-share|skills-sync|codex-path|observe-agents|observe-codex|claude-hooks|codex-hooks|codex-reply|bot-request>"
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
@@ -37,6 +37,31 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) == 0 {
 		return errors.New(usage)
+	}
+	if args[0] == "bot-request" {
+		flags := flag.NewFlagSet("bot-request", flag.ContinueOnError)
+		role := flags.String("role", "", "role requested by the current Agent")
+		prompt := flags.String("prompt", "", "request for the Bot (or pass it on stdin)")
+		channel := flags.String("channel", os.Getenv("AGENTTETHER_BOT_CHANNEL"), "current task's local request directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *channel == "" || !protocol.ValidID(*role) {
+			return errors.New("usage: agenttether-worker bot-request --role review --prompt '...' (inside an authorized task)")
+		}
+		if *prompt == "" {
+			data, err := io.ReadAll(io.LimitReader(os.Stdin, protocol.MaxPrompt+1))
+			if err != nil {
+				return err
+			}
+			*prompt = string(data)
+		}
+		text, err := worker.RequestBot(ctx, *channel, *role, *prompt)
+		if err != nil {
+			return err
+		}
+		fmt.Println(text)
+		return nil
 	}
 	path, err := worker.ConfigPath()
 	if err != nil {

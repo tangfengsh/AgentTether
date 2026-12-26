@@ -45,7 +45,7 @@ export function HubJoinDialog({ api, close }: { api: API; close: () => void }) {
 
   const connected = status?.lastSyncAt && Date.now() - status.lastSyncAt < 60_000;
   const open = Boolean(status?.expiresAt && status.expiresAt > Date.now());
-  return <Dialog title={label("添加备用 Hub")} close={close}>
+  return <Dialog title={label("主备配对")} close={close}>
     {!!error && <Notice danger message={label(error)} />}
     {connected ? <Notice message={label("备用 Hub 已连接并完成同步。")} /> :
       status && !open ? <>

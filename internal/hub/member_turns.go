@@ -67,6 +67,17 @@ func (s *Server) resumeMemberTask(w http.ResponseWriter, r *http.Request, m memb
 		fail(w, 409, "会话状态已更新，请刷新后再发送")
 		return
 	}
+	// Continue the same Bot in its native session only while both parties
+	// remain authorized. The previous turn's local request channel is gone.
+	previous := protocol.Dispatch{TaskID: id}
+	if !loadBotTicket(ctx, tx, &previous) {
+		fail(w, 409, errBotChanged.Error())
+		return
+	}
+	if !m.Grant.permitsBot(previous.Bot, t.DeviceID, t.ProjectID, t.Agent) {
+		denyMember(w, r)
+		return
+	}
 	turn.Turn++
 	turn.RequestID, turn.Prompt = o.RequestID, o.Prompt
 	turn.LegacyPrompt = ""

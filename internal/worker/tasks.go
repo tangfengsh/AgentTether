@@ -45,6 +45,7 @@ type taskWorker struct {
 	activeTextReplies     sync.Map
 	media                 attachmentTransport
 	claudeModels          atomic.Pointer[[]protocol.CodexModel]
+	deferClaudeModels     bool // owned by the connection loop
 	models                atomic.Pointer[[]protocol.CodexModel]
 	localCodex            atomic.Pointer[codex.LocalAppServer]
 	codexService          atomic.Pointer[codexServiceCheck]
@@ -57,6 +58,7 @@ type taskWorker struct {
 }
 
 func (w *taskWorker) serveConnection(ctx context.Context, conn *websocket.Conn, ready protocol.Message) error {
+	w.deferClaudeModels = false
 	connection, stop := context.WithCancel(ctx)
 	defer stop()
 	switchTo := make(chan string, 1)
@@ -209,7 +211,7 @@ func (w *taskWorker) synchronize(ctx context.Context, conn *websocket.Conn, read
 	}
 	if len(msg.Events) == 0 {
 		msg.CodexModels = w.models.Load()
-		if ready.TeamWorkflows {
+		if ready.TeamWorkflows && !w.deferClaudeModels {
 			msg.ClaudeModels = w.claudeModels.Load()
 		}
 	}
@@ -265,7 +267,10 @@ func (w *taskWorker) synchronize(ctx context.Context, conn *websocket.Conn, read
 	if stopReport != nil {
 		w.claudeStops.CompareAndSwap(stopReport, nil)
 	}
-	if msg.ClaudeModels != nil {
+	// Retain the latest report while the Hub negotiates workflow support.
+	// Ordinary polls signal when we can send it, without retrying the payload.
+	w.deferClaudeModels = reply.DeferClaudeModels
+	if msg.ClaudeModels != nil && !w.deferClaudeModels {
 		w.claudeModels.CompareAndSwap(msg.ClaudeModels, nil)
 	}
 	if msg.CodexModels != nil {
@@ -458,6 +463,10 @@ func (w *taskWorker) execute(job protocol.Dispatch, controls <-chan protocol.Con
 		return
 	}
 	w.rememberReviewContext(ctx, job.TaskID, root)
+	if job.Bot != nil {
+		emit(w.executeBot(ctx, cfg, root, "", job, nil, nil, controls, emit))
+		return
+	}
 	switch job.Agent {
 	case "", protocol.AgentCodex:
 		codex.Run(ctx, codex.Options{Binary: cfg.CodexBinary, Root: root, Task: job}, controls, emit)

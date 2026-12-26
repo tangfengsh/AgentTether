@@ -58,12 +58,12 @@ export function HubLatency({ origin, hubPair }: { origin: string; hubPair?: HubP
       }} />
     </View>
     {peers.map((target) => {
-      const name = label(target === home ? "主 Hub" : target === office ? "备用 Hub" : "当前 Hub");
+      const name = label(target === home ? "主线路" : target === office ? "备用线路" : "当前 Hub");
       const result = results[target];
       return <View key={target} style={{ gap: 2 }}>
         <Text accessibilityLiveRegion="polite" style={common.label}>{name} · {result === undefined ? testing
           : result === null ? label("超时或无法连接") : `${result} ms`}</Text>
-        <Text selectable style={common.muted}>{target + latencyPath}</Text>
+        <Text selectable style={common.muted}>{target}{peers.length > 1 && target === origin ? " · " + label("当前使用") : ""}</Text>
       </View>;
     })}
     <Text style={common.muted}>{label("预热后测量 HTTPS 响应时间，取有效样本的中位数")}</Text>

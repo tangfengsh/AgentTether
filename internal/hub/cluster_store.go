@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS hub_pair_browser_ready (
 	session_id TEXT PRIMARY KEY REFERENCES app_sessions(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS hub_cluster_workflows (id INTEGER PRIMARY KEY CHECK(id=1));
+CREATE TABLE IF NOT EXISTS hub_cluster_bots (id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS hub_cluster_members (id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS hub_cluster_skills (id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS workflow_bundle_chunks (
@@ -68,6 +69,7 @@ type replicaSpec struct {
 	event    bool
 	space    bool
 	workflow bool
+	bots     bool
 	skill    bool
 	member   bool
 }
@@ -118,6 +120,7 @@ var replicaTables = []replicaSpec{
 	{name: "project_creation_sources"},
 	{name: "worker_codex_models"},
 	{name: "device_workflow_tasks", workflow: true},
+	{name: "device_bot_dispatch", bots: true},
 	{name: "workflow_bots", workflow: true},
 	{name: "workflow_profiles", workflow: true},
 	{name: "workflow_agents", workflow: true},
@@ -309,6 +312,9 @@ func buildReplicaTriggers(ctx context.Context, tx *sql.Tx, t replicaTable, spec 
 	if spec.workflow {
 		guard += " AND EXISTS(SELECT 1 FROM hub_cluster_workflows WHERE id=1)"
 	}
+	if spec.bots {
+		guard += " AND EXISTS(SELECT 1 FROM hub_cluster_bots WHERE id=1)"
+	}
 	if spec.space {
 		guard += " AND EXISTS(SELECT 1 FROM hub_cluster_spaces WHERE id=1)"
 	}
@@ -411,7 +417,7 @@ func openReplica(ctx context.Context, db *sql.DB, id, node string) (map[string]r
 			return nil, fmt.Errorf("inspect %s: %w", spec.name, err)
 		}
 		tables[spec.name] = t
-		if seed && !spec.space && !spec.workflow && !spec.skill && !spec.member {
+		if seed && !spec.space && !spec.workflow && !spec.skill && !spec.member && !spec.bots {
 			if spec.event {
 				if _, err = tx.ExecContext(ctx, "UPDATE OR IGNORE "+quoteColumn(t.name)+" SET hub_cluster_key="+eventReplicaKey(t.name, "")+" WHERE hub_cluster_key IS NULL"); err != nil {
 					return nil, err

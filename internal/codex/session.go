@@ -20,14 +20,17 @@ import (
 )
 
 type Options struct {
+	LocalLogin *LocalLogin
+	BotChannel string
 	// Only shared workspaces provide a durable thread store.
-	ResumeThread  string
-	SaveThread    func(string) error
-	Env           []string
-	Binary        string
-	Root          string
-	Task          protocol.Dispatch
-	AssistantText func(string)
+	ResumeThread     string
+	SaveThread       func(string) error
+	Env              []string
+	Binary           string
+	Root             string
+	Task             protocol.Dispatch
+	AssistantText    func(string)
+	AssistantMessage func(string)
 }
 
 type rpcMessage struct {
@@ -56,26 +59,29 @@ type approvalResolution struct {
 }
 
 type session struct {
-	resumeThread  string
-	saveThread    func(string) error
-	write         func(any) error
-	emit          func(protocol.Event)
-	root          string
-	prompt        string
-	model         string
-	effort        string
-	assistantText func(string)
-	nextID        int
-	pending       map[string]pendingCall
-	approvals     map[string]approval
-	resolutions   map[string]approvalResolution
-	fileChanges   map[string]string
-	threadID      string
-	turnID        string
-	started       bool
-	startedAt     time.Time
-	stopAt        time.Time
-	stopID        string
+	login            *sessionLogin
+	botChannel       string
+	resumeThread     string
+	saveThread       func(string) error
+	write            func(any) error
+	emit             func(protocol.Event)
+	root             string
+	prompt           string
+	model            string
+	effort           string
+	assistantText    func(string)
+	assistantMessage func(string)
+	nextID           int
+	pending          map[string]pendingCall
+	approvals        map[string]approval
+	resolutions      map[string]approvalResolution
+	fileChanges      map[string]string
+	threadID         string
+	turnID           string
+	started          bool
+	startedAt        time.Time
+	stopAt           time.Time
+	stopID           string
 }
 
 func Run(ctx context.Context, options Options, controls <-chan protocol.Control, emit func(protocol.Event)) {
@@ -117,6 +123,10 @@ func run(ctx context.Context, options Options, controls <-chan protocol.Control,
 	bin, err := BinaryPath(options.Binary)
 	if err != nil {
 		return "failed", err.Error()
+	}
+	if options.LocalLogin != nil && (options.Task.Shared == nil || !options.Task.Shared.ReuseAgent || !protocol.MemberTask(options.Task.TaskID) ||
+		options.Task.Agent != protocol.AgentCodex || options.Env == nil) {
+		return "failed", errLoginPermission.Error()
 	}
 	cmd := exec.Command(bin, "app-server", "--listen", "stdio://")
 	cmd.Dir = options.Root
@@ -182,12 +192,17 @@ func run(ctx context.Context, options Options, controls <-chan protocol.Control,
 			return ctx.Err()
 		}
 	}, emit: emit, root: options.Root, prompt: options.Task.Prompt, model: options.Task.Model, effort: options.Task.ReasoningEffort,
-		resumeThread: options.ResumeThread, saveThread: options.SaveThread, assistantText: options.AssistantText,
+		resumeThread: options.ResumeThread, saveThread: options.SaveThread, assistantText: options.AssistantText, assistantMessage: options.AssistantMessage, botChannel: options.BotChannel,
 		pending: map[string]pendingCall{}, approvals: map[string]approval{}, resolutions: map[string]approvalResolution{}, fileChanges: map[string]string{}, startedAt: time.Now()}
 	if workflow := options.Task.Workflow; workflow != nil {
 		s.model, s.effort = workflow.Model, workflow.ReasoningEffort
 	}
-	if err := s.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "agenttether", "version": "0.1.0"}}, ""); err != nil {
+	init := map[string]any{"clientInfo": map[string]string{"name": "agenttether", "version": "0.1.0"}}
+	if options.LocalLogin != nil {
+		s.login = &sessionLogin{source: options.LocalLogin, ctx: ctx, binary: bin}
+		init["capabilities"] = map[string]bool{"experimentalApi": true}
+	}
+	if err := s.call("initialize", init, ""); err != nil {
 		return "failed", "could not initialize Codex"
 	}
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -272,6 +287,9 @@ func input(text string) []map[string]any {
 }
 
 func (s *session) handle(m rpcMessage) (string, string, error) {
+	if s.login != nil && s.login.exposed(m) {
+		return "failed", "Codex 返回了受保护的登录信息，已停止任务", nil
+	}
 	if m.Method != "" {
 		if len(m.ID) != 0 && string(m.ID) != "null" {
 			return "", "", s.request(m)
@@ -296,6 +314,9 @@ func (s *session) handle(m rpcMessage) (string, string, error) {
 		return "", "", nil
 	}
 	if failed {
+		if c.method == "account/login/start" {
+			return "failed", errLoginUnsupported.Error(), nil
+		}
 		return "failed", "Codex rejected " + c.method, nil
 	}
 	switch c.method {
@@ -303,18 +324,16 @@ func (s *session) handle(m rpcMessage) (string, string, error) {
 		if err := s.write(map[string]string{"method": "initialized"}); err != nil {
 			return "", "", err
 		}
-		params := map[string]any{"cwd": s.root, "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user", "ephemeral": true}
-		if s.model != "" {
-			params["model"] = s.model
+		if s.login != nil {
+			return s.startLogin()
 		}
-		if s.resumeThread != "" {
-			delete(params, "ephemeral")
-			params["threadId"] = s.resumeThread
-			params["excludeTurns"] = true
-			return "", "", s.call("thread/resume", params, "")
+		return s.startThread()
+	case "account/login/start":
+		var result struct{ Type string }
+		if json.Unmarshal(m.Result, &result) != nil || result.Type != "chatgptAuthTokens" {
+			return "failed", errLoginUnsupported.Error(), nil
 		}
-		params["ephemeral"] = s.saveThread == nil
-		return "", "", s.call("thread/start", params, "")
+		return s.startThread()
 	case "thread/start", "thread/resume":
 		var payload struct{ Thread struct{ ID string } }
 		if err := json.Unmarshal(m.Result, &payload); err != nil || payload.Thread.ID == "" {
@@ -329,9 +348,13 @@ func (s *session) handle(m rpcMessage) (string, string, error) {
 			}
 		}
 		s.threadID = payload.Thread.ID
+		roots := []string{s.root}
+		if s.botChannel != "" {
+			roots = append(roots, s.botChannel)
+		}
 		params := map[string]any{"threadId": s.threadID, "cwd": s.root, "input": input(s.prompt),
 			"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandboxPolicy": map[string]any{
-				"type": "workspaceWrite", "writableRoots": []string{s.root}, "networkAccess": false, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}}
+				"type": "workspaceWrite", "writableRoots": roots, "networkAccess": false, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}}
 		if s.effort != "" {
 			params["effort"] = s.effort
 		}
@@ -426,8 +449,12 @@ func (s *session) notification(m rpcMessage) (string, string, error) {
 			s.emitText("tool", p.Item.Type+" "+p.Item.Status+" "+p.Item.Command)
 		}
 		if m.Method == "item/completed" {
-			if p.Item.Type == "agentMessage" && p.Item.Text != "" && s.assistantText != nil {
-				s.assistantText("\n" + p.Item.Text)
+			if p.Item.Type == "agentMessage" && p.Item.Text != "" {
+				if s.assistantMessage != nil {
+					s.assistantMessage(p.Item.Text)
+				} else if s.assistantText != nil {
+					s.assistantText("\n" + p.Item.Text)
+				}
 			}
 			operation := p.Item.Kind
 			if operation == "" {
@@ -464,6 +491,9 @@ func (s *session) emitText(kind, text string) {
 }
 
 func (s *session) request(m rpcMessage) error {
+	if m.Method == "account/chatgptAuthTokens/refresh" && s.login != nil {
+		return s.refreshLogin(m)
+	}
 	var p struct {
 		ThreadID, TurnID, ItemID, Kind, Command, Reason, Cwd string
 		GrantRoot                                            string
@@ -611,4 +641,19 @@ func (s *session) control(c protocol.Control) (string, error) {
 		return "", s.call("turn/interrupt", map[string]string{"threadId": s.threadID, "turnId": s.turnID}, c.ID)
 	}
 	return "", nil
+}
+
+func (s *session) startThread() (string, string, error) {
+	params := map[string]any{"cwd": s.root, "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user", "ephemeral": true}
+	if s.model != "" {
+		params["model"] = s.model
+	}
+	if s.resumeThread != "" {
+		delete(params, "ephemeral")
+		params["threadId"] = s.resumeThread
+		params["excludeTurns"] = true
+		return "", "", s.call("thread/resume", params, "")
+	}
+	params["ephemeral"] = s.saveThread == nil
+	return "", "", s.call("thread/start", params, "")
 }

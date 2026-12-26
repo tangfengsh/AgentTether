@@ -109,3 +109,36 @@ func (d Directory) Startup(fallback string) string {
 	}
 	return fallback
 }
+
+// Choices groups only the pair verified by the desktop host. The directory
+// stays intact in case the pair is removed or a different Hub is configured.
+func (d Directory) Choices(current, primary, standby, ready string) []Hub {
+	if primary == standby || !valid(primary) || !valid(standby) {
+		return d.Hubs
+	}
+	isRoute := func(origin string) bool { return origin == primary || origin == standby }
+	preferred := primary
+	if isRoute(current) {
+		preferred = current
+	} else if isRoute(ready) && d.index(ready) >= 0 {
+		preferred = ready
+	}
+	chosen := d.index(preferred)
+	if chosen < 0 {
+		return d.Hubs
+	}
+	pair := d.Hubs[chosen]
+	result := make([]Hub, 0, len(d.Hubs))
+	inserted := false
+	for _, h := range d.Hubs {
+		if !isRoute(h.Origin) {
+			result = append(result, h)
+			continue
+		}
+		if !inserted {
+			result = append(result, pair)
+			inserted = true
+		}
+	}
+	return result
+}

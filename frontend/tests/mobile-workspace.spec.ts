@@ -456,6 +456,8 @@ test("跨 Hub 列表只访问当前浏览器站点，按登录保存通知分类
     return route.abort();
   });
   await page.goto(origin);
+  await expect(button(page, "跨 Hub 会话")).toHaveCount(0);
+  await button(page, "设置").click();
   await button(page, "跨 Hub 会话").click();
   await expect(page.getByText(/浏览器各站点独立登录/)).toBeVisible();
   await expect(page.getByText("手机测试", { exact: true }).last()).toBeVisible();

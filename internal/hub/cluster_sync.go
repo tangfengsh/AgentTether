@@ -56,6 +56,7 @@ type hubCluster struct {
 	join              hubJoinWindowState
 	peerSpaces        atomic.Bool
 	peerWorkflows     atomic.Bool
+	peerBots          atomic.Bool
 	peerTeams         atomic.Bool
 	peerMembers       atomic.Bool
 	peerSkills        atomic.Bool
@@ -118,6 +119,7 @@ func (w *replicaWindow) success(sent int, elapsed time.Duration) {
 }
 
 type replicaExchange struct {
+	Bots            bool                   `json:"bots,omitempty"`
 	SkillReports    map[string]skillReport `json:"skillReports,omitempty"`
 	Pair            string                 `json:"pair"`
 	Node            string                 `json:"node"`
@@ -206,6 +208,11 @@ func (s *Server) ConfigureCluster(ctx context.Context, options ClusterOptions) e
 		return err
 	}
 	c.peerWorkflows.Store(workflowsEnabled)
+	var botsEnabled bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM hub_cluster_bots WHERE id=1)").Scan(&botsEnabled); err != nil {
+		return err
+	}
+	c.peerBots.Store(botsEnabled)
 	var members bool
 	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM hub_cluster_members)").Scan(&members); err != nil {
 		return err
@@ -237,7 +244,7 @@ func (s *Server) clusterProfile() *protocol.HubProfile {
 
 func (s *Server) readReplicaExchange(ctx context.Context) (replicaExchange, error) {
 	c := s.cluster
-	x := replicaExchange{Pair: c.pair.ID, Node: c.options.Node, Spaces: true, Teams: true, Workflows: true, Members: true, Skills: true, SkillCenter: true}
+	x := replicaExchange{Pair: c.pair.ID, Node: c.options.Node, Spaces: true, Teams: true, Workflows: true, Bots: true, Members: true, Skills: true, SkillCenter: true}
 	if c.options.Node == protocol.HomeHub {
 		x.SlowSQLiteWrite = s.lastSlowSQLiteWrite.Load()
 		x.SlowRead = s.lastSlowRead.Load()
@@ -312,7 +319,7 @@ func (s *Server) applyReplicaExchange(ctx context.Context, x replicaExchange) er
 	// A small acknowledgement alone used to require a flush on the primary
 	// every time a Worker produced output. Retain the log and combine cleanup
 	// with the next real exchange. Never delay applying incoming changes.
-	if len(x.Changes) == 0 && x.Spaces == c.peerSpaces.Load() && x.Workflows == c.peerWorkflows.Load() && x.Skills == c.peerSkills.Load() && x.Members == c.peerMembers.Load() {
+	if len(x.Changes) == 0 && x.Spaces == c.peerSpaces.Load() && x.Workflows == c.peerWorkflows.Load() && x.Bots == c.peerBots.Load() && x.Skills == c.peerSkills.Load() && x.Members == c.peerMembers.Load() {
 		var acked, issued int64
 		if err := s.reader().QueryRowContext(ctx, `SELECT acknowledged, COALESCE(
 			(SELECT seq FROM sqlite_sequence WHERE name='hub_cluster_log'),0) FROM hub_cluster_state WHERE id=1`).Scan(&acked, &issued); err != nil {
@@ -406,6 +413,16 @@ func (s *Server) writeReplicaChanges(ctx context.Context, x replicaExchange) err
 		}
 	} else if !x.Workflows && c.peerWorkflows.Load() {
 		return errors.New("peer no longer supports synchronized workflows")
+	}
+	if x.Bots && !c.peerBots.Load() {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO hub_cluster_bots(id) VALUES(1)"); err != nil {
+			return err
+		}
+		if err := seedReplicaTable(ctx, tx, c.tables["device_bot_dispatch"], c.options.Node); err != nil {
+			return err
+		}
+	} else if !x.Bots && c.peerBots.Load() {
+		return errors.New("peer no longer supports Bot assignments")
 	}
 	if x.Members && !c.peerMembers.Load() {
 		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO hub_cluster_members(id) VALUES(1)"); err != nil {
@@ -503,6 +520,9 @@ func (s *Server) writeReplicaChanges(ctx context.Context, x replicaExchange) err
 	err = batch.commit(tx)
 	if err != nil {
 		return err
+	}
+	if x.Bots {
+		c.peerBots.Store(true)
 	}
 	if x.Workflows {
 		c.peerWorkflows.Store(true)

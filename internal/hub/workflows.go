@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS workflow_profiles (
 CREATE TABLE IF NOT EXISTS device_workflow_tasks (
 	device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS device_bot_dispatch (
+	device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS workflow_bots (
 	id TEXT PRIMARY KEY,
 	device_id TEXT NOT NULL REFERENCES devices(id),
@@ -85,6 +88,7 @@ CREATE INDEX IF NOT EXISTS workflow_decision_by_task ON task_events(task_id)
 var workflowRoles = [...]string{protocol.WorkflowDevelop, protocol.WorkflowReview, protocol.WorkflowRegression}
 
 type workflowBot struct {
+	Memory          string `json:"memory,omitempty"`
 	ID              string `json:"id"`
 	DeviceID        string `json:"deviceId"`
 	Role            string `json:"role"`
@@ -190,6 +194,10 @@ func (s *Server) workflowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/app/workflow-bots", s.operator(s.listWorkflowBots))
 	mux.HandleFunc("PUT /v1/app/workflow-bots/{id}", s.operator(s.saveWorkflowBot))
 	mux.HandleFunc("DELETE /v1/app/workflow-bots/{id}", s.operator(s.removeWorkflowBot))
+	mux.HandleFunc("GET /v1/app/bot-rules", s.operator(s.botRules))
+	mux.HandleFunc("PUT /v1/app/bot-rules", s.operator(s.botRules))
+	mux.HandleFunc("POST /v1/app/bot-match", s.operator(func(w http.ResponseWriter, r *http.Request) { s.botMatch(w, r, nil) }))
+	mux.HandleFunc("GET /v1/workers/bot-requests/{id}", s.resolveBotRequest)
 	mux.HandleFunc("GET /v1/app/workflow-project-locations", s.operator(s.workflowLocations))
 	mux.HandleFunc("POST /v1/app/workflows", s.operator(s.createWorkflow))
 	mux.HandleFunc("GET /v1/app/workflows/{id}", s.dashboardRead(s.getWorkflow))
@@ -235,7 +243,8 @@ func (s *Server) saveWorkflowBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if bot.ID != r.PathValue("id") || !protocol.ValidID(bot.ID) || !protocol.ValidDeviceID(bot.DeviceID) ||
-		!protocol.ValidName(bot.Name) || !protocol.ValidWorkflowRole(bot.Role) || !protocol.ValidDispatchAgent(bot.Agent) ||
+		!protocol.ValidName(bot.Name) || !validBotRole(bot.Role) || !protocol.ValidDispatchAgent(bot.Agent) ||
+		len(bot.Memory) > 3000 || !validBotSkills(bot.Skills) ||
 		len(bot.Specialty) > 300 || len(bot.Skills) > 500 || len(bot.RolePrompt) > 1600 || len(bot.Instructions) > 2000 || (bot.Model != "" && !validWorkflowModel(bot.Agent, workflowModel{bot.Model, bot.ReasoningEffort})) ||
 		(bot.ReasoningEffort != "" && (bot.Model == "" || bot.Agent != protocol.AgentCodex || !protocol.ValidCodexReasoningEffort(bot.ReasoningEffort))) {
 		fail(w, http.StatusBadRequest, "workflow_bot_invalid")

@@ -92,29 +92,44 @@ func prepareTeamPlan(p *workflowRequest) bool {
 	return true
 }
 
-func teamPrompt(p workflowRequest, step workflowSelection, b workflowBot) string {
-	text := p.Prompt
+func botInstructions(b workflowBot, assignment string) string {
+	text := ""
 	// Existing bots predate editable presets. Provide the same responsibilities
 	// on their first team run without rewriting the saved bot.
 	if b.RolePrompt == "" {
 		b.RolePrompt = map[string]string{
-			"develop":    "Implement the assignment, add focused tests, run checks and explain risks.",
-			"review":     "Review correctness, security, compatibility and test coverage. Give reproducible findings.",
-			"regression": "Verify acceptance criteria, edge cases and regressions. Report expected and actual results and gaps.",
-			"ba":         "Identify scenarios, business rules, open questions and testable acceptance criteria.",
-			"pm":         "Plan scope, dependencies, owners, risks and decisions.",
-			"architect":  "Review architecture, interfaces, data compatibility and tradeoffs.",
-			"devops":     "Prepare release and rollback checks without deploying.",
-			"custom":     "Report evidence, conclusions and open questions.",
+			"develop":      "Implement the assignment, add focused tests, run checks and explain risks.",
+			"review":       "Review correctness, security, compatibility and test coverage. Give reproducible findings.",
+			"regression":   "Verify acceptance criteria, edge cases and regressions. Report expected and actual results and gaps.",
+			"requirements": "Review the requirements, missing cases and acceptance criteria. Report open questions before implementation.",
+			"pr-review":    "Review the specified pull request. Report findings with file and line references. Do not publish or merge.",
+			"coordinator":  "Coordinate the task using the local project's instructions and authorized skills. Report progress, decisions and results.",
+			"ba":           "Identify scenarios, business rules, open questions and testable acceptance criteria.",
+			"pm":           "Plan scope, dependencies, owners, risks and decisions.",
+			"architect":    "Review architecture, interfaces, data compatibility and tradeoffs.",
+			"devops":       "Prepare release and rollback checks without deploying.",
+			"custom":       "Report evidence, conclusions and open questions.",
 		}[b.Role]
 	}
 	for _, part := range []struct{ name, value string }{
-		{"Project", p.Instructions}, {"Project Skills", p.Skills}, {"Role", b.RolePrompt}, {"Specialty", b.Specialty}, {"Skills", b.Skills}, {"Bot", b.Instructions}, {"Assignment", step.Assignment},
+		{"Role", b.RolePrompt}, {"Specialty", b.Specialty}, {"Skills", b.Skills}, {"Bot", b.Instructions}, {"Memory", b.Memory}, {"Assignment", assignment},
 	} {
 		if strings.TrimSpace(part.value) != "" {
 			text += "\n[" + part.name + "] " + part.value
 		}
 	}
+	return text
+}
+
+func teamPrompt(p workflowRequest, step workflowSelection, b workflowBot) string {
+	text := p.Prompt
+	if strings.TrimSpace(p.Instructions) != "" {
+		text += "\n[Project] " + p.Instructions
+	}
+	if strings.TrimSpace(p.Skills) != "" {
+		text += "\n[Project Skills] " + p.Skills
+	}
+	text += botInstructions(b, step.Assignment)
 	if b.Role == protocol.WorkflowReview || b.Role == protocol.WorkflowRegression {
 		text += "\n[Verification] First run git rev-parse HEAD and compare with the Worker’s Initial commit. Start the report with its short hash. Recheck in this checkout only. Never switch revisions, extract older files or reuse previous conclusions."
 	}

@@ -9,7 +9,8 @@ import { ProjectPicker, ProjectRow } from "./ProjectPicker";
 import { Action, Chip, colors, common, Dialog, Field, Notice } from "./ui";
 import { WorkflowAcceptanceResult } from "./WorkflowAcceptance";
 
-import { TeamEditor, WorkflowModelPicker, modelText, prompts, roles, roleLabels, useTeam } from "./WorkflowTeam";
+import { BotRules } from "./BotRules";
+import { TeamEditor, WorkflowModelPicker, modelText, prompts, botRoles, roles, roleLabels, useTeam, useWorkflowModels } from "./WorkflowTeam";
 import type { WorkflowCatalog } from "./api";
 
 const statusLabels: Record<string, string> = {
@@ -278,8 +279,53 @@ export function WorkflowDialog({ api, pair, space, devices, initialDevice, initi
   </Dialog>;
 }
 
-function WorkflowBots({ api, bots, catalog, refresh, devices, editing, setEditing, add, saved }: {
-  api: API; bots: WorkflowBot[]; catalog: WorkflowCatalog; refresh: () => void; devices: Device[]; editing?: WorkflowBot; setEditing: (bot?: WorkflowBot) => void;
+// Managing a Bot doesn't require a project or restoring a pending workflow.
+export function ManageBotsDialog({ api, space, devices, initialDevice, initialAgent, initialProject, initialRules, close }: {
+  api: API; space: string; devices: Device[]; initialDevice?: string; initialAgent?: string; initialProject?: string; initialRules?: boolean; close: () => void;
+}) {
+  const [bots, setBots] = useState<WorkflowBot[]>();
+  const [rules, showRules] = useState(initialRules ?? false);
+  const [error, setError] = useState("");
+  const [retry, reload] = useState(0);
+  const [editing, setEditing] = useState<WorkflowBot>();
+  const { catalog, refresh, modelError } = useWorkflowModels(api, space);
+  const capable = devices.filter(device => device.workflowTasks && !device.revoked);
+  useEffect(() => {
+    const request = new AbortController();
+    setError("");
+    api.workflowBots(space, request.signal)
+      .then(items => { if (!request.signal.aborted) setBots(items); })
+      .catch(e => { if (!request.signal.aborted) setError(errorMessage(e)); });
+    return () => request.abort();
+  }, [api, space, retry]);
+  return <Dialog title={label("管理 Bot")} close={close} bodyKey={editing?.id ?? (rules ? "rules" : "list")} bottom={useWindowDimensions().width < 600}>
+    {!!error ? <>
+      <Notice danger message={label(error)} />
+      <Action label={label("重试")} onPress={() => reload(n => n + 1)} />
+    </> : !bots ? <Notice message={label("正在读取 Bot…")} /> : <>
+      {!capable.length && <Notice message={label("需要支持工作流的 Worker")} />}
+      {!!modelError && <Notice danger message={label(modelError)} />}
+      {!editing && <View style={common.row}>
+        <Action dense label={label("Bot 角色")} selected={!rules} onPress={() => showRules(false)} />
+        <Action dense label={label("自动匹配")} selected={rules} onPress={() => showRules(true)} />
+      </View>}
+      {rules ? <BotRules api={api} devices={capable} bots={bots} initialDevice={initialDevice}
+        initialAgent={initialAgent} initialProject={initialProject} /> :
+      <WorkflowBots personal key={editing?.id} api={api} bots={bots} catalog={catalog} refresh={refresh} devices={capable}
+        editing={editing} setEditing={setEditing} add={role => {
+          const device = capable.find(item => item.id === initialDevice) ?? (capable.length === 1 ? capable[0] : undefined);
+          setEditing({ id: randomID("bot"), role, name: "", deviceId: device?.id ?? "", agent: device?.id === initialDevice ? initialAgent ?? "" : "" });
+        }} saved={(bot, removed) => {
+          setBots(items => removed ? items?.filter(item => item.id !== bot.id) :
+            items?.some(item => item.id === bot.id) ? items.map(item => item.id === bot.id ? bot : item) : [...(items ?? []), bot]);
+          setEditing(undefined);
+        }} />}
+    </>}
+  </Dialog>;
+}
+
+function WorkflowBots({ personal, api, bots, catalog, refresh, devices, editing, setEditing, add, saved }: {
+  personal?: boolean; api: API; bots: WorkflowBot[]; catalog: WorkflowCatalog; refresh: () => void; devices: Device[]; editing?: WorkflowBot; setEditing: (bot?: WorkflowBot) => void;
   add: (role: WorkflowRole) => void; saved: (bot: WorkflowBot, removed?: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -288,6 +334,10 @@ function WorkflowBots({ api, bots, catalog, refresh, devices, editing, setEditin
   const device = devices.find((device) => device.id === editing?.deviceId);
   const agents = device?.dispatchAgents ?? (device ? ["codex"] : []);
   const agent = agents.find((item) => item === editing?.agent) ?? agents[0];
+  const defaults = personal ? { ...prompts,
+    review: "核对需求和实际改动，按严重程度给出问题、代码位置和复现依据。只做评审，不改代码。",
+    regression: "根据验收标准验证主流程、边界和回归风险。列出步骤、预期和实际结果、证据及未覆盖项。",
+  } : prompts;
 
   async function save(remove: boolean) {
     if (!editing || busy || (!remove && (!device || !agent || !editing.name.trim()))) return;
@@ -298,7 +348,7 @@ function WorkflowBots({ api, bots, catalog, refresh, devices, editing, setEditin
         await api.removeWorkflowBot(editing.id);
         saved(editing, true);
       } else {
-        const bot = await api.saveWorkflowBot({ ...editing, rolePrompt: editing.rolePrompt?.trim() || label(prompts[editing.role]), name: editing.name.trim(), agent: agent!, model: editing.model?.trim(),
+        const bot = await api.saveWorkflowBot({ ...editing, rolePrompt: editing.rolePrompt?.trim() || label(defaults[editing.role]), name: editing.name.trim(), agent: agent!, model: editing.model?.trim(),
           reasoningEffort: agent === "codex" ? editing.reasoningEffort?.trim() : undefined });
         saved(bot);
       }
@@ -311,35 +361,45 @@ function WorkflowBots({ api, bots, catalog, refresh, devices, editing, setEditin
   }
 
   if (!editing) return <>
+    {!bots.length && <Text style={common.muted}>{label("还没有 Bot。选择电脑和 Agent，设置角色与指令后，已授权的成员就能使用。")}</Text>}
+    <View style={common.row}><Action label={label("添加 Bot")} kind="primary" disabled={!devices.length} onPress={() => add("develop")} /></View>
     {bots.map((bot) => <View key={bot.id} style={common.card}>
       <Text style={common.label}>{bot.name} · {label(roleLabels[bot.role])}</Text>
       <Text style={common.muted}>{devices.find((item) => item.id === bot.deviceId)?.name ?? label("需要支持工作流的 Worker")} · {agentLabel(bot.agent)}</Text>
       <Text style={common.muted}>{modelText(bot) || label("沿用项目默认")}{bot.specialty ? " · " + bot.specialty : ""}</Text>
-      <View style={common.row}><Action label={label("编辑")} onPress={() => setEditing(bot)} /></View>
+      {!!bot.skills && <Text style={common.muted}>Skill · {bot.skills}</Text>}
+      <View style={common.row}>
+        <Action dense label={label("编辑")} onPress={() => setEditing(bot)} />
+        <Action dense label={label("复制")} onPress={() => setEditing({ ...bot, id: randomID("bot"), name: bot.name.slice(0, 40) + " " + label("副本") })} />
+      </View>
     </View>)}
-    <Action label={label("添加 Bot")} disabled={!devices.length} onPress={() => add("develop")} />
   </>;
   const edit = (value: Partial<WorkflowBot>) => setEditing({ ...editing, ...value });
   return <>
     <Field label={label("Bot 名称")} value={editing.name} maxLength={48} onChangeText={(name) => edit({ name })} />
-    <View style={common.row}>{roles.map((role) => <Action compact key={role} label={label(roleLabels[role])} selected={editing.role === role}
+    <Text style={common.label}>{label("角色")}</Text>
+    <View style={common.row}>{(personal ? botRoles : roles).map((role) => <Action dense key={role} label={label(roleLabels[role])} selected={editing.role === role}
       onPress={() => edit({ role, rolePrompt: editing.role === role ? editing.rolePrompt : undefined })} />)}</View>
     <Text style={common.label}>{label("电脑")}</Text>
     <View style={common.row}>{devices.map((device) => <Action key={device.id} label={device.name} selected={editing.deviceId === device.id}
       onPress={() => edit({ deviceId: device.id, agent: "", model: "", reasoningEffort: "" })} />)}</View>
+    {!!agents.length && <Text style={common.label}>{label("执行 Agent")}</Text>}
     {!!agents.length && <View style={common.row}>{agents.map((id) => <Action key={id} label={agentLabel(id)} selected={agent === id}
       onPress={() => edit({ agent: id, model: "", reasoningEffort: "" })} />)}</View>}
     {agent && <>
       <Text style={common.label}>{label("模型与思考级别")}</Text>
       <WorkflowModelPicker key={editing.deviceId + agent} models={catalog[editing.deviceId]?.[agent]} value={editing}
         inherit={label("沿用项目默认")} change={(value) => edit({ model: value?.model, reasoningEffort: value?.reasoningEffort })} />
-      <Action compact kind="quiet" label={label("刷新模型")} onPress={refresh} />
+      <Action kind="quiet" label={label("刷新模型")} onPress={refresh} />
     </>}
     <Field label={label("专长")} maxLength={100} value={editing.specialty ?? ""} onChangeText={(specialty) => edit({ specialty })} />
     <Field label={label("Skill 名称")} maxLength={160} value={editing.skills ?? ""} onChangeText={(skills) => edit({ skills })} />
-    <Field label={label("角色指令")} multiline maxLength={500} value={editing.rolePrompt ?? label(prompts[editing.role])} onChangeText={(rolePrompt) => edit({ rolePrompt })} />
-    <Action compact label={label("恢复默认指令")} kind="quiet" onPress={() => edit({ rolePrompt: label(prompts[editing.role]) })} />
+    {personal && <Text style={common.muted}>{label("填写电脑上的 Skill 目录名，多个用逗号分隔。未安装或未授权时不会启动此 Bot。")}</Text>}
+    <Field label={label("角色指令")} multiline maxLength={500} value={editing.rolePrompt ?? label(defaults[editing.role])} onChangeText={(rolePrompt) => edit({ rolePrompt })} />
+    <Action label={label("恢复默认指令")} kind="quiet" onPress={() => edit({ rolePrompt: label(defaults[editing.role]) })} />
     <Field label={label("补充指令")} multiline maxLength={650} value={editing.instructions ?? ""} onChangeText={(instructions) => edit({ instructions })} />
+    <Field label={label("Bot 记忆（可选）")} multiline maxLength={950} value={editing.memory ?? ""} onChangeText={memory => edit({ memory })} />
+    <Text style={common.muted}>{label("只保存你填写的长期约定。使用此 Bot 的任务都会收到这些内容，请勿填写密钥。")}</Text>
     {removing && <Notice message={label("删除这个 Bot？")} danger />}
     <View style={common.row}>
       <Action label={label("取消")} kind="quiet" onPress={() => { setEditing(undefined); setRemoving(false); setError(""); }} disabled={busy} />

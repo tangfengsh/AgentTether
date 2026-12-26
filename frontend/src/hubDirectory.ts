@@ -2,9 +2,22 @@ import { Platform } from "react-native";
 import { apiFor, APIError, type Connection, type Profile } from "./api";
 import { migrateNotificationPreference, readClientPreference, writeClientPreference } from "./platform";
 import { hubOrigin, isSecret } from "./links";
-import { loadPairedNativeHub, trustedHubPair } from "./hubPair";
+import { loadPairedNativeHub, peerOrigin, trustedHubPair } from "./hubPair";
+import { hubList } from "./feedRows";
 
 export type SavedHub = { origin: string; name?: string; scope?: string; pair?: string; role?: string };
+
+// Browsers have one login per origin. Native clients can keep multiple
+// accounts, including different users on opposite nodes of the same pair.
+export function directoryEntries(origin: string, profile: Profile, saved: SavedHub[]) {
+  const pair = trustedHubPair(profile.hubPair);
+  const peer = pair && peerOrigin(pair, origin);
+  const current = saved.find(h => profile.replyScope ? h.scope === profile.replyScope : h.origin === origin);
+  const routes = (h: SavedHub) => h.origin === origin || h.origin === peer;
+  const others = saved.filter(h => !routes(h) || (Platform.OS !== "web" && !!h.scope));
+  return hubList({ ...current, origin, scope: profile.replyScope, role: profile.member?.Name ?? "所有者" }, others);
+}
+
 const indexKey = "agenttether.hubs.v2";
 const slot = (scope: string) => "agenttether.login." + scope;
 export async function hubs(): Promise<SavedHub[]> {

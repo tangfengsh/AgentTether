@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { APIError, errorMessage, type API, type Profile } from "./api";
-import { hubs, type SavedHub } from "./hubDirectory";
-import { feedRows, hubList, type HubSnapshot } from "./feedRows";
+import { directoryEntries, hubs, type SavedHub } from "./hubDirectory";
+import { feedRows, type HubSnapshot } from "./feedRows";
 import type { SessionRoute } from "./links";
 import { label } from "./i18n";
 import { readHubSnapshot } from "./hubSnapshot";
@@ -67,7 +67,7 @@ export function HubFeed({
     void hubs()
       .then((saved) => {
         if (signal.aborted) return;
-        const all = hubList({ ...saved.find(current), origin: api.origin, scope: profile.replyScope }, saved);
+        const all = directoryEntries(api.origin, profile, saved);
         setList(all);
         fail("");
         setPages((previous) =>
@@ -85,7 +85,7 @@ export function HubFeed({
       controller.abort();
       timers.forEach(clearTimeout);
     };
-  }, [active, api, profile.replyScope, retry]);
+  }, [active, api, profile.replyScope, profile.hubPair?.home, profile.hubPair?.office, profile.hubPair?.id, profile.member?.Name, retry]);
   const rows = feedRows(Object.values(pages)).filter(
     (r) =>
       (!pending || r.approval) &&
@@ -130,7 +130,7 @@ export function HubFeed({
               )}
             </View>
             {link ? (
-              <Action dense label={label("切换")} disabled={switching} onPress={() => go(h)} />
+              <Action dense label={label("进入此 Hub")} disabled={switching} onPress={() => go(h)} />
             ) : (
               <Text style={common.muted}>
                 {sheet?.error ||

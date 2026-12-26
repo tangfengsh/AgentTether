@@ -75,8 +75,8 @@ func prepareTaskReceipts(ctx context.Context, tx *sql.Tx, device string, receipt
 				return err
 			}
 			// A staged or active receipt can reach the peer before task history.
-			if job.Model != "" || taskProgress(r.State) < 4 {
-				if err := appendEvent(ctx, tx, protocol.Event{ID: "queued", TaskID: job.TaskID, Kind: "queued", CreatedAt: created, Model: job.Model, ReasoningEffort: job.ReasoningEffort}); err != nil {
+			if job.Model != "" || job.Bot != nil || taskProgress(r.State) < 4 {
+				if err := appendEvent(ctx, tx, protocol.Event{ID: "queued", TaskID: job.TaskID, Kind: "queued", CreatedAt: created, Model: job.Model, ReasoningEffort: job.ReasoningEffort, Bot: job.Bot}); err != nil {
 					return err
 				}
 			}
@@ -186,9 +186,12 @@ func takePairDispatch(ctx context.Context, tx *sql.Tx, device string, msg protoc
 			if !loadAssignment(ctx, tx, &job) {
 				return nil, markTaskUnknown(ctx, tx, job.TaskID, "成员授权已变更，停止重放")
 			}
-			if job.Shared.Turn > 0 && !msg.SharedTurns {
+			if len(job.Shared.Stages) > 0 && !msg.SharedStages || job.Shared.Turn > 0 && !msg.SharedTurns {
 				return nil, nil
 			}
+		}
+		if !protocol.MemberTask(job.TaskID) && !loadBotTicket(ctx, tx, &job) || job.Bot != nil && !msg.BotDispatch {
+			return nil, markTaskUnknown(ctx, tx, job.TaskID, "Bot 配置已变化或 Worker 不支持交接")
 		}
 		if job.Model != "" && !msg.TaskModels {
 			return nil, nil

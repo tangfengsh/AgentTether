@@ -75,7 +75,7 @@ export type ProjectCreation = {
   error?: string;
   expiresAt: number;
 };
-export type Device = { id: string; spaceId?: string; name: string; platform: "windows" | "darwin" | "linux"; online: boolean; standby?: boolean; peerOnline?: boolean; connection?: "direct" | "tunnel"; revoked: boolean; lastSeen?: number; workerVersion?: string; workerReleases?: { arch: "amd64" | "arm64"; version: string }[]; projects: Project[]; dispatchAgents?: Agent[]; workflowTasks?: boolean };
+export type Device = { id: string; spaceId?: string; name: string; platform: "windows" | "darwin" | "linux"; online: boolean; standby?: boolean; peerOnline?: boolean; connection?: "direct" | "tunnel"; revoked: boolean; lastSeen?: number; workerVersion?: string; workerReleases?: { arch: "amd64" | "arm64"; version: string }[]; projects: Project[]; dispatchAgents?: Agent[]; workflowTasks?: boolean; botDispatch?: boolean };
 export type Space = { id: string; name: string };
 export type SpaceList = { items: Space[]; selectedId: string; editable: boolean; currentDeleted?: boolean; notifications?: Record<string, "on" | "off"> };
 export type WorkerCode = { code: string; expiresAt: number; invite?: string; endpoints?: { lan?: string; tunnel?: string } };
@@ -94,7 +94,7 @@ export type SessionSubagent = { id: string; name?: string; preview?: string; sta
 export type HistoryFilter = { creator?: string; archived?: boolean; deviceId?: string; agent?: Agent; search?: string; project?: string; space?: string; source?: "conversation" | "managed" };
 export type Question = { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean };
 export const codexQuestionTool = "request_user_input_async";
-export type Approval = { tool?: string; sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; claudeHandoffTurnId?: string; expiresAt: number; liveStatus?: boolean; decisionState?: string };
+export type Approval = { botChoices?: { role: string; name: string }[]; tool?: string; sessionId: string; deviceId: string; projectId: string; taskId?: string; source: "manual" | "managed"; id: string; text?: string; questions?: Question[]; canApprove: boolean; remoteDecision: boolean; claudeHandoffTurnId?: string; expiresAt: number; liveStatus?: boolean; decisionState?: string };
 export type Attachment = { id: string; name: string; mediaType: string; size: number };
 export type CodexModel = { default?: boolean; id: string; name: string; images: boolean; reasoningEfforts?: string[]; defaultReasoningEffort?: string };
 export type ReplyStage = "queued" | "waiting_terminal" | "sending" | "received" | "accepted" | "completed" | "interrupted" | "failed" | "expired" | "unknown" | "cancelled";
@@ -122,7 +122,12 @@ export type SessionDispatch = {
   initiatorAgent: Agent; result?: string; pendingApproval?: boolean; createdAt: number;
 };
 export type Task = Partial<WorkflowModel> & { id: string; deviceId: string; projectId: string; agent: Agent; prompt: string; status: string };
-export type WorkflowRole = "develop" | "review" | "regression" | "ba" | "pm" | "architect" | "devops" | "custom";
+export type BotScope = { spaceId: string; deviceId: string; agent: string; projectId: string };
+export type BotRule = { role: string; mode: "auto" | "ask" | "stay"; botId?: string; keyword?: string };
+export type BotRuleSet = BotScope & { rules: BotRule[] };
+export type BotMatch = { role?: string; mode: BotRule["mode"] | "choose"; source?: "project" | "device"; botId?: string };
+export type BotPick = { mode: "manual" | "auto"; botId?: string; expectedMode?: BotRule["mode"] };
+export type WorkflowRole = "requirements" | "pr-review" | "coordinator" | "develop" | "review" | "regression" | "ba" | "pm" | "architect" | "devops" | "custom";
 export type WorkflowModel = { model: string; reasoningEffort?: string };
 export type WorkflowCatalog = Record<string, Record<string, CodexModel[]>>;
 export type WorkflowProfile = WorkflowLocation & {
@@ -131,7 +136,7 @@ export type WorkflowProfile = WorkflowLocation & {
   team?: Partial<Record<WorkflowRole, string[]>>;
 };
 export type WorkflowBot = {
-  rolePrompt?: string; specialty?: string; skills?: string;
+  rolePrompt?: string; memory?: string; specialty?: string; skills?: string;
   id: string; name: string; role: WorkflowRole; deviceId: string; agent: Agent; instructions?: string; model?: string; reasoningEffort?: string;
 };
 export type WorkflowLocation = { deviceId: string; projectId: string; repository?: string };
@@ -155,7 +160,7 @@ export type WorkflowRun = {
   revisionOf?: string; acceptance?: WorkflowAcceptance;
 };
 export type Control = { id: string } & (
-  { kind: "steer"; text: string } | { kind: "stop" } | { kind: "approve"; approvalId: string; decision: "accept" | "decline" } |
+  { kind: "steer"; text: string } | { kind: "stop" } | { kind: "approve"; botRole?: string; approvalId: string; decision: "accept" | "decline" } |
   { kind: "answer"; approvalId: string; answers: string[] }
 );
 
@@ -168,7 +173,7 @@ export function apiFor(connection: Connection, workspace?: Member) {
   async function responseFor(path: string, options: RequestInit = {}): Promise<Response> {
     const headers = new Headers(options.headers);
     if (connection.token) headers.set("Authorization", `Bearer ${connection.token}`);
-    const scoped = workspace && /^\/(?:devices|approvals|workflow-models|session-agents|session-projects|sessions|spaces|space-view)(?:[/?]|$)/.test(path);
+    const scoped = workspace && /^\/(?:devices|approvals|workflow-models|workflow-bots|bot-match|session-agents|session-projects|sessions|spaces|space-view)(?:[/?]|$)/.test(path);
     const response = await requestHTTPS(connection.origin + "/v1/app" + (scoped ? "/workspace" : "") + path, {
       ...options,
       headers,
@@ -206,7 +211,7 @@ export function apiFor(connection: Connection, workspace?: Member) {
         target.artifact !== undefined ? { artifact: target.artifact } : { url: target.url },
     );
     if (seq !== undefined) query.set("seq", String(seq));
-    return `${connection.origin}/v1/app${sessionPath(sessionId)}/local-report?${query}`;
+    return `${connection.origin}/v1/app${workspace ? "/workspace" : ""}${sessionPath(sessionId)}/local-report?${query}`;
   };
   const managementHeaders = (access?: LoginManagementAccess) => access ? { "X-AgentTether-Login-Management": access.token } : undefined;
   return {
@@ -360,7 +365,7 @@ export function apiFor(connection: Connection, workspace?: Member) {
       request<ProjectCreation>(`/devices/${encodeURIComponent(device)}/project-creations/${encodeURIComponent(id)}`, { signal }),
     resumeMemberTask: (id: string, requestID: string, turn: number, prompt: string) =>
       post<Task>("/shared", { Action: "resume", ID: id, RequestID: requestID, Turn: turn, Prompt: prompt }),
-    create: (task: Omit<Task, "status"> & { spaceId?: string; continueFrom?: string; originSessionId?: string }) => post<Task>("/tasks", task),
+    create: (task: Omit<Task, "status"> & { bot?: BotPick; spaceId?: string; continueFrom?: string; originSessionId?: string }) => post<Task>("/tasks", task),
     workflowModels: (space: string, signal?: AbortSignal) => request<WorkflowCatalog>(`/workflow-models${querySpace(space)}`, { signal }),
     workflowProfile: (space: string, source: WorkflowLocation, signal?: AbortSignal) => {
       const query = new URLSearchParams({ space, deviceId: source.deviceId, projectId: source.projectId, repository: source.repository ?? "" });
@@ -368,6 +373,15 @@ export function apiFor(connection: Connection, workspace?: Member) {
     },
     saveWorkflowProfile: (profile: WorkflowProfile) => request<WorkflowProfile>("/workflow-profile", {
       method: "PUT", body: JSON.stringify(profile), headers: { "Content-Type": "application/json" },
+    }),
+    botMatch: (scope: BotScope, prompt: string, signal?: AbortSignal) =>
+      post<BotMatch>("/bot-match" + querySpace(scope.spaceId), { ...scope, prompt }, signal),
+    botRules: ({ spaceId, deviceId, agent, projectId }: BotScope, signal?: AbortSignal) => {
+      const query = new URLSearchParams({ space: spaceId, deviceId, agent, projectId });
+      return request<BotRuleSet>("/bot-rules?" + query, { signal });
+    },
+    saveBotRules: (payload: BotRuleSet) => request<BotRuleSet>("/bot-rules", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     }),
     workflowBots: (space: string, signal?: AbortSignal) => request<WorkflowBot[]>(`/workflow-bots${querySpace(space)}`, { signal }),
     saveWorkflowBot: (bot: WorkflowBot) => request<WorkflowBot>(`/workflow-bots/${encodeURIComponent(bot.id)}`, {

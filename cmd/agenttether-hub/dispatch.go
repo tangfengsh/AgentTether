@@ -22,6 +22,7 @@ func dispatch(args []string) error {
 	flags := flag.NewFlagSet("dispatch", flag.ContinueOnError)
 	endpoint := flags.String("hub", os.Getenv("AGENTTETHER_HUB_URL"), "private Hub HTTPS origin")
 	ca := flags.String("ca-file", "", "optional private Hub CA certificate")
+	role := flags.String("role", "", "optional Bot role bound by the target project or computer")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -40,6 +41,12 @@ func dispatch(args []string) error {
 	var task map[string]json.RawMessage
 	if len(data) > 64<<10 || json.Unmarshal(data, &task) != nil || task == nil {
 		return errors.New("expected a task JSON object on stdin")
+	}
+	if *role != "" {
+		if !protocol.ValidID(*role) || task["bot"] != nil {
+			return errors.New("provide a valid role once, using either -role or the task bot field")
+		}
+		task["bot"], _ = json.Marshal(map[string]string{"mode": "role", "role": *role})
 	}
 	if task["originSessionId"] == nil && task["originThreadId"] == nil {
 		thread := os.Getenv("CODEX_THREAD_ID")

@@ -22,12 +22,19 @@ import (
 )
 
 const (
+	offlineReport       = "执行电脑当前离线，重新上线后可以打开报告。"
 	localReportView     = "/v1/report-view/"
 	localReportLifetime = 20 * time.Minute
 	localReportWait     = 28 * time.Second
 )
 
+type memberReport struct {
+	digest, revision string
+	seq              int64
+}
+
 type reportGrant struct {
+	member                 *memberReport
 	owner, session, device string
 	view                   reportView
 	source                 protocol.LocalReportRead
@@ -36,10 +43,13 @@ type reportGrant struct {
 }
 
 type reportCapabilities struct {
-	shared, fromMessage, lan, sessionFiles bool
+	shared, fromMessage, lan, sessionFiles, memberCheckoutFiles bool
 }
 
 func (c reportCapabilities) supports(source protocol.LocalReportRead) bool {
+	if source.MessageFile == protocol.ProjectOnlyMessageFile && source.FileScope != nil && protocol.MemberTask(source.FileScope.TaskID) && !c.memberCheckoutFiles {
+		return false
+	}
 	if !c.shared || (source.FromMessage && !c.fromMessage) || (source.FileScope != nil && !c.sessionFiles) {
 		return false
 	}
@@ -98,12 +108,16 @@ func (s *Server) localReportAvailability(device string, source protocol.LocalRep
 		if s.workerOnlineOnPeer(device) {
 			return http.StatusServiceUnavailable, "这台电脑连接在另一台 Hub，请切换 Hub 后打开报告。"
 		}
-		return http.StatusServiceUnavailable, "执行电脑当前离线，重新上线后可以打开报告。"
+		return http.StatusServiceUnavailable, offlineReport
 	}
 	return http.StatusOK, ""
 }
 
 func (s *Server) openLocalReport(w http.ResponseWriter, r *http.Request) {
+	s.openReport(w, r, nil)
+}
+
+func (s *Server) openReport(w http.ResponseWriter, r *http.Request, member *memberReport) {
 	id := r.PathValue("id")
 	var input struct {
 		URL, Artifact, LocalFile string
@@ -128,6 +142,10 @@ func (s *Server) openLocalReport(w http.ResponseWriter, r *http.Request) {
 		} else {
 			fail(w, status, reason)
 		}
+	}
+	if member != nil && (input.LocalFile == "" || input.Seq <= 0) {
+		reportError(http.StatusForbidden, "只能预览授权会话消息中的文件。")
+		return
 	}
 	var target *url.URL
 	var err error
@@ -178,19 +196,29 @@ func (s *Server) openLocalReport(w http.ResponseWriter, r *http.Request) {
 		reportError(http.StatusForbidden, "找不到这份报告对应的会话消息。")
 		return
 	}
-	if status, reason := s.localReportAvailability(device, source); status != http.StatusOK {
-		reportError(status, reason)
-		return
-	}
 	if input.LocalFile != "" && source.FromMessage {
 		source.MessageFile = target.String()
+		if member != nil {
+			member.seq = input.Seq
+			source.MessageFile = protocol.ProjectOnlyMessageFile
+		}
+	}
+	if status, reason := s.localReportAvailability(device, source); status != http.StatusOK {
+		if input.LocalFile != "" && reason == offlineReport {
+			reason = "电脑离线，暂时无法预览文件。"
+		}
+		reportError(status, reason)
+		return
 	}
 	now := time.Now()
 	ticket := protocol.Token()
 	view := reportView{origin: s.appOrigin(r), prefix: localReportView + ticket, key: protocol.Token(),
 		artifact: input.Artifact != "", file: input.LocalFile != ""}
-	grant := reportGrant{owner: currentApp(r).ID, session: id, device: device, view: view, source: source, target: target,
+	grant := reportGrant{member: member, session: id, device: device, view: view, source: source, target: target,
 		expires: now.Add(localReportLifetime)}
+	if member == nil {
+		grant.owner = currentApp(r).ID
+	}
 	s.reports.mu.Lock()
 	for key, value := range s.reports.grants {
 		if !now.Before(value.expires) {
@@ -225,12 +253,54 @@ func (v reportView) path(target *url.URL) string {
 	return (&url.URL{Path: v.prefix + "/" + v.signature(target) + target.Path, RawQuery: target.RawQuery, Fragment: target.Fragment}).String()
 }
 
+// A shared preview is bound to the issuing login. Recheck the current grant
+// and workspace before dispatch and again after the asynchronous Worker read.
+func (s *Server) reportAuthorized(r *http.Request, grant reportGrant) bool {
+	ctx := r.Context()
+	if grant.member == nil {
+		return s.appSessionAlive(ctx, grant.owner)
+	}
+	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer {
+		cookie, err := r.Cookie(appCookie)
+		if err != nil {
+			return false
+		}
+		token = cookie.Value
+	}
+	digest := memberDigest(token)
+	if digest != grant.member.digest {
+		return false
+	}
+	m, _, ok := s.memberLogin(r, digest, bearer)
+	if !ok || m.Revision != grant.member.revision || (!s.sharingPrimary() && !s.confirmMember(r, digest, m.Revision)) {
+		return false
+	}
+	device, scope, err := s.reviewTarget(ctx, grant.session)
+	scope.ID = ""
+	if err != nil || device != grant.device || grant.source.FileScope == nil || scope != *grant.source.FileScope {
+		return false
+	}
+	if ok, err := s.reportFromMessage(ctx, grant.session, grant.member.seq, grant.source); err != nil || !ok {
+		return false
+	}
+	if task, managed := strings.CutPrefix(grant.session, "t-"); managed {
+		return protocol.MemberTask(task) && sharedAccess(ctx, s.reader(), m, task, "")
+	}
+	ws := &memberWorkspace{member: m, local: map[string]bool{}}
+	if _, err := s.memberDevices(ctx, m, ws); err != nil {
+		return false
+	}
+	_, ok = s.localSessionAccess(ctx, ws, grant.session)
+	return ok
+}
+
 func (s *Server) viewLocalReport(w http.ResponseWriter, r *http.Request) {
 	ticket := r.PathValue("ticket")
 	s.reports.mu.Lock()
 	grant, found := s.reports.grants[ticket]
 	s.reports.mu.Unlock()
-	if !found || !time.Now().Before(grant.expires) || grant.view.origin != s.appOrigin(r) || !s.appSessionAlive(r.Context(), grant.owner) {
+	if !found || !time.Now().Before(grant.expires) || grant.view.origin != s.appOrigin(r) || !s.reportAuthorized(r, grant) {
 		writeReportError(w, r, http.StatusNotFound, "查看入口已失效，请从原会话重新打开报告。")
 		return
 	}
@@ -242,7 +312,7 @@ func (s *Server) viewLocalReport(w http.ResponseWriter, r *http.Request) {
 	signature, resource, _ := strings.Cut(r.PathValue("resource"), "/")
 	target, err := grant.source.Resource((&url.URL{Scheme: grant.target.Scheme, Host: grant.target.Host,
 		Path: "/" + resource, RawQuery: r.URL.RawQuery}).String())
-	if err != nil || !hmac.Equal([]byte(signature), []byte(grant.view.signature(target))) {
+	if err != nil || (grant.member != nil && target.RequestURI() != grant.target.RequestURI()) || !hmac.Equal([]byte(signature), []byte(grant.view.signature(target))) {
 		writeReportError(w, r, http.StatusNotFound, "找不到这个报告资源，请从原会话重新打开报告。")
 		return
 	}
@@ -278,6 +348,10 @@ func (s *Server) awaitLocalReport(w http.ResponseWriter, r *http.Request, grant 
 	defer timeout.Stop()
 	select {
 	case result := <-job.result:
+		if grant.member != nil && !s.reportAuthorized(r, grant) {
+			writeReportError(w, r, http.StatusForbidden, "文件预览授权已失效。")
+			return
+		}
 		if result.status < 200 || result.status >= 300 {
 			reason := localReportFailure(result.status)
 			if grant.view.file && result.status == http.StatusForbidden {

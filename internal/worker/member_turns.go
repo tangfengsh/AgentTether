@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"agenttether/internal/codex"
 	"agenttether/internal/protocol"
 )
 
 // Native IDs never come from a client, checkout file, or the Hub.
 type sharedAgentSession struct {
+	login        *codex.LocalLogin
 	ctx          context.Context
 	db           *sql.DB
 	owner        string

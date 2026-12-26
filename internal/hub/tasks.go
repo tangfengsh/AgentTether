@@ -85,13 +85,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		dispatchSource
 		workflowModel
-		ID           string `json:"id"`
-		DeviceID     string `json:"deviceId"`
-		SpaceID      string `json:"spaceId"`
-		ProjectID    string `json:"projectId"`
-		Agent        string `json:"agent"`
-		Prompt       string `json:"prompt"`
-		ContinueFrom string `json:"continueFrom,omitempty"`
+		Bot          *botPick `json:"bot,omitempty"`
+		ID           string   `json:"id"`
+		DeviceID     string   `json:"deviceId"`
+		SpaceID      string   `json:"spaceId"`
+		ProjectID    string   `json:"projectId"`
+		Agent        string   `json:"agent"`
+		Prompt       string   `json:"prompt"`
+		ContinueFrom string   `json:"continueFrom,omitempty"`
 	}
 	if !readRequest(w, r, &input) {
 		return
@@ -117,6 +118,17 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	a, shared := ctx.Value(memberKey{}).(assignment)
+	if shared {
+		input.Bot = a.Options.Bot
+	}
+	if input.Bot != nil && !s.botsEnabled() {
+		fail(w, 503, "workflow_pair_sync_pending")
+		return
+	}
+	if input.Bot != nil && input.ContinueFrom != "" {
+		fail(w, 400, "invalid bot request")
+		return
+	}
 	if protocol.MemberTask(input.ID) != shared {
 		fail(w, 400, "reserved task ID")
 		return
@@ -143,7 +155,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if existing.DeviceID != input.DeviceID || existing.ProjectID != input.ProjectID || existing.Agent != input.Agent ||
-			existing.Model != input.Model || existing.ReasoningEffort != input.Effort || !samePrompt {
+			existing.Model != input.Model || existing.ReasoningEffort != input.Effort || !samePrompt || !botActionMatches(ctx, tx, input.ID, input.Bot) {
 			fail(w, http.StatusConflict, "task ID is already in use")
 			return
 		}
@@ -252,6 +264,23 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	t := protocol.Task{ID: input.ID, DeviceID: input.DeviceID, ProjectID: input.ProjectID, Agent: input.Agent,
 		Model: input.Model, ReasoningEffort: input.Effort, Prompt: input.Prompt, Status: "queued", CreatedAt: now, UpdatedAt: now}
 	queued := protocol.Event{ID: "queued", TaskID: t.ID, Kind: "queued", CreatedAt: now, Model: t.Model, ReasoningEffort: t.ReasoningEffort}
+	if input.Bot != nil {
+		var granted *grant
+		if shared {
+			g := a.Owner.Grant.on(input.DeviceID)
+			granted = &g
+		}
+		q := botScope{Space: space, Device: t.DeviceID, Agent: t.Agent, Project: t.ProjectID}
+		queued.Bot, err = q.ticket(ctx, tx, *input.Bot, input.Prompt, granted)
+		if errors.Is(err, errMemberPlan) {
+			denyMember(w, r)
+			return
+		}
+		if err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
+	}
 	if input.ContinueFrom != "" {
 		if shared || protocol.MemberTask(input.ContinueFrom) {
 			denyMember(w, r)
@@ -274,6 +303,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if shared {
 		if err := storeAssignment(ctx, tx, input.ID, a); err != nil {
+			if errors.Is(err, errMemberPlan) {
+				fail(w, 403, err.Error())
+				return
+			}
 			internalError(w, err)
 			return
 		}
@@ -499,6 +532,9 @@ func (s *Server) controlTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func validControl(c protocol.Control) bool {
+	if c.BotRole != "" && (c.Kind != "approve" || c.Decision != "accept" || (!protocol.ValidID(c.BotRole) && c.BotRole != protocol.KeepCurrentAgent)) {
+		return false
+	}
 	if !protocol.ValidID(c.ID) || (c.Kind != "answer" && len(c.Answers) != 0) {
 		return false
 	}
@@ -556,6 +592,14 @@ func storeControl(ctx context.Context, tx *sql.Tx, id string, c protocol.Control
 		return errControlConflict
 	}
 	if c.Kind == "approve" || c.Kind == "answer" {
+		if c.BotRole != "" {
+			var choice int
+			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM task_events e, json_each(e.body,'$.botChoices') b
+				WHERE e.task_id=? AND json_extract(e.body,'$.approvalId')=? AND json_extract(e.body,'$.kind')='approval'
+				AND json_extract(e.body,'$.tool')=? AND json_extract(b.value,'$.role')=? LIMIT 1`, id, c.ApprovalID, protocol.BotHandoffTool, c.BotRole).Scan(&choice); err != nil {
+				return errControlConflict
+			}
+		}
 		result, err := tx.ExecContext(ctx, `UPDATE task_approvals SET state='decided'
 			WHERE task_id=? AND id=? AND state='pending' AND expires_at>? AND (can_approve=1 OR ? IN ('decline','answer'))
 			AND COALESCE((SELECT json_array_length(body,'$.questions') FROM task_events e WHERE e.task_id=task_approvals.task_id
@@ -693,7 +737,11 @@ func (s *Server) syncTasks(ctx context.Context, device string, conn *websocket.C
 			return response, err
 		}
 	}
-	if msg.TeamWorkflows && s.teamEnabled() {
+	// A Worker can connect before the first Hub pair exchange. Its Claude
+	// model report (even an empty list) supplies the workflow_agents row
+	// that also makes Codex models visible. Don't acknowledge a dropped row.
+	response.DeferClaudeModels = msg.TeamWorkflows && !s.teamEnabled()
+	if msg.TeamWorkflows && !response.DeferClaudeModels {
 		if err := saveWorkflowAgent(ctx, tx, device, msg.ClaudeModels); err != nil {
 			return response, err
 		}
@@ -996,6 +1044,9 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 		// A replica may have received the task before its model selection.
 		ready = " AND EXISTS(SELECT 1 FROM task_execution WHERE task_id=tasks.id) AND EXISTS(SELECT 1" + queuedEvent + ")"
 	}
+	if !worker.SharedStages {
+		ready += " AND NOT EXISTS(SELECT 1 FROM share_tasks a WHERE a.task=tasks.id AND json_array_length(a.options,'$.Stages')>0)"
+	}
 	if !worker.SharedTurns {
 		ready += " AND NOT EXISTS(SELECT 1 FROM share_tasks a WHERE a.task=tasks.id AND json_extract(a.options,'$.Turn')>0)"
 	}
@@ -1045,6 +1096,10 @@ func takeDispatchMode(ctx context.Context, tx *sql.Tx, device string, allowNew, 
 	if protocol.MemberTask(msg.TaskID) && (!worker.SharedTasks || !loadAssignment(ctx, tx, &msg)) {
 		allowed = false
 		detail = "Worker 版本不支持共享或授权已变更"
+	}
+	if !protocol.MemberTask(msg.TaskID) && !loadBotTicket(ctx, tx, &msg) || msg.Bot != nil && !worker.BotDispatch {
+		allowed = false
+		detail = "Bot 配置已变化或 Worker 版本不支持 Bot"
 	}
 	if err == nil && allowed && model.Model != "" {
 		err = checkWorkflowModel(ctx, tx, device, msg.Agent, model)

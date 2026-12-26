@@ -227,6 +227,13 @@ func TestSessionFileReadsUseTheOriginalWorkspace(t *testing.T) {
 	read("report 1.md", true, 200)
 	read("report 1.md", false, 403)
 	read(outside, true, 403)
+	for _, file := range []string{outside, filepath.Join(root, "secret.txt"), filepath.Join(root, "report 1.md")} {
+		address, _ := protocol.SessionFileReportURL(filepath.ToSlash(file), nil)
+		status, _, _, _ := w.fetchLocalReport(t.Context(), protocol.LocalReportRead{URL: address.String(), FromMessage: true, FileScope: scope, MessageFile: protocol.ProjectOnlyMessageFile})
+		if file == filepath.Join(root, "report 1.md") && status != 200 || file != filepath.Join(root, "report 1.md") && status != 403 {
+			t.Fatal(file, status)
+		}
+	}
 	read(".env", true, 403)
 	if err := os.Symlink(outside, filepath.Join(root, "linked.md")); err == nil {
 		read("linked.md", true, 403)

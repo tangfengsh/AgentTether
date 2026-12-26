@@ -17,6 +17,7 @@ type workflowModel struct {
 	Effort string `json:"reasoningEffort,omitempty"`
 }
 type workflowProfile struct {
+	BotRules     map[string][]botRule     `json:"botRules,omitempty"`
 	Space        string                   `json:"spaceId"`
 	Device       string                   `json:"deviceId"`
 	Project      string                   `json:"projectId"`
@@ -43,8 +44,12 @@ func (s *Server) workflowProfile(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		q := r.URL.Query()
 		p = workflowProfile{Space: q.Get("space"), Device: q.Get("deviceId"), Project: q.Get("projectId"), Repository: q.Get("repository"), Retries: 3}
-	} else if !readRequest(w, r, &p) {
-		return
+	} else {
+		if !readRequest(w, r, &p) {
+			return
+		}
+		// Matching rules are managed and validated only by the bot-rules API.
+		p.BotRules = nil
 	}
 	valid := validSpace(p.Space) && protocol.ValidDeviceID(p.Device) && protocol.ValidID(p.Project) && p.Project != protocol.DefaultWorkspaceID && protocol.ValidWorkflowPath(p.Repository) && len(p.Instructions) <= 1200 && len(p.Skills) <= 500 && len(p.Templates) <= 20 && len(p.Template) <= 100 && p.Retries >= 0 && p.Retries <= 3
 	for agent, m := range p.Models {
@@ -86,18 +91,12 @@ func (s *Server) workflowProfile(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "workflow_project_unavailable")
 		return
 	}
-	if r.Method == "GET" {
-		var raw string
-		err = tx.QueryRowContext(ctx, "SELECT spec FROM workflow_profiles WHERE space_id=? AND device_id=? AND project_id=? AND repository=?", p.Space, p.Device, p.Project, p.Repository).Scan(&raw)
-		if err == nil {
-			err = json.Unmarshal([]byte(raw), &p)
-		} else if errors.Is(err, sql.ErrNoRows) {
-			err = nil
-		}
-	} else {
-		raw, _ := json.Marshal(p)
-		_, err = tx.ExecContext(ctx, `INSERT INTO workflow_profiles(space_id,device_id,project_id,repository,spec) VALUES(?,?,?,?,?)
- ON CONFLICT(space_id,device_id,project_id,repository) DO UPDATE SET spec=excluded.spec`, p.Space, p.Device, p.Project, p.Repository, string(raw))
+	saved, err := readWorkflowProfile(ctx, tx, p.Space, p.Device, p.Project, p.Repository)
+	if err == nil && r.Method == "GET" {
+		p = saved
+	} else if err == nil {
+		p.BotRules = saved.BotRules
+		err = putWorkflowProfile(ctx, tx, p)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -106,7 +105,31 @@ func (s *Server) workflowProfile(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
+	p.BotRules = nil
 	write(w, 200, p)
+}
+
+func readWorkflowProfile(ctx context.Context, tx *sql.Tx, space, device, project, repo string) (workflowProfile, error) {
+	p := workflowProfile{Space: space, Device: device, Project: project, Repository: repo, Retries: 3}
+	var raw string
+	err := tx.QueryRowContext(ctx, "SELECT spec FROM workflow_profiles WHERE space_id=? AND device_id=? AND project_id=? AND repository=?", space, device, project, repo).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &p)
+	}
+	return p, err
+}
+
+func putWorkflowProfile(ctx context.Context, tx *sql.Tx, p workflowProfile) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO workflow_profiles(space_id,device_id,project_id,repository,spec) VALUES(?,?,?,?,?)
+ ON CONFLICT(space_id,device_id,project_id,repository) DO UPDATE SET spec=excluded.spec`, p.Space, p.Device, p.Project, p.Repository, string(raw))
+	return err
 }
 
 func validWorkflowModel(agent string, m workflowModel) bool {

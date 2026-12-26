@@ -317,8 +317,8 @@ test("QR login, worker dispatch, live output, approvals, and notification landin
     await test.step("Measure the current Hub and show why browser push is unavailable", async () => {
       await phone.getByRole("button", { name: "设置", exact: true }).tap();
       const settings = phone.getByRole("dialog");
-      await settings.getByRole("button", { name: "测试 Hub 延迟", exact: true }).tap();
-      await expect(settings.getByText(origin + "/v1/app/latency", { exact: true })).toBeVisible();
+      await settings.getByRole("button", { name: "测试当前 Hub 延迟", exact: true }).tap();
+      await expect(settings.getByText(origin, { exact: true })).toBeVisible();
       await expect(settings.getByText(/^当前 Hub · \d+ ms$/)).toBeVisible();
       await settings.getByRole("button", { name: "通知", exact: true }).tap();
       await expect(settings.getByText("Hub 尚未启用浏览器推送", { exact: true })).toBeVisible();

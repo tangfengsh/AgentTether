@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -113,21 +114,44 @@ func TestSharedMemberDispatch(t *testing.T) {
 		}
 	}
 	post("login", "", map[string]string{"token": admin}, 201, nil)
+	bot, _ := json.Marshal(map[string]string{"deviceId": cfg.DeviceID, "id": "developer", "name": "Developer", "role": "develop", "agent": "codex", "instructions": "Check the member fixture."})
+	save, err := http.NewRequestWithContext(ctx, http.MethodPut, s.URL+"/v1/app/workflow-bots/developer", bytes.NewReader(bot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	save.Header.Set("Content-Type", "application/json")
+	save.Header.Set("Origin", s.URL)
+	saved, err := client.Do(save)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Body.Close()
+	if saved.StatusCode != 200 {
+		t.Fatal(saved.Status)
+	}
 	var grant struct{ Code, Token string }
-	post("sharing", "", map[string]any{"Action": "invite", "Member": map[string]any{"Name": "Jane", "Author": "Jane A", "Email": "jane@example.org", "Grant": map[string]any{"All": true, "AllProjects": true, "Rights": []string{"create", "codex", "commit", "reply"}, "Git": "local"}}}, 200, &grant)
+	post("sharing", "", map[string]any{"Action": "invite", "Member": map[string]any{"Name": "Jane", "Author": "Jane A", "Email": "jane@example.org", "Grant": map[string]any{"All": true, "AllProjects": true, "Rights": []string{"create", "codex", "commit", "reply", "useBot", "orchestrate"}, "Git": "local"}}}, 200, &grant)
 	client.Jar = nil
 	post("pair", "", map[string]string{"code": grant.Code, "client": "ios"}, 201, &grant)
 	var task protocol.Task
-	post("shared", grant.Token, map[string]any{"Action": "create", "Device": cfg.DeviceID, "Project": "work", "Commit": false, "Agent": "codex", "Prompt": "Edit shared checkout fixture"}, 201, &task)
+	post("shared", grant.Token, map[string]any{"Action": "create", "Device": cfg.DeviceID, "Project": "work", "Commit": false, "Agent": "codex", "Prompt": "Edit shared checkout fixture", "Stages": []map[string]string{{"botId": "developer"}, {"role": "review"}}}, 201, &task)
 	events, closeStream := openTaskStream(t, ctx, s, admin, "/v1/admin/tasks/"+task.ID+"/events")
 	defer closeStream()
 	var turn int
 	var head string
+	var fileSeq int64
+	verified := false
 	for {
 		select {
 		case e, ok := <-events:
 			if !ok || e.Kind == "failed" || e.Kind == "stopped" {
 				t.Fatalf("execution failed %+v", e)
+			}
+			if e.Text == "reviewed shared checkout" {
+				verified = true
+			}
+			if strings.Contains(e.Text, "[base](./base.txt)") {
+				fileSeq = e.Seq
 			}
 			if e.Kind == "completed" {
 				if e.SharedTurn != turn {
@@ -148,6 +172,30 @@ func TestSharedMemberDispatch(t *testing.T) {
 					t.Fatal("original workspace changed")
 				}
 				writeReviewFixture(t, cfg.Projects[0].Root, "base.txt", "private edit")
+				if turn == 0 {
+					if !verified {
+						t.Fatal("review stage did not run")
+					}
+					if fileSeq == 0 {
+						t.Fatal("missing preview message")
+					}
+					var ticket struct{ Path string }
+					post("workspace/sessions/t-"+task.ID+"/local-report", grant.Token, map[string]any{"localFile": "./base.txt", "seq": fileSeq}, 201, &ticket)
+					req, err := http.NewRequestWithContext(ctx, "GET", s.URL+ticket.Path, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("Authorization", "Bearer "+grant.Token)
+					res, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, err := io.ReadAll(res.Body)
+					res.Body.Close()
+					if err != nil || res.StatusCode != 200 || string(body) != "original" {
+						t.Fatalf("shared preview %d %s %v", res.StatusCode, body, err)
+					}
+				}
 				read, err := http.NewRequestWithContext(ctx, "GET", s.URL+"/v1/app/workspace/sessions/t-"+task.ID+"/diff", nil)
 				if err != nil {
 					t.Fatal(err)
@@ -242,18 +290,18 @@ func TestSharedProviderAllowlist(t *testing.T) {
 	t.Setenv("ANTHROPIC_MODEL", "")
 	writeReviewFixture(t, home, "auth.json", `{"OPENAI_API_KEY":"codexTest","tokens":{"refresh_token":"neverCopy"}}`)
 	writeReviewFixture(t, home, "settings.json", `{"env":{"NOT_ALLOWED":"shouldNotCopy"},"hooks":{"example":"command"}}`)
-	ws := sharedWorkspace{home: t.TempDir(), job: protocol.Dispatch{Agent: protocol.AgentCodex}}
-	env, err := sharedAgentAuth(Config{CodexHome: home}, ws)
-	if err != nil || len(env) != 0 {
-		t.Fatal(err, env)
+	ws := sharedWorkspace{home: t.TempDir(), job: protocol.Dispatch{Agent: protocol.AgentCodex, Shared: &protocol.SharedTask{ReuseAgent: true}}}
+	env, login, err := sharedAgentAuth(Config{CodexHome: home}, ws)
+	if err != nil || len(env) != 0 || login != nil {
+		t.Fatal(err, "unexpected Codex provider")
 	}
 	data, err := os.ReadFile(filepath.Join(ws.home, ".codex", "auth.json"))
 	if err != nil || string(data) != `{"OPENAI_API_KEY":"codexTest"}` {
 		t.Fatal(err, "unexpected Codex settings")
 	}
 	ws.job.Agent = protocol.AgentClaudeCode
-	env, err = sharedAgentAuth(Config{}, ws)
-	if err != nil || strings.Join(env, ",") != "ANTHROPIC_API_KEY=claudeTest" {
+	env, login, err = sharedAgentAuth(Config{}, ws)
+	if err != nil || login != nil || strings.Join(env, ",") != "ANTHROPIC_API_KEY=claudeTest" {
 		t.Fatal(err, "unexpected Claude settings")
 	}
 }

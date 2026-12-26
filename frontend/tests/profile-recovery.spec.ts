@@ -73,6 +73,25 @@ test("鸿蒙入口不会因 401 缺少入口标记而展示密码", async ({ pag
   await expect(page.getByLabel(password)).toHaveCount(0);
 });
 
+test("鸿蒙未登录 Hub 仍可切换和查看 OTA，不发起登录", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.addInitScript(() => {
+    window.AgentTetherHarmony = {
+      requestNotifications() {},
+      openHubDirectory() { document.title = "Hub directory"; },
+      openAppSettings() { document.title = "OTA"; },
+    };
+  });
+  const calls = await open(page, ["mobile401"]);
+  await expect(page.getByText(home, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "App 版本与更新" }).click();
+  await expect(page).toHaveTitle("OTA");
+  await page.getByRole("button", { name: "切换 Hub" }).click();
+  await expect(page).toHaveTitle("Hub directory");
+  await expect(page.getByLabel(password)).toHaveCount(0);
+  expect(calls).toEqual({ reads: 1, logins: 0, pairs: 0 });
+});
+
 test("私有管理端收到 401 后仍可用密码登录", async ({ page }) => {
   await open(page, ["401"]);
   await expect(page.getByLabel(password)).toBeVisible();
@@ -163,7 +182,7 @@ test("消息读取重试一次后恢复，不切走原会话", async ({ page }) 
 
 test("鸿蒙只读不到消息时也能在原会话直接找到备用入口", async ({ page }) => {
   await partialOutage(page, "timeline", true);
-  await page.getByRole("button", { name: "切换到备用 Hub", exact: true }).click({ timeout: 4500 });
+  await page.getByRole("button", { name: "切换到备用线路", exact: true }).click({ timeout: 4500 });
   await expect(page.getByRole("dialog").getByText(office, { exact: true })).toBeVisible();
 });
 
@@ -197,7 +216,7 @@ test("手机恢复登录时可以手动切换到已验证的备用端并保留�
   });
   await open(page, ["offline", "offline", "offline"], false, true, "?session=" + session + "&space=default");
   await reconnecting(page);
-  await page.getByRole("button", { name: "切换到备用 Hub" }).click();
+  await page.getByRole("button", { name: "切换到备用线路" }).click();
   await expect(page).toHaveURL((url) => url.origin === office);
   const target = new URL(page.url());
   expect(target.searchParams.get("hub")).toBe("stay");
@@ -220,7 +239,7 @@ test("鸿蒙主 Hub 断线时仅提供已验证的地址和原生切换入口", 
   });
   await open(page, ["offline", "offline", "offline"], false, true);
   await reconnecting(page);
-  await page.getByRole("button", { name: "切换到备用 Hub" }).click();
+  await page.getByRole("button", { name: "切换到备用线路" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(office, { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "复制地址" }).click();
@@ -252,11 +271,11 @@ test("手机已登录但空间加载失败时仍有切换入口，登录转交�
     return route.fulfill({ path: resolve("dist", pathname === "/" ? "index.html" : pathname.slice(1)) });
   });
   await page.goto(home);
-  await page.getByRole("button", { name: "切换到备用 Hub" }).click();
+  await page.getByRole("button", { name: "切换到备用线路" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(/可能需要重新扫码/)).toBeVisible();
   expect(new URL(page.url()).origin).toBe(home);
-  await dialog.getByRole("button", { name: "切换到备用 Hub" }).click();
+  await dialog.getByRole("button", { name: "切换到备用线路" }).click();
   await expect(page).toHaveURL((url) => url.origin === office && url.hash === "");
   expect(grants).toBe(1);
 });
@@ -304,8 +323,8 @@ test("Windows 手动切换拒绝配对 ID 不匹配的备用端", async ({ page 
   await page.route(office + "/v1/app/hub-pair/status", (route) => route.fulfill({
     headers: { "Access-Control-Allow-Origin": home }, json: { ...pair, id: "b".repeat(43), node: "office" },
   }));
-  await page.getByRole("button", { name: "切换到备用 Hub", exact: true }).click();
-  await expect(page.getByText(/备用 Hub 暂时无法连接/)).toBeVisible();
+  await page.getByRole("button", { name: "切换到备用线路", exact: true }).click();
+  await expect(page.getByText(/备用线路 暂时无法连接/)).toBeVisible();
   expect(new URL(page.url()).origin).toBe(home);
   expect(calls.handoffs).toBe(0);
 });
@@ -313,7 +332,7 @@ test("Windows 手动切换拒绝配对 ID 不匹配的备用端", async ({ page 
 for (const automatic of [true, false]) {
   test("Windows 桌面断网后" + (automatic ? "自动" : "连续快速失败可手动") + "切到已配对备用端", async ({ page }) => {
     const calls = await disconnectedDesktop(page, automatic);
-    if (!automatic) await page.getByRole("button", { name: "切换到备用 Hub", exact: true }).click({ timeout: 4000 });
+    if (!automatic) await page.getByRole("button", { name: "切换到备用线路", exact: true }).click({ timeout: 4000 });
     await expect(page).toHaveURL((url) => url.origin === office, { timeout: 7000 });
     const url = new URL(page.url());
     expect(url.searchParams.get("desktop")).toBe("windows");

@@ -55,14 +55,14 @@ for (const width of [390, 1240]) {
     await page.getByLabel("Hub 密码或管理员令牌").fill(process.env.AGENTTETHER_UI_ADMIN!);
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("登录").click();
-    await button("派活").click();
-    await button("选择项目").click();
+    await button("设置").click();
+    await button("多机工作流").click();
+    await button("选择项目").first().click();
     await button("WCS").click();
-    await page.getByLabel("任务指令", { exact: true }).fill("Review the target repository");
-    await button("编排任务").click();
     await expect(button("WCS")).toBeVisible();
     await expect(page.getByText("有同名项目，请核对目录")).toBeVisible();
     await button("选择 Bot").click();
+    await page.getByLabel("任务指令", { exact: true }).fill("Review the target repository");
     await expect(button("Reviewer · Windows")).toHaveCount(0);
     await expect(button("预览计划")).toBeDisabled();
     await button("更改项目").click();

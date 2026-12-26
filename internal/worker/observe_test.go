@@ -207,12 +207,17 @@ func TestNativeManualCodexRollout(t *testing.T) {
 
 func testRollout(t *testing.T, home, id, cwd string) string {
 	t.Helper()
-	dir := filepath.Join(home, "sessions", time.Now().UTC().Format("2006"), time.Now().UTC().Format("01"), time.Now().UTC().Format("02"))
+	return testRolloutAt(t, home, id, cwd, time.Now())
+}
+
+func testRolloutAt(t *testing.T, home, id, cwd string, created time.Time) string {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", filepath.FromSlash(created.UTC().Format("2006/01/02")))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "rollout-"+id+".jsonl")
-	writeRollout(t, path, time.Now(), "session_meta", map[string]string{"id": id, "cwd": cwd, "originator": "codex_cli_rs"})
+	writeRollout(t, path, created, "session_meta", map[string]string{"id": id, "cwd": cwd, "originator": "codex_cli_rs"})
 	return path
 }
 

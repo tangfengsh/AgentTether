@@ -187,10 +187,11 @@ func (s *Server) devices(ctx context.Context) ([]protocol.Device, error) {
 
 func (s *Server) devicesInSpace(ctx context.Context, space string) ([]protocol.Device, error) {
 	group := deviceSpaceSQL("d.id")
-	rows, err := s.reader().QueryContext(ctx, `SELECT d.id,d.name,d.platform,d.last_seen,d.revoked,d.projects,COALESCE(v.version,''),COALESCE(c.arch,''),a.agents,`+group+`,w.device_id IS NOT NULL
+	rows, err := s.reader().QueryContext(ctx, `SELECT d.id,d.name,d.platform,d.last_seen,d.revoked,d.projects,COALESCE(v.version,''),COALESCE(c.arch,''),a.agents,`+group+`,w.device_id IS NOT NULL,b.device_id IS NOT NULL
 		FROM devices d LEFT JOIN device_worker_versions v ON v.device_id=d.id
 		LEFT JOIN device_dispatch_agents a ON a.device_id=d.id
 		LEFT JOIN device_workflow_tasks w ON w.device_id=d.id
+		LEFT JOIN device_bot_dispatch b ON b.device_id=d.id
 		LEFT JOIN worker_update_checks c ON c.device_id=d.id
 		WHERE (?1='' OR `+group+`=?1) ORDER BY d.name,d.id`, space)
 	if err != nil {
@@ -202,9 +203,10 @@ func (s *Server) devicesInSpace(ctx context.Context, space string) ([]protocol.D
 		var d protocol.Device
 		var projects string
 		var agents sql.NullString
-		if err := rows.Scan(&d.ID, &d.Name, &d.Platform, &d.LastSeen, &d.Revoked, &projects, &d.WorkerVersion, &d.WorkerArch, &agents, &d.SpaceID, &d.WorkflowTasks); err != nil {
+		if err := rows.Scan(&d.ID, &d.Name, &d.Platform, &d.LastSeen, &d.Revoked, &projects, &d.WorkerVersion, &d.WorkerArch, &agents, &d.SpaceID, &d.WorkflowTasks, &d.BotDispatch); err != nil {
 			return nil, err
 		}
+		d.BotDispatch = d.BotDispatch && s.botsEnabled()
 		if err := json.Unmarshal([]byte(projects), &d.Projects); err != nil {
 			return nil, err
 		}

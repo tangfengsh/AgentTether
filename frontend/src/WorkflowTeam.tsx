@@ -2,16 +2,22 @@ import React, { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { errorMessage, type API, type CodexModel, type WorkflowBot, type WorkflowCatalog, type WorkflowLocation, type WorkflowModel, type WorkflowProfile, type WorkflowRole, type WorkflowSelection } from "./api";
 import { label } from "./i18n";
-import { reasoningLabel } from "./ModelPicker";
+import { filterModels, ModelSearch } from "./ModelPicker";
+import { ReasoningLevels, reasoningLabel } from "./ReasoningLevels";
 import { Action, Field, Notice, common } from "./ui";
 
 export const roles: WorkflowRole[] = ["pm", "ba", "architect", "develop", "review", "regression", "devops", "custom"];
+export const botRoles: WorkflowRole[] = ["requirements", "architect", "develop", "review", "pr-review", "regression", "devops", "coordinator", "pm", "ba", "custom"];
 export const roleLabels = {
+  requirements: "需求评审", "pr-review": "PR Review", coordinator: "协调",
   pm: "PM · 项目经理", ba: "BA · 业务分析师", architect: "架构师", develop: "DEV · 开发工程师",
   review: "Reviewer · 代码评审", regression: "QA · 测试工程师", devops: "DevOps · 运维工程师",
   custom: "自定义角色", prepare: "锁定基线", integrate: "整合开发成果",
 };
 export const prompts: Record<WorkflowRole, string> = {
+  requirements: "评审需求的目标、范围、边界和验收标准，指出冲突并列出需要澄清的问题。只做评审，不改代码。",
+  "pr-review": "只读评审指定 PR 的实际差异，按严重程度给出文件、行号和复现依据。无法读取时说明缺少的权限或材料。不要发布评论、批准或合并。",
+  coordinator: "依据用户目标、电脑上的项目约定和 Skill 决定何时请求其他角色，核对结果并汇总。",
   pm: "明确目标、任务依赖、风险和交付顺序，列出需要确认的决策和负责人。",
   ba: "梳理业务场景、边界条件和异常流程，给出可验证的验收标准，标明未确认的假设。",
   architect: "核对项目结构和约束，给出模块边界、接口、数据兼容方案和主要风险。",
@@ -35,22 +41,23 @@ export function WorkflowModelPicker({ models = [], value, effective, inherit, ch
   models?: CodexModel[]; value?: Partial<WorkflowModel>; effective?: Partial<WorkflowModel>; inherit: string; change: (value?: WorkflowModel) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const selected = models.find((m) => m.id === (value ?? effective)?.model);
+  const matching = filterModels(models, query);
   return <View style={common.block}>
     <View style={common.row}>
-      <Action compact label={modelText(value) || inherit} selected={open} onPress={() => setOpen(!open)} />
-      {value?.model ? <Action compact kind="quiet" label={inherit} onPress={() => change()} /> : null}
+      <Action label={modelText(value) || inherit} selected={open} onPress={() => { setQuery(""); setOpen(!open); }} />
+      {value?.model ? <Action kind="quiet" label={inherit} onPress={() => change()} /> : null}
     </View>
     {open && <>
       {!models.length && <Notice message={label("暂无模型，请检查 Worker 和 Agent 后刷新")} />}
-      <View style={common.row}>{models.map((m) => <Action compact key={m.id} label={m.id} selected={selected === m}
-        onPress={() => { change({ model: m.id, reasoningEffort: m.defaultReasoningEffort }); if (!m.reasoningEfforts?.length) setOpen(false); }} />)}</View>
-      {!!selected?.reasoningEfforts?.length && <View style={common.row}>
-        <Text style={common.muted}>{label("思考级别")}</Text>
-        {selected.reasoningEfforts.map((level) => <Action key={level} compact label={reasoningLabel(level)}
-          selected={((value ?? effective)?.reasoningEffort || selected.defaultReasoningEffort) === level}
-          onPress={() => { change({ model: selected.id, reasoningEffort: level }); setOpen(false); }} />)}
-      </View>}
+      {!!selected?.reasoningEfforts?.length && <ReasoningLevels inline model={selected}
+        value={(value ?? effective)?.reasoningEffort || selected.defaultReasoningEffort}
+        choose={(level) => { change({ model: selected.id, reasoningEffort: level }); setOpen(false); }} />}
+      {(models.length > 5 || !!query) && <ModelSearch query={query} change={setQuery} />}
+      {!!models.length && !matching.length && <Notice message={label("没有匹配的模型")} />}
+      <View style={common.row}>{matching.map((m) => <Action key={m.id} label={m.id} selected={selected === m}
+        onPress={() => { setQuery(""); change({ model: m.id, reasoningEffort: m.defaultReasoningEffort }); if (!m.reasoningEfforts?.length) setOpen(false); }} />)}</View>
     </>}
   </View>;
 }
@@ -66,16 +73,10 @@ export function effectiveModel(bot: WorkflowBot, models: CodexModel[], project?:
   return { model: value?.model, reasoningEffort: effort, valid, source };
 }
 
-export function useTeam(api: API, space: string, source: WorkflowLocation | undefined, bots: WorkflowBot[], locations: Record<string, WorkflowLocation>) {
+export function useWorkflowModels(api: API, space: string) {
   const [catalog, setCatalog] = useState<WorkflowCatalog>({});
-  const [profile, setProfile] = useState<WorkflowProfile>();
-  const [changes, setChanges] = useState<Record<string, Override>>({});
-  const [custom, setCustom] = useState<WorkflowRole[]>();
-  const [retry, setRetry] = useState(0);
-  const [loadError, setLoadError] = useState("");
   const [modelError, setModelError] = useState("");
   const [reloadModels, refresh] = useState(0);
-  const key = JSON.stringify([space, source]);
   useEffect(() => {
     const ctl = new AbortController();
     setModelError("");
@@ -83,6 +84,17 @@ export function useTeam(api: API, space: string, source: WorkflowLocation | unde
       .catch((e) => { if (!ctl.signal.aborted) setModelError(errorMessage(e)); });
     return () => ctl.abort();
   }, [api, space, reloadModels]);
+  return { catalog, modelError, refresh: () => refresh(n => n + 1) };
+}
+
+export function useTeam(api: API, space: string, source: WorkflowLocation | undefined, bots: WorkflowBot[], locations: Record<string, WorkflowLocation>) {
+  const { catalog, modelError, refresh } = useWorkflowModels(api, space);
+  const [profile, setProfile] = useState<WorkflowProfile>();
+  const [changes, setChanges] = useState<Record<string, Override>>({});
+  const [custom, setCustom] = useState<WorkflowRole[]>();
+  const [retry, setRetry] = useState(0);
+  const [loadError, setLoadError] = useState("");
+  const key = JSON.stringify([space, source]);
   useEffect(() => {
     setProfile(undefined);
     setCustom(undefined);
@@ -142,7 +154,7 @@ export function useTeam(api: API, space: string, source: WorkflowLocation | unde
   }
   if (steps.length > 16) warning = "最多选择 16 个 Bot";
   return { profile, setProfile, stages, template, templates, custom, setCustom, catalog, team, selected, options, configuration, choose, update, steps,
-    warning, loadError, modelError, retry: () => setRetry(retry + 1), refresh: () => refresh(reloadModels + 1) };
+    warning, loadError, modelError, retry: () => setRetry(retry + 1), refresh };
 }
 
 export function TeamEditor({ api, planner: p, names, add }: {

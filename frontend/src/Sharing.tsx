@@ -46,6 +46,8 @@ const blank: Member = {
 };
 const rights: [string, string][] = [
   ["create", "创建任务"],
+  ["useBot", "使用 Bot"],
+  ["orchestrate", "编排任务"],
   ["codex", "Codex"],
   ["claude-code", "Claude Code"],
   ["reply", "追加指令与停止"],
@@ -60,7 +62,7 @@ const rights: [string, string][] = [
   ["commit", "提交到任务分支"],
   ["push", "推送任务分支"],
   ["pr", "创建 GitHub PR"],
-  ["reuseAgent", "复用本机 Agent 的 API 配置"],
+  ["reuseAgent", "复用本机 Agent"],
   ["hubSkills", "使用已分配的 Hub Skills"],
   ["privateSkills", "加载个人 Skills"],
 ];
@@ -75,7 +77,7 @@ function PermissionOption({ title, checked, restrict, onPress }: {
   onPress: () => void;
 }) {
   const color = restrict ? colors.danger : colors.accent;
-  const name = restrict ? "禁用 " + title : title;
+  const name = restrict ? label("禁用 {permission}", { permission: label(title) }) : label(title);
   return (
     <Pressable
       accessibilityRole="checkbox"
@@ -282,8 +284,10 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
             ))}
           </View>
           <Notice message="仅邀请可信成员。成员任务使用独立代码副本，仍以 Worker 的系统账号运行。本机推送使用设备账号。更改授权将停止该成员的未完成任务。" />
+          {(g.Rights.includes("useBot") || g.Rights.includes("orchestrate")) &&
+            <Text style={common.muted}>{label("「使用 Bot」允许手选或匹配 Bot。同时授权「编排任务」后，电脑上的 Agent 才能把子任务交给其他 Bot。")}</Text>}
           {g.Rights.includes("reuseAgent") && (
-            <Notice message="允许在任务环境使用该 Agent 的 API 密钥及服务配置。不会复制个人 OAuth 登录、历史会话或全局权限。" />
+            <Notice message={label("普通任务和 Bot 可使用本机已登录的 Codex，并消耗该账号额度。登录文件留在电脑上。也可复用 Codex API 密钥或 Claude Code 的服务配置。")} />
           )}
           <Action label="所有本机 Skills" selected={g.AllSkills} onPress={() => grant({ AllSkills: !g.AllSkills })} />
           {!g.AllSkills && (
@@ -400,14 +404,19 @@ export function Sharing({ api, close }: { api: API; close: () => void }) {
   );
 }
 
-export function useMemberDispatch(m: Member | undefined, device: string, busy: boolean) {
-  const [options, optionsSet] = useState<string[]>([]);
+function dispatchRights(m: Member | undefined, device: string) {
   const blocked = m?.Grant.Blocked?.[device] ?? [];
   const localDisabled = blocked.includes("localGit");
   const git = localDisabled && m?.Grant.Git === "choice" ? "personal" : m?.Grant.Git;
   const rights = (m?.Grant.Rights ?? []).filter(
     (k) => !blocked.includes(k) && !(localDisabled && git === "local" && ["push", "pull", "pr"].includes(k)),
   );
+  return { rights, git, blocked, localDisabled };
+}
+
+export function useMemberDispatch(m: Member | undefined, device: string, busy: boolean) {
+  const [options, optionsSet] = useState<string[]>([]);
+  const { rights, git, blocked, localDisabled } = dispatchRights(m, device);
   function chooseOption(k: string) {
     let selected = toggle(options, k);
     if (selected.includes(k)) {
@@ -597,6 +606,20 @@ export function MemberDashboard({
             {git === "personal" ? "个人认证" : localDisabled ? "仅本地操作" : "默认本机认证"}
           </Text>
           {mode && <Text style={common.muted}>Hub 所有者可查看这里的全部会话。归档只影响你的列表。</Text>}
+          {mode === "settings" && <View style={common.card}>
+            <Text style={common.label}>{label("派活权限")}</Text>
+            {home.devices.map(item => {
+              const { rights } = dispatchRights(m, item.id);
+              const status = (key: string) => label(rights.includes("create") && rights.includes(key) ? "已授权" : "未授权");
+              return <View key={item.id} style={{ gap: 3 }}>
+                <Text style={common.text}>{item.name}</Text>
+                <Text style={common.muted}>{label("复用本机 Agent")} · {status("reuseAgent")}</Text>
+                <Text style={common.muted}>{label("使用 Bot")} · {status("useBot")}</Text>
+                <Text style={common.muted}>{label("编排任务")} · {status("orchestrate")}</Text>
+              </View>;
+            })}
+            <Text style={common.muted}>{label("Hub 所有者可在「共享与用户」中授权，在「管理 Bot」中添加和修改 Bot。")}</Text>
+          </View>}
           {id ? (
             <View style={common.card}>
               <Action

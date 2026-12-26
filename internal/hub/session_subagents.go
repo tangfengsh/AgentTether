@@ -28,7 +28,7 @@ func (s *Server) sessionSubagents(w http.ResponseWriter, r *http.Request) {
 	if task, managed := strings.CutPrefix(id, "t-"); managed {
 		id = task
 		root = `SELECT d.id,(SELECT json_extract(body,'$.toolTarget') FROM task_events e WHERE e.task_id=t.id
-			AND json_extract(body,'$.kind')='running' AND json_extract(body,'$.tool')='` + protocol.CodexThreadTool + `'
+			AND json_extract(body,'$.kind') IN ('running','tool') AND json_extract(body,'$.tool')='` + protocol.CodexThreadTool + `'
 			ORDER BY seq LIMIT 1) AS thread FROM tasks t
 			JOIN devices d ON d.id=t.device_id AND d.revoked=0 WHERE t.id=?1`
 	}

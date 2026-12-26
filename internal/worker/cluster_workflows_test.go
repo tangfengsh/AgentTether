@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
@@ -124,7 +125,25 @@ func testWorkflowAcrossHubPair(t *testing.T, partition, team bool) {
 	defer private.Close()
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
-	wg.Go(func() { priv.RunCluster(ctx) })
+	startExchange := sync.OnceFunc(func() {
+		if team {
+			// Exercise a cold pair: let the first Worker report models before
+			// either Hub knows the other supports team workflows.
+			db, err := sql.Open("sqlite", filepath.Join(root, "private.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			waitFor(t, ctx, func() bool {
+				var reported bool
+				return db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM worker_codex_models)").Scan(&reported) == nil && reported
+			})
+		}
+		wg.Go(func() { priv.RunCluster(ctx) })
+	})
+	if !team {
+		startExchange()
+	}
 	keyring.MockInit()
 	prev := httpClient
 	httpClient = private.Client()
@@ -161,6 +180,7 @@ func testWorkflowAcrossHubPair(t *testing.T, partition, team bool) {
 				t.Error(err)
 			}
 		})
+		startExchange()
 		waitDevice(t, ctx, private, privToken, func(d protocol.Device) bool { return d.ID == cfg.DeviceID && d.Online && d.WorkflowTasks })
 		waitDevice(t, ctx, public, pubToken, func(d protocol.Device) bool {
 			return d.ID == cfg.DeviceID && !d.Online && d.WorkflowTasks && len(d.Projects) > 1

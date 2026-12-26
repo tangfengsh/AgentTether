@@ -43,7 +43,7 @@ func (w *hubWindow) initSwitcher() {
 	// Also reachable via Alt+Space when the last site cannot load.
 	menu, _, _ := user32.NewProc("GetSystemMenu").Call(w.hwnd, 0)
 	if menu != 0 {
-		caption, _ := windows.UTF16PtrFromString("切换 Hub")
+		caption, _ := windows.UTF16PtrFromString("切换到其他 Hub")
 		user32.NewProc("AppendMenuW").Call(menu, 0, sysShowHubs, uintptr(unsafe.Pointer(caption)))
 	}
 }
@@ -158,7 +158,7 @@ func (w *hubWindow) showHubs() {
 	defer func() { s.rows = nil }()
 	current := webOrigin(readCOMString(w.view, webviewGetSource))
 	dc, _, _ := user32.NewProc("GetDC").Call(w.hwnd)
-	for i, h := range s.directory.Hubs {
+	for i, h := range s.directory.Choices(current, w.pair.Home, w.pair.Office, w.pair.Ready) {
 		title := h.Name
 		if title == "" {
 			title = strings.TrimPrefix(h.Origin, "https://")
@@ -166,11 +166,18 @@ func (w *hubWindow) showHubs() {
 		if h.Role != "" {
 			title += "  ·  " + h.Role
 		}
-		if i == 0 {
-			title += "  ·  启动 Hub"
+		switch h.Origin {
+		case w.pair.Home:
+			title += "  ·  主线路"
+		case w.pair.Office:
+			title += "  ·  备用线路"
+		case w.origin:
+			title += "  ·  启动入口"
 		}
 		if current == h.Origin {
-			title = "✓  " + title + "  ·  当前"
+			title = "✓  当前 Hub  ·  " + title
+		} else {
+			title = "进入  ·  " + title
 		}
 		row := hubRow{title: title, address: h.Origin, current: current == h.Origin}
 		row.height = s.text(dc, windowRect{Right: s.px(420)}, row, true, false)

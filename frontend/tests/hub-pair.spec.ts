@@ -15,7 +15,7 @@ test("Harmony settings hand off the primary login through the shell", async ({ p
   await settings.click();
   const profile = await (await page.request.get(home + "/v1/app/me")).json();
   expect(profile.hubPair.browserReady).toBeFalsy();
-  const switchHub = page.getByRole("button", { name: "切换到备用 Hub", exact: true });
+  const switchHub = page.getByRole("button", { name: "切换到备用线路", exact: true });
   await expect(page.getByRole("button", { name: "配对另一台 Hub", exact: true })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("harmony-switch-settings.png") });
   await switchHub.click();
@@ -40,7 +40,7 @@ test("Harmony settings hand off the primary login through the shell", async ({ p
     };
   });
   await switchHub.click();
-  await expect(page.getByText("备用 Hub", { exact: true })).toBeVisible();
+  await expect(page.getByText("备用线路", { exact: true })).toBeVisible();
   expect((await (await page.request.get(office + "/v1/app/me")).json()).replyScope).toBe(profile.replyScope);
   await page.screenshot({ path: info.outputPath("harmony-standby-signed-in.png") });
 });
@@ -102,7 +102,7 @@ test("Windows desktop paired at standby uses the primary and keeps its public lo
   await page.getByTestId("desktop-pair-link").fill(grant);
   await page.getByRole("button", { name: "使用链接", exact: true }).click();
   await page.getByRole("button", { name: "确认登录", exact: true }).click();
-  await expect(page.getByText("主 Hub", { exact: true })).toBeVisible();
+  await expect(page.getByText("主线路", { exact: true })).toBeVisible();
   const profile = await (await page.request.get(home + "/v1/app/me")).json();
   expect(profile.client).toBe("mobile-web");
   const backup = await (await page.request.get(office + "/v1/app/me")).json();
@@ -154,13 +154,13 @@ test("Windows desktop paired at standby uses the primary and keeps its public lo
   };
   expect((await page.request.post(home + "/__test/offline")).status()).toBe(204);
   try {
-    await expect(page.getByText("备用 Hub", { exact: true })).toBeVisible({ timeout: 12_000 });
+    await expect(page.getByText("备用线路", { exact: true })).toBeVisible({ timeout: 12_000 });
     expect(new URL(page.url()).searchParams.has("hub")).toBe(false);
     await page.route(primaryStatus, observeRecovery);
   } finally {
     expect((await page.request.post(home + "/__test/online")).status()).toBe(204);
   }
-  await expect(page.getByText("主 Hub", { exact: true })).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByText("主线路", { exact: true })).toBeVisible({ timeout: 12_000 });
   expect(primaryChecks).toBeGreaterThanOrEqual(2);
   await page.unroute(primaryStatus, observeRecovery);
 
@@ -175,17 +175,17 @@ test("Windows desktop paired at standby uses the primary and keeps its public lo
   await expect(page.getByText("最新版本 v0.1.2", { exact: true })).toBeVisible();
   await desktop.click();
   await expect(page.getByRole("button", { name: "配对另一台 Hub", exact: true })).toHaveCount(0);
-  const switchToPrimary = page.getByRole("button", { name: "切换到主 Hub", exact: true });
+  const switchToPrimary = page.getByRole("button", { name: "切回主线路", exact: true });
   expect((await page.request.post(home + "/__test/offline")).status()).toBe(204);
   try {
     await switchToPrimary.click();
-    await expect(page.getByText("主 Hub 暂时无法连接，仍使用备用 Hub", { exact: true })).toBeVisible();
+    await expect(page.getByText("主线路 暂时无法连接，仍使用备用线路", { exact: true })).toBeVisible();
     expect(new URL(page.url()).origin).toBe(office);
   } finally {
     expect((await page.request.post(home + "/__test/online")).status()).toBe(204);
   }
   await switchToPrimary.click();
-  await expect(page.getByText("主 Hub", { exact: true })).toBeVisible();
+  await expect(page.getByText("主线路", { exact: true })).toBeVisible();
 });
 
 test("paired mobile launcher keeps its login and selected space through public Hub failover", async ({ page }, info) => {
@@ -215,13 +215,13 @@ test("paired mobile launcher keeps its login and selected space through public H
     try {
       expect(new URL(page.url()).origin).toBe(current);
       await settings.click();
-      const latency = page.getByRole("button", { name: "测试 Hub 延迟", exact: true });
+      const latency = page.getByRole("button", { name: "测试主备线路延迟", exact: true });
       await latency.click();
       await expect(page.getByRole("button", { name: "正在测试延迟…", exact: true })).toBeDisabled();
-      await expect(page.getByText(home + "/v1/app/latency", { exact: true })).toBeVisible();
-      await expect(page.getByText(office + "/v1/app/latency", { exact: true })).toBeVisible();
-      const main = page.getByText(/^主 Hub · \d+ ms$/);
-      const backup = page.getByText(/^备用 Hub · \d+ ms$/);
+      await expect(page.getByText(home + (home === current ? " · 当前使用" : ""), { exact: true })).toBeVisible();
+      await expect(page.getByText(office + (office === current ? " · 当前使用" : ""), { exact: true })).toBeVisible();
+      const main = page.getByText(/^主线路 · \d+ ms$/);
+      const backup = page.getByText(/^备用线路 · \d+ ms$/);
       await expect(main).toBeVisible();
       await expect(backup).toBeVisible();
       expect(probes.get(home)).toBe(4);
@@ -253,7 +253,7 @@ test("paired mobile launcher keeps its login and selected space through public H
   });
   await page.goto(`${home}/#pair=${code}`);
   await page.getByRole("button", { name: "确认登录", exact: true }).click();
-  await expect(label(page, "主 Hub")).toBeVisible();
+  await expect(label(page, "主线路")).toBeVisible();
   await expect.poll(() => cached(page)).toBe(true);
   const homeProfile = await (await page.request.get(home + "/v1/app/me")).json();
   expect(homeProfile.hubPair.browserReady).toBeFalsy();
@@ -262,9 +262,9 @@ test("paired mobile launcher keeps its login and selected space through public H
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("button", { name: "配对另一台 Hub", exact: true })).toHaveCount(0);
   const handoff = page.waitForRequest((request) => request.url() === office + "/v1/app/hub-pair/browser");
-  await page.getByRole("button", { name: "切换到备用 Hub", exact: true }).click();
+  await page.getByRole("button", { name: "切换到备用线路", exact: true }).click();
   const transfer = (await handoff).postDataJSON();
-  await expect(label(page, "备用 Hub")).toBeVisible();
+  await expect(label(page, "备用线路")).toBeVisible();
   expect(new URL(page.url()).searchParams.get("hub")).toBe("stay");
   await expect.poll(() => cached(page)).toBe(true);
   const officeProfile = await (await page.request.get(office + "/v1/app/me")).json();
@@ -273,14 +273,14 @@ test("paired mobile launcher keeps its login and selected space through public H
   await expect.poll(async () => (await (await page.request.get(home + "/v1/app/me")).json()).hubPair.browserReady).toBe(true);
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "切换到主 Hub", exact: true }).click();
-  await expect(label(page, "主 Hub")).toBeVisible();
+  await page.getByRole("button", { name: "切回主线路", exact: true }).click();
+  await expect(label(page, "主线路")).toBeVisible();
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "切换到备用 Hub", exact: true }).click();
-  await expect(label(page, "备用 Hub")).toBeVisible();
+  await page.getByRole("button", { name: "切换到备用线路", exact: true }).click();
+  await expect(label(page, "备用线路")).toBeVisible();
   await test.step("Measure both Hub origins after connecting to standby", () => measure(office));
   await page.goto(office + "/");
-  await expect(label(page, "主 Hub")).toBeVisible();
+  await expect(label(page, "主线路")).toBeVisible();
   await test.step("Use the same samples after connecting to primary", () => measure(home));
 
   await test.step("Hide revoked Workers from the computers page", async () => {
@@ -333,7 +333,7 @@ test("paired mobile launcher keeps its login and selected space through public H
   const selected = new URL(page.url()).searchParams.get("space");
   expect(selected).toMatch(/^space-/);
   expect((await page.request.post(home + "/__test/offline")).status()).toBe(204);
-  await expect(label(page, "备用 Hub")).toBeVisible({ timeout: 12_000 });
+  await expect(label(page, "备用线路")).toBeVisible({ timeout: 12_000 });
   await expect(switchSpace).toHaveText(/Pair Home/);
   expect(new URL(page.url()).searchParams.get("space")).toBe(selected);
   await page.getByRole("button", { name: "设备", exact: true }).click();
@@ -342,7 +342,7 @@ test("paired mobile launcher keeps its login and selected space through public H
   await page.screenshot({ path: info.outputPath("space-after-failover.png") });
   const cold = await page.context().newPage();
   await cold.goto(home + "/");
-  await expect(label(cold, "备用 Hub")).toBeVisible({ timeout: 12_000 });
+  await expect(label(cold, "备用线路")).toBeVisible({ timeout: 12_000 });
   await expect(cold.getByRole("button", { name: "切换空间", exact: true })).toHaveText(/Pair Home/);
   expect((await (await cold.request.get(office + "/v1/app/me")).json()).replyScope).toBe(officeProfile.replyScope);
 
@@ -368,7 +368,7 @@ test("paired mobile launcher keeps its login and selected space through public H
       return listing.items.filter((space: { id: string }) => space.id === "default" || space.id === selected);
     }, { timeout: 10_000 }).toEqual([{ id: "default", name: "Pair Default" }, { id: selected, name: "Pair Shared" }]);
     await page.getByRole("button", { name: "设置", exact: true }).click();
-    const switchToPrimary = page.getByRole("button", { name: "切换到主 Hub", exact: true });
+    const switchToPrimary = page.getByRole("button", { name: "切回主线路", exact: true });
     const statusURL = home + "/v1/app/hub-pair/status";
     let attempts = 0;
     const probe = async (route: Route) => {
@@ -386,7 +386,7 @@ test("paired mobile launcher keeps its login and selected space through public H
     await expect(label(page, "正在切换…")).toBeVisible();
     // Allow the injected 3s delay, retry backoff and a cold page load the
     // same time as the reverse failover above.
-    await expect(label(page, "主 Hub")).toBeVisible({ timeout: 12_000 });
+    await expect(label(page, "主线路")).toBeVisible({ timeout: 12_000 });
     await page.unroute(statusURL, probe);
     expect(attempts).toBe(2);
     await expect(switchSpace).toHaveText(/Pair Shared/);

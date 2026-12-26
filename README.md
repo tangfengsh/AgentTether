@@ -120,7 +120,9 @@ HarmonyOS release asset. If you only need mobile access, use a phone browser.
 
 In **Connect a phone** or **Pair the desktop app**, choose the Hub owner or an existing member. Owner codes grant full access and are for your own devices only. A new member code replaces that member’s unused invitation. Check the name before confirming. In **Sign-ins**, you can see who signed in and disconnect a single device.
 
-Owners and shared members can use **Settings → Switch Hub**. On Windows, use **My Hubs** to add or rename connections. The native app keeps the most recent connection as the startup default in secure storage. A primary and standby form one entry. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
+Owners and shared members can use **Settings → Switch to another Hub**. On Windows, use **Manage saved Hubs** to add or rename connections. The native app keeps the most recent connection as the startup default in secure storage. A primary and standby form one entry. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
+
+On a paired Hub, **Use standby connection** and **Return to primary connection** change the address for the same Hub. **Switch to another Hub** opens a separate set of computers and sessions.
 
 Under **Settings → Sharing and users**, invite a trusted member to the whole Hub (including future Workers) or selected Workers. Choose registered projects, Agent permissions, Git operations and Skills. Per-Worker restrictions can narrow these permissions. Invitations expire after ten minutes and work once. The member needs only the client. Existing owner sessions and Worker pairing stay in place.
 
@@ -130,7 +132,8 @@ Shared members use the same dispatch form as owners. It selects an available com
 - The Hub owner can read all sessions on that Hub. Open **Member tasks** to see task counts across the Hub and filter conversations by creator. Members see their own tasks in currently authorized projects by default. Viewing, controlling and approving other members’ tasks require separate grants. Personal spaces and archives change only the member’s view. They do not hide work from the owner.
 - Members can search history and review changes in a completed task’s checkout. Older tasks without a recorded checkout may have no diff. After upgrading the Hub and Worker, member follow-ups resume the same Codex or Claude Code session in its original checkout. Staged, unstaged and untracked changes stay in place. Follow-ups do not repeat pulls, commits, pushes or PR creation. For legacy tasks without native history, the first follow-up can use conversation excerpts in the existing checkout. If the checkout is missing, the Worker stops.
 - Each task clones committed Git content into a separate directory under `shared-tasks` next to the Worker configuration. Select remote fetch to start from the default branch of origin. Changes remain on the Worker. The owner confirms the member’s author and committer name and email. Local Git authentication is the default. Personal HTTPS tokens are held in primary memory for up to eight hours for a matching origin, with no fallback. Only new task branches can be pushed. Draft PRs require GitHub and `gh`.
-- Enable Agent API configuration reuse to load the Codex API key or Claude Code provider settings into the task environment. Personal OAuth sessions are excluded. Allow named local Skills, installed Hub Skills or member Markdown Skills separately. Member Skills and task history are stored on the Hub and replicated to its peer. Hub and Worker administrators are trusted.
+- Grant **Reuse this computer’s agent** only to trusted members. After updating both Hub and Worker, a member can use the computer’s ChatGPT sign-in for Codex without a separate API key. These tasks count toward that account’s usage limits. The Worker checks the grant for this computer and turn before each login or refresh. It uses a private, in-memory connection to Codex and keeps the login file and refresh token out of the task profile and Hub. This requires a Codex version that supports externally managed ChatGPT sign-in. An existing Codex API key still takes precedence. Claude Code continues to use its configured provider settings.
+- Allow named local Skills, installed Hub Skills or member Markdown Skills separately. Member Skills and task history are stored on the Hub and replicated to its peer. Hub and Worker administrators are trusted.
 - An independent checkout and task home do not sandbox processes running under the same OS account. Project code, Agent tools and Skills may access resources available to that account. For untrusted workloads use a dedicated restricted account or isolated Worker. Avoid granting reusable credentials to untrusted code.
 
 ## Phone session tools
@@ -139,7 +142,7 @@ Update the Hub, Worker and client together. In Recent sessions, hold a row or op
 
 In a replyable local session, open **⋯ → Message queue** to add, reorder, edit or merge up to 30 text prompts. Press **Start sending in order** and keep this Hub in the foreground. Each next prompt waits for a successful turn. Editing, a failed turn or an uncertain receipt pauses the queue. Review the send history before resuming. Use **Send** for attachments. Drafts, shortcuts and queued prompts can contain private data. Use a trusted device.
 
-**⇄** combines recent sessions and pending decisions from saved iOS and Android logins. A paired primary and standby appear once. Browsers keep logins separate by site. Use **Settings → Notification categories** to opt into local results, or mute one session. **Usage snapshot** shows the last limits reported by that Codex session, when available.
+**Settings → Sessions across Hubs** combines recent sessions and pending decisions from saved iOS and Android logins. A paired primary and standby appear once. Browsers keep logins separate by site. Use **Settings → Notification categories** to opt into local results, or mute one session. **Usage snapshot** shows the last limits reported by that Codex session, when available.
 
 For Hub owners, **⋯ → Project files** lists files under the session directory of a registered project that accepts tasks. Search by name, open or download a text file or supported image up to 1 MiB, or type `@` to reference a path. Hidden and sensitive paths and symbolic links are excluded. Use only projects whose contents you trust the owner to read.
 
@@ -154,7 +157,7 @@ agenttether-worker report-share -url http://127.0.0.1:8790/
 
 ## Windows desktop console
 
-On Windows, click the Hub name next to AgentTether or press **Ctrl+Shift+H**. The list shows names, accounts and full addresses. The app remembers the last Hub and keeps the address from `hub-url.txt` available. Add or rename entries in **Settings → My Hubs**. If the page fails to load, press **Alt+Space** and select **切换 Hub**.
+On Windows, click the Hub name next to AgentTether or press **Ctrl+Shift+H**. The list shows names, accounts and full addresses. The app remembers the last Hub and keeps the address from `hub-url.txt` available. Add or rename entries in **Settings → Manage saved Hubs**. If the page fails to load, press **Alt+Space** and select **切换到其他 Hub**.
 
 The portable desktop app embeds the Hub console using Microsoft WebView2
 Runtime. It stores its Hub login in the app's own WebView2 data directory.
@@ -237,7 +240,7 @@ DDNS needs inbound connectivity and router port forwarding. For port 9001, confi
 
 ### Dual Hub quick start
 
-For an existing primary that already lists the standby's addresses, **Settings → Add standby Hub** opens a ten-minute pairing window. Run `./install.sh dual-hub join https://hub.example.com PROJECT` on the Docker standby. Compare the six-digit code in the primary's private management console and approve it. The standby retrieves the encrypted settings over HTTPS, starts synchronization, and verifies both Hub roles. The current Windows primary installer supports an in-place `-UpgradeOnly` upgrade. The file-based commands below also cover preparing a new primary. For a manually managed Compose installation, keep using the generated pair environment file and `compose.cluster.yaml` on subsequent deployments.
+For an existing primary that already lists the standby's addresses, **Settings → Pair primary and standby** opens a ten-minute pairing window. Run `./install.sh dual-hub join https://hub.example.com PROJECT` on the Docker standby. Compare the six-digit code in the primary's private management console and approve it. The standby retrieves the encrypted settings over HTTPS, starts synchronization, and verifies both Hub roles. The current Windows primary installer supports an in-place `-UpgradeOnly` upgrade. The file-based commands below also cover preparing a new primary. For a manually managed Compose installation, keep using the generated pair environment file and `compose.cluster.yaml` on subsequent deployments.
 
 Use a **Tailscale standby with a VPS primary**, or a **Tailscale standby with a DDNS primary**. Each machine keeps its own database. Start on the existing Docker Hub. For a new standby, use the single Hub Tailscale command above first. The standby container must be able to reach the primary's public HTTPS address.
 
@@ -471,7 +474,15 @@ the fallback when the device language is unavailable.
 
 ## Multi-bot workflows
 
-On a phone or desktop, open **New task → Orchestrate task**. Choose the source computer and a Git project. Map the same repository on each participating computer, entering relative repository paths if needed. Each checkout must have the initial base commit. Use **New project → Add folder** to register an existing checkout. Confirm matching names the first time. The Hub remembers the mappings used for this repository.
+Open **Settings → Manage bots** or **New task → Manage bots**. Create a role on a computer and agent. You can duplicate an existing bot, edit its instructions and memory, and list required local skill folder names. Every task using that bot receives the saved notes. Keep credentials out of them. **Use a bot** allows members to choose or match a bot. Grant **Orchestrate task** as well to allow handoffs. Member tasks load local skills under the current account and computer grants. Required skills must be installed and allowed. Ordinary tasks, bot handoffs and follow-ups use the same per-computer agent reuse permission. A bot needs no separate API key.
+
+In **Auto-match**, bind each role to a bot for the computer. Override individual roles for a project. Choose automatic assignment, confirmation or the current agent. In **New task**, select a project and enter a request. An explicit requirements review or a PR link on its own can match a configured role. You can override the selection for one task. Unmatched requests stay with the current agent. Selecting **Current agent** disables bot calls for the task.
+
+The local agent and skills decide when to request another role. In an enabled task they can run `"$AGENTTETHER_WORKER" bot-request --role review --prompt "Review the current changes"`. The helper waits for the result in the same authorized checkout. A handoff requiring approval also lets you choose another bound bot or stay with the caller. An existing signed-in dispatch script can use `agenttether-hub dispatch -role review` with the usual task JSON and Hub authorization. Keep the Hub admin token out of bot tasks.
+
+### Multi-computer workflows
+
+On a phone or desktop, open **Settings → Multi-computer workflows**. Choose the source computer and a Git project. Map the same repository on each participating computer, entering relative repository paths if needed. Each checkout must have the initial base commit. Use **New project → Add folder** to register an existing checkout. Confirm matching names the first time. The Hub remembers the mappings used for this repository.
 
 Select **Choose bots** and pick a template or build a sequence of roles. Each stage supports multiple bots. Include a bot on the source computer in the first stage and in development, if present. Computers can work in parallel. Each Worker runs one task at a time. Give each developer a separate assignment. The Worker integrates their changes in an isolated worktree and stops on conflicts. Review and QA check the same candidate. After rework, both rerun on the new candidate. The Worker stops the workflow if a pass or defect report omits the full HEAD hash or names a different commit.
 
@@ -1310,10 +1321,14 @@ the password. Regular login sessions can be revoked individually.
   the Hub address. You can also paste an AgentTether pairing link on this screen.
 - **HarmonyOS NEXT**. Use the built-in scanner to scan the **Mobile app** or
   **Public mobile browser** QR code. Confirm the Hub, then confirm pairing in
-  the console. **Settings → Switch Hub** lists personal and shared Hub addresses
+  the console. **Settings → Switch to another Hub** lists personal and shared Hub addresses
   saved on this phone. A saved address may still require sign-in. Use **Settings →
   App version and updates** to see the installed HAP and the current Hub’s web
-  UI (OTA) version. Save drafts before refreshing the UI. Back closes the top
+  UI (OTA) version. App versions start at 1.0.0 and the UI at OTA 1. The UI
+  checks on launch, on return to the foreground and when you check for updates.
+  It refreshes automatically when idle, waiting for you to finish drafts or
+  recording. Native HAP updates still use the app’s distribution channel.
+  Back closes the top
   dialog or returns from a session. At the root it backgrounds the app.
 
 All clients offer **Sessions**, **Devices**, **Approvals** and **New task**.

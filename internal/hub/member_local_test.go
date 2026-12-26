@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"agenttether/internal/protocol"
+	"github.com/coder/websocket"
 )
 
 func TestMemberLocalSessions(t *testing.T) {
@@ -70,6 +73,102 @@ func TestMemberLocalSessions(t *testing.T) {
 	do(none, "POST", decision, "{}", 403)
 	g.Rights = []string{"viewLocal", "others", "reply", "approve"}
 	view := login(g)
+	t.Run("member file previews", func(t *testing.T) {
+		const file = "/project/Task.java"
+		res, err := h.db.Exec(`INSERT INTO observed_events(session_id,body) VALUES(?, '{"kind":"output","text":"[Task.java:116](/project/Task.java:116)"}')`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq, _ := res.LastInsertId()
+		body := fmt.Sprintf(`{"localFile":"/project/Task.java:116","seq":%d}`, seq)
+		route := base + "/local-report"
+		do(none, "POST", route, body, 403)
+		for _, otherID := range []string{wide, hidden} {
+			do(view, "POST", "sessions/"+otherID+"/local-report", body, 403)
+		}
+		do(view, "POST", route, strings.Replace(body, "Task.java", "Other.java", 1), 403)
+		do(view, "POST", route, `{"url":"http://localhost:8080/"}`, 403)
+		if msg := do(view, "POST", route, body, 503); !strings.Contains(msg, "电脑离线") {
+			t.Fatal(msg)
+		}
+		caps := reportCapabilities{shared: true, fromMessage: true, sessionFiles: true}
+		h.mu.Lock()
+		h.online[d] = &websocket.Conn{}
+		h.workerLocalReports[d] = caps
+		h.mu.Unlock()
+		defer func() { h.mu.Lock(); delete(h.online, d); delete(h.workerLocalReports, d); h.mu.Unlock() }()
+		do(view, "GET", fmt.Sprintf("%s?localFile=%s&seq=%d", route, file, seq), "", 303)
+		const mobileOrigin = "https://phone.test"
+		h.assets = http.NotFoundHandler()
+		mobile, err := h.EnableMobileWeb(mobileOrigin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		phoneLogin := func() string {
+			key := login(g)
+			exec("UPDATE share_logins SET client=? WHERE digest=?", mobileWebClient, memberDigest(key))
+			return key
+		}
+		key := phoneLogin()
+		call := func(method, path, token, body string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(method, mobileOrigin+path, strings.NewReader(body))
+			r.Header.Set("Origin", mobileOrigin)
+			r.AddCookie(&http.Cookie{Name: appCookie, Value: token})
+			w := httptest.NewRecorder()
+			mobile.ServeHTTP(w, r)
+			return w
+		}
+		var ticket struct{ Path string }
+		response := call("POST", "/v1/app/workspace/"+route, key, body)
+		if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &ticket) != nil {
+			t.Fatal(response.Code, response.Body)
+		}
+		get := func(token string) *httptest.ResponseRecorder {
+			return call("GET", strings.Split(ticket.Path, "#")[0], token, "")
+		}
+		if w := get(phoneLogin()); w.Code != 404 {
+			t.Fatal("ticket transferred", w.Code)
+		}
+		for _, revoked := range []bool{false, true} {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- get(key) }()
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				jobs := h.takeLocalReportReads(d, 1, caps)
+				if len(jobs) == 1 {
+					job := jobs[0]
+					if job.MessageFile != protocol.ProjectOnlyMessageFile || job.FileScope.ProjectID != "repo" {
+						t.Fatal("incorrect file scope")
+					}
+					if revoked {
+						exec("DELETE FROM share_logins WHERE digest=?", memberDigest(key))
+					}
+					target, _ := job.Resource(job.URL)
+					h.reports.mu.Lock()
+					h.reports.pending[job.ID].result <- localReportResult{status: 200, body: []byte("class Task {}"), finalURL: target}
+					h.reports.mu.Unlock()
+					break
+				}
+				select {
+				case w := <-done:
+					t.Fatalf("preview failed %d %s", w.Code, w.Body)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("no file read")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			w := <-done
+			if revoked && (w.Code != 403 || strings.Contains(w.Body.String(), "class Task")) || !revoked && (w.Code != 200 || !strings.Contains(w.Body.String(), "class Task")) {
+				t.Fatal(w.Code, w.Body)
+			}
+		}
+		if get(key).Code != 404 {
+			t.Fatal("logged out ticket reused")
+		}
+	})
+
 	for _, path := range []string{"sessions", "sessions?view=recent", "sessions?project=id:repo&deviceId=" + d, "sessions?source=manual"} {
 		data := do(view, "GET", path, "", 200)
 		if !strings.Contains(data, id) || strings.Contains(data, wide) || strings.Contains(data, hidden) || strings.Contains(data, "canReply\":true") {

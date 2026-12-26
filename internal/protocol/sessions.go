@@ -232,20 +232,21 @@ func SplitReplyModel(stored string) (model, effort string) {
 const CodexReplyMessagePrefix = "agenttether:"
 
 type Approval struct {
-	Tool           string     `json:"tool,omitempty"`
-	SessionID      string     `json:"sessionId"`
-	DeviceID       string     `json:"deviceId"`
-	ProjectID      string     `json:"projectId"`
-	TaskID         string     `json:"taskId,omitempty"`
-	Source         string     `json:"source"`
-	ID             string     `json:"id"`
-	Text           string     `json:"text,omitempty"`
-	CanApprove     bool       `json:"canApprove"`
-	RemoteDecision bool       `json:"remoteDecision"`
-	ExpiresAt      int64      `json:"expiresAt"`
-	LiveStatus     bool       `json:"liveStatus,omitempty"`
-	DecisionState  string     `json:"decisionState,omitempty"`
-	Questions      []Question `json:"questions,omitempty"`
+	BotChoices     []BotChoice `json:"botChoices,omitempty"`
+	Tool           string      `json:"tool,omitempty"`
+	SessionID      string      `json:"sessionId"`
+	DeviceID       string      `json:"deviceId"`
+	ProjectID      string      `json:"projectId"`
+	TaskID         string      `json:"taskId,omitempty"`
+	Source         string      `json:"source"`
+	ID             string      `json:"id"`
+	Text           string      `json:"text,omitempty"`
+	CanApprove     bool        `json:"canApprove"`
+	RemoteDecision bool        `json:"remoteDecision"`
+	ExpiresAt      int64       `json:"expiresAt"`
+	LiveStatus     bool        `json:"liveStatus,omitempty"`
+	DecisionState  string      `json:"decisionState,omitempty"`
+	Questions      []Question  `json:"questions,omitempty"`
 
 	ClaudeHandoffTurnID string `json:"claudeHandoffTurnId,omitempty"`
 }

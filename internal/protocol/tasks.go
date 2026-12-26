@@ -31,6 +31,7 @@ type Task struct {
 }
 
 type Control struct {
+	BotRole    string   `json:"botRole,omitempty"`
 	ID         string   `json:"id"`
 	Kind       string   `json:"kind"`
 	Text       string   `json:"text,omitempty"`
@@ -40,6 +41,7 @@ type Control struct {
 }
 
 type Dispatch struct {
+	Bot             *BotTicket    `json:"bot,omitempty"`
 	Shared          *SharedTask   `json:"shared,omitempty"`
 	TaskID          string        `json:"taskId"`
 	ProjectID       string        `json:"projectId,omitempty"`
@@ -53,18 +55,20 @@ type Dispatch struct {
 }
 
 type Event struct {
-	SharedTurn      int    `json:"sharedTurn,omitempty"`
-	ID              string `json:"id,omitempty"`
-	NativeSessionID string `json:"nativeSessionId,omitempty"`
-	SessionTitle    string `json:"sessionTitle,omitempty"`
-	Agent           string `json:"agent,omitempty"`
-	Workspace       string `json:"workspace,omitempty"`
-	ProjectID       string `json:"projectId,omitempty"`
-	TurnID          string `json:"turnId,omitempty"`
-	Model           string `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	Tool            string `json:"tool,omitempty"`
-	ToolTarget      string `json:"toolTarget,omitempty"`
+	BotChoices      []BotChoice `json:"botChoices,omitempty"`
+	Bot             *BotTicket  `json:"bot,omitempty"`
+	SharedTurn      int         `json:"sharedTurn,omitempty"`
+	ID              string      `json:"id,omitempty"`
+	NativeSessionID string      `json:"nativeSessionId,omitempty"`
+	SessionTitle    string      `json:"sessionTitle,omitempty"`
+	Agent           string      `json:"agent,omitempty"`
+	Workspace       string      `json:"workspace,omitempty"`
+	ProjectID       string      `json:"projectId,omitempty"`
+	TurnID          string      `json:"turnId,omitempty"`
+	Model           string      `json:"model,omitempty"`
+	ReasoningEffort string      `json:"reasoningEffort,omitempty"`
+	Tool            string      `json:"tool,omitempty"`
+	ToolTarget      string      `json:"toolTarget,omitempty"`
 
 	Seq                int64           `json:"seq,omitempty"`
 	TaskID             string          `json:"taskId,omitempty"`

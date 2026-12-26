@@ -49,6 +49,13 @@ func TestBrowserUI(t *testing.T) {
 	if output, err := exec.Command("go", "build", "-o", binary, "./testdata/fakecodex").CombinedOutput(); err != nil {
 		t.Fatalf("build fake Codex: %v: %s", err, output)
 	}
+	workerCLI := filepath.Join(filepath.Dir(binary), "agenttether-worker")
+	if runtime.GOOS == "windows" {
+		workerCLI += ".exe"
+	}
+	if output, err := exec.Command("go", "build", "-o", workerCLI, "../../cmd/agenttether-worker").CombinedOutput(); err != nil {
+		t.Fatalf("build bot-request helper: %v: %s", err, output)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
 	codexHome := t.TempDir()
@@ -159,8 +166,10 @@ func TestBrowserUI(t *testing.T) {
 	if result, err := updater.check(ctx, false); err != nil || result.Job == nil || !result.Job.Automatic {
 		t.Fatalf("seed automatic update for the isolated browser fixture: %+v, %v", result, err)
 	}
-	rollout := testRollout(t, codexHome, "manual-session", root)
 	timelineStart := time.Now().Add(-time.Hour)
+	// The session must predate its archived messages. Otherwise opening the
+	// file can get sorted between tool events, depending on fixture write speed.
+	rollout := testRolloutAt(t, codexHome, "manual-session", root, timelineStart)
 	for i := 1; i <= 130; i++ {
 		writeRollout(t, rollout, timelineStart.Add(time.Duration(i)*time.Second), "response_item",
 			assistantMessage(fmt.Sprintf("Timeline archive %03d", i)))

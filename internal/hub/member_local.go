@@ -39,6 +39,8 @@ func (s *Server) localSessionRequest(w http.ResponseWriter, r *http.Request, ws 
 	r = r.WithContext(context.WithValue(ctx, appSessionKey{}, appSession{ID: issuer}))
 	g := ws.member.Grant.on(item.DeviceID)
 	switch r.Pattern {
+	case memberFileGet, memberFilePost:
+		s.openReport(w, r, &memberReport{digest: digest, revision: ws.member.Revision})
 	case "GET /v1/app/workspace/sessions/{id}":
 		write(w, 200, item)
 	case "GET /v1/app/workspace/sessions/{id}/timeline":

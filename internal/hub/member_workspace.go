@@ -101,13 +101,20 @@ func (s *Server) memberStats(w http.ResponseWriter, r *http.Request) {
 
 // The workspace has its own route allowlist. Never forward member requests
 // to an unscoped owner handler, even when the URL otherwise looks familiar.
+const (
+	memberFileGet  = "GET /v1/app/workspace/sessions/{id}/local-report"
+	memberFilePost = "POST /v1/app/workspace/sessions/{id}/local-report"
+)
+
 var workspaceRoutes = []string{
+	memberFileGet, memberFilePost,
 	"POST /v1/app/workspace/sessions/{id}/replies", "POST /v1/app/workspace/sessions/{id}/actions",
 	"GET /v1/app/workspace/sessions/{id}/models", "GET /v1/app/workspace/sessions/{id}/replies/{reply}",
 	"DELETE /v1/app/workspace/sessions/{id}/replies/{reply}", "POST /v1/app/workspace/sessions/{id}/replies/{reply}/handoff",
 	"POST /v1/app/workspace/sessions/{id}/approvals/{approval}/decision",
 	"GET /v1/app/workspace/sessions/{id}/attachments/{attachment}", "POST /v1/app/workspace/sessions/{id}/attachments",
-	"GET /v1/app/workspace/workflow-models",
+	"GET /v1/app/workspace/workflow-models", "GET /v1/app/workspace/workflow-bots",
+	"POST /v1/app/workspace/bot-match",
 	"GET /v1/app/workspace/devices", "GET /v1/app/workspace/approvals",
 	"GET /v1/app/workspace/session-agents", "GET /v1/app/workspace/session-projects",
 	"GET /v1/app/workspace/sessions", "GET /v1/app/workspace/sessions/{id}",
@@ -193,7 +200,7 @@ func (ws *memberWorkspace) catalogArgs(space string, archived bool) []any {
 func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m member, digest string) {
 	ctx := r.Context()
 	ws := &memberWorkspace{member: m, Selected: defaultSpace, Spaces: []spaceItem{{ID: defaultSpace}}, DeviceSpaces: map[string]string{}, Archived: map[string]bool{}}
-	if r.Method != "GET" && !s.sharingPrimary() {
+	if r.Method != "GET" && r.Pattern != memberFilePost && !s.sharingPrimary() {
 		fail(w, 503, "请切换至主 Hub 进行操作")
 		return
 	}
@@ -207,7 +214,7 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 		denyMember(w, r)
 		return
 	}
-	if strings.HasPrefix(r.Pattern, "GET /v1/app/workspace/sessions/") && strings.HasPrefix(r.PathValue("id"), "t-") {
+	if (strings.HasPrefix(r.Pattern, "GET /v1/app/workspace/sessions/") || r.Pattern == memberFilePost) && strings.HasPrefix(r.PathValue("id"), "t-") {
 		id := r.PathValue("id")
 		task, ok := strings.CutPrefix(id, "t-")
 		if !ok || !protocol.MemberTask(task) || !sharedAccess(ctx, s.reader(), m, task, "") {
@@ -215,6 +222,8 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 			return
 		}
 		switch r.Pattern {
+		case memberFileGet, memberFilePost:
+			s.openReport(w, r, &memberReport{digest: digest, revision: m.Revision})
 		case "GET /v1/app/workspace/sessions/{id}/events":
 			after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 			if err != nil || after < 0 {
@@ -283,6 +292,10 @@ func (s *Server) workspaceRequest(w http.ResponseWriter, r *http.Request, m memb
 	switch r.Pattern {
 	case "GET /v1/app/workspace/approvals":
 		s.approvals(w, r.WithContext(context.WithValue(ctx, workspaceKey{}, ws)))
+	case "GET /v1/app/workspace/workflow-bots":
+		s.memberBots(w, r, ws)
+	case "POST /v1/app/workspace/bot-match":
+		s.botMatch(w, r, ws)
 	case "GET /v1/app/workspace/workflow-models":
 		// Member spaces differ from owner spaces. Use the scoped device list
 		// and only return models for Agents this member may dispatch.

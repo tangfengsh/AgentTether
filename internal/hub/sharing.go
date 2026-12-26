@@ -341,18 +341,27 @@ func (s *Server) pairMember(w http.ResponseWriter, r *http.Request, hash [32]byt
 	w.Header().Set("Cache-Control", "no-store")
 	write(w, 201, map[string]any{"client": client, "token": token, "expiresAt": expires})
 }
-func (s *Server) memberRequest(w http.ResponseWriter, r *http.Request, token string, bearer bool) {
+func (s *Server) memberLogin(r *http.Request, digest string, bearer bool) (member, appSession, bool) {
 	ctx := r.Context()
-	digest := memberDigest(token)
 	var raw, rev string
 	var a appSession
 	err := s.reader().QueryRowContext(ctx, `SELECT m.policy,m.revision,l.client,l.expires FROM share_logins l JOIN share_members m ON l.member=m.id WHERE l.digest=? AND l.expires>?`, digest, time.Now().UnixMilli()).Scan(&raw, &rev, &a.Client, &a.ExpiresAt)
 	var m member
 	if err != nil || json.Unmarshal([]byte(raw), &m) != nil || !m.active() || a.browser() == bearer || a.browser() && (a.Client == mobileWebClient) != isMobileWeb(r) {
+		return member{}, appSession{}, false
+	}
+	m.Revision = rev
+	return m, a, true
+}
+func (s *Server) memberRequest(w http.ResponseWriter, r *http.Request, token string, bearer bool) {
+	ctx := r.Context()
+	digest := memberDigest(token)
+	m, a, ok := s.memberLogin(r, digest, bearer)
+	if !ok {
 		fail(w, 401, "sign in required")
 		return
 	}
-	m.Revision = rev
+	rev := m.Revision
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.sharingPrimary() && !s.confirmMember(r, digest, rev) {
 		fail(w, 503, "主 Hub 暂时无法确认授权")
@@ -368,7 +377,7 @@ func (s *Server) memberRequest(w http.ResponseWriter, r *http.Request, token str
 	case "POST /v1/app/notifications", "DELETE /v1/app/notifications/{provider}":
 		s.memberPush(w, r, digest, a.Client)
 	case "POST /v1/app/logout":
-		if _, err = s.db.ExecContext(ctx, "DELETE FROM share_logins WHERE digest=?", digest); err != nil {
+		if _, err := s.db.ExecContext(ctx, "DELETE FROM share_logins WHERE digest=?", digest); err != nil {
 			internalError(w, err)
 			return
 		}

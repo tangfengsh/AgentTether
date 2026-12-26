@@ -12,7 +12,7 @@ import { AppRelease, appUpdateRequest, parseAppRelease, UpdateChannel, updateCha
   DEFAULT_GITHUB_REPOSITORY, githubRepository, latestGithubUpdate, GithubUpdate } from '../shared/AppUpdates';
 import { ShellPalette, shellAppearance, shellPalette, validAppearance } from '../shared/Appearance';
 import { Dictation, SpeechEvent } from '../shared/Dictation';
-import { HubBookmark, readBookmarks, hubDestination, hubOrigin, parsePair, parsePairedHubSwitch, trustedNavigation, PairLink } from '../shared/Routes';
+import { checkedBookmark, loginLabel, HubBookmark, hubRouteLabel, HubRouteLabel, readBookmarks, hubDestination, hubOrigin, parsePair, parsePairedHubSwitch, trustedNavigation, PairLink } from '../shared/Routes';
 
 interface PushReply {
   token?: string;
@@ -20,10 +20,14 @@ interface PushReply {
 }
 
 class HarmonyBridge {
+  reportLogin(origin: string, status: string, name: string): void { this.loginStatus(origin, status, name); }
+  loginStatus: (origin: string, status: string, name: string) => void = () => {};
   openHubDirectory(): void { this.openDirectory(); }
   openDirectory: () => void = () => {};
-  reportOta(origin: string, current: string, latest: string): void { this.otaStatus(origin, current, latest); }
-  otaStatus: (origin: string, current: string, latest: string) => void = () => {};
+  reportOtaVersion(origin: string, current: string, latest: string, currentLabel: string, latestLabel: string): void {
+    this.otaStatus(origin, current, latest, currentLabel, latestLabel);
+  }
+  otaStatus: (origin: string, current: string, latest: string, currentLabel: string, latestLabel: string) => void = () => {};
   private readonly enable: () => void;
   private readonly dictation: Dictation;
   private readonly update: (id: number, status: number, body: string) => void;
@@ -60,10 +64,14 @@ class HarmonyBridge {
 @Component
 struct Index {
   @State bookmarks: HubBookmark[] = [];
+  @State hubLine: HubRouteLabel = { peer: '', title: '当前 Hub' };
   @State renaming: string = '';
   @State alias: string = '';
   @State ota: string = '';
+  @State otaLabel: string = '';
+  @State latestOtaLabel: string = '';
   @State latestOta: string = '';
+  private loginScript: string = '';
   private otaScript: string = '';
   @State origin: string = '';
   @State draft: string = '';
@@ -115,18 +123,23 @@ struct Index {
   private store?: preferences.Preferences;
 
   aboutToAppear(): void {
+    this.bridge.loginStatus = (origin: string, status: string, name: string) => {
+      if (!this.trustedPage() || origin !== this.origin || typeof name !== 'string' ||
+        !['owner', 'member', 'signedOut', 'offline'].includes(status)) return;
+      this.recordLogin(status, name.slice(0, 64));
+    };
+    this.loginScript = util.TextDecoder.create('utf-8').decodeToString(
+      this.context().resourceManager.getRawFileContentSync('harmony-login.js'));
     this.bridge.openDirectory = () => {
       if (this.pageVisible && this.trustedPage()) this.editHub();
     };
-    this.bridge.otaStatus = (origin: string, current: string, latest: string) => {
+    this.bridge.otaStatus = (origin: string, current: string, latest: string, currentLabel: string, latestLabel: string) => {
       if (origin !== this.origin || !this.trustedPage() || typeof latest !== 'string' ||
         typeof current !== 'string' || !/^[a-f0-9]{32}$/.test(current)) return;
-      const changed = this.latestOta !== latest.slice(0, 10);
-      this.ota = current.slice(0, 10);
-      this.latestOta = /^[a-f0-9]{32}$/.test(latest) ? latest.slice(0, 10) : '';
-      if (this.pageVisible && changed && this.latestOta && this.latestOta !== this.ota && !this.showAppUpdates) {
-        this.getUIContext().getPromptAction().showToast({ message: '有新版界面，可在应用设置中刷新 OTA' });
-      }
+      this.ota = current;
+      this.otaLabel = typeof currentLabel === 'string' && /^[1-9][0-9]{0,8}$/.test(currentLabel) ? currentLabel : '';
+      this.latestOtaLabel = typeof latestLabel === 'string' && /^[1-9][0-9]{0,8}$/.test(latestLabel) ? latestLabel : '';
+      this.latestOta = /^[a-f0-9]{32}$/.test(latest) ? latest : '';
     };
     try {
       this.otaScript = util.TextDecoder.create('utf-8').decodeToString(
@@ -158,6 +171,7 @@ struct Index {
   onPageShow(): void {
     this.pageVisible = true;
     this.appearanceChanged();
+    this.sendToPage('agenttether-ota-resume', 'null');
     this.checkAppUpdate(false);
   }
 
@@ -377,10 +391,14 @@ struct Index {
       }
       this.githubUpdate = release;
       this.availableVersion = release.versionName;
+      // A rolling beta also rebuilds the HAP for Hub-only and web-only changes.
+      // Let users download that artifact without interrupting startup.
+      const rebuild = release.beta && release.versionName === this.installedVersion;
       const label = release.beta ? '测试版' : '新版';
       const notice = release.unsigned ? '此 HAP 未签名，需在电脑上签名后安装。' : '下载后需使用匹配的签名和设备安装。';
-      this.updateStatus = `发现鸿蒙${label} v${release.versionName}（构建 ${release.versionCode}）。${notice}`;
-      if (!manual && this.pageVisible && this.promptedCode !== release.versionCode) this.showAppUpdates = true;
+      this.updateStatus = rebuild ? `App 版本未变，可按需下载同版本的测试包。${notice}` :
+        `发现鸿蒙${label} v${release.versionName}。${notice}`;
+      if (!manual && !rebuild && this.pageVisible && this.promptedCode !== release.versionCode) this.showAppUpdates = true;
       this.promptedCode = release.versionCode;
     } catch (_) {
       this.githubFailed(id, 0);
@@ -574,7 +592,22 @@ struct Index {
     }, 15000);
   }
 
+  private recordLogin(status: string, name: string): void {
+    if (!this.origin || !this.store) return;
+    const old = this.bookmarks.find((item: HubBookmark) => item.origin === this.origin);
+    const item: HubBookmark = old ?? { origin: this.origin, name: '', role: '' };
+    const next = checkedBookmark(item, status, name);
+    this.bookmarks = old ? this.bookmarks.map((h: HubBookmark) => h.origin === next.origin ? next : h) :
+      [...this.bookmarks, next];
+    this.store.putSync('hubBookmarks', JSON.stringify(this.bookmarks));
+    this.store.flush().catch(() => { this.error = '无法保存登录状态'; });
+    if (status !== 'offline') webview.WebCookieManager.saveCookieAsync().catch(() => {
+      this.error = '无法持久保存登录，请检查设备存储';
+    });
+  }
+
   private failLoading(message: string): void {
+    this.recordLogin('offline', '');
     this.stopLoading();
     this.error = message;
   }
@@ -635,6 +668,7 @@ struct Index {
 
   private async saveHubOrigin(origin: string): Promise<void> {
     if (!this.store) this.store = await preferences.getPreferences(this.context(), { name: 'agenttether' });
+    if (this.attached) await webview.WebCookieManager.saveCookieAsync();
     for (const address of [this.origin, origin]) {
       if (address && !this.bookmarks.some((h: HubBookmark) => h.origin === address)) {
         this.bookmarks = [...this.bookmarks, { origin: address, name: '', role: '' } as HubBookmark];
@@ -770,6 +804,8 @@ struct Index {
 
   private resetHubUpdate(): void {
     this.ota = '';
+    this.otaLabel = '';
+    this.latestOtaLabel = '';
     this.latestOta = '';
     if (this.channel === UpdateChannel.Internal) {
       this.cancelNextCheck();
@@ -785,28 +821,34 @@ struct Index {
 
   private async editHub(): Promise<void> {
     const controller = this.controller;
+    this.hubLine = { peer: '', title: '当前 Hub' };
     if (this.trustedPage()) {
       try {
         // Migrate the web menu on this origin only. Never give a Hub access to other sites' bookmarks.
         const raw = await controller.runJavaScript("localStorage.getItem('agenttether.hubs.v2') || '[]'");
         if (controller !== this.controller || !this.trustedPage()) return;
-        const items = readBookmarks(raw.startsWith('"') ? JSON.parse(raw) as string : raw);
+        const entries = raw.startsWith('"') ? JSON.parse(raw) as string : raw;
+        const items = readBookmarks(entries);
         const migration = 'importedHubs:' + this.origin;
         const imported = this.store?.getSync(migration, false) === true;
         for (const item of items) {
           if (!hubDestination(item.origin, this.origin)) continue;
           const found = this.bookmarks.find((h: HubBookmark) => h.origin === item.origin);
+          item.login = undefined;
           if (item.origin !== this.origin) {
             if (imported || found) continue;
             item.role = '';
           }
           if (!found) this.bookmarks = [...this.bookmarks, item];
           else {
-            found.role = item.role;
+            if (!found.login) found.role = item.role;
             if (!imported && !found.name) found.name = item.name;
           }
         }
         this.store?.putSync(migration, true);
+        const launcher = await controller.runJavaScript("localStorage.getItem('agenttether.hub-pair.v1') || 'null'");
+        if (controller !== this.controller || !this.trustedPage()) return;
+        this.hubLine = hubRouteLabel(this.origin, entries, launcher.startsWith('"') ? JSON.parse(launcher) as string : launcher);
       } catch (_) {}
     }
     if (controller !== this.controller) return;
@@ -822,7 +864,7 @@ struct Index {
   }
 
   private changeBookmark(item: HubBookmark, remove: boolean): void {
-    const changed: HubBookmark = { origin: item.origin, role: item.role, name: this.alias.trim() };
+    const changed: HubBookmark = { origin: item.origin, role: item.role, login: item.login, name: this.alias.trim() };
     this.bookmarks = remove ? this.bookmarks.filter((h: HubBookmark) => h.origin !== item.origin) :
       this.bookmarks.map((h: HubBookmark) => h.origin === item.origin ? changed : h);
     this.renaming = '';
@@ -840,41 +882,41 @@ struct Index {
     this.controller = new webview.WebviewController();
   }
 
+  private otaMessage(): string {
+    if (!this.ota) return '正在检测当前 Hub 的界面版本…';
+    if (!this.latestOta) return '暂时无法检查界面版本，联网后将自动重试';
+    if (this.latestOta === this.ota && (!this.latestOtaLabel || this.otaLabel === this.latestOtaLabel)) {
+      return '已是当前 Hub 最新版 · 自动更新';
+    }
+    return this.latestOtaLabel && this.latestOtaLabel !== this.otaLabel ?
+      '空闲时自动更新到 OTA ' + this.latestOtaLabel : '空闲时自动更新界面';
+  }
+
   @Builder
   appUpdatePanel() {
     Column({ space: 14 }) {
       Row() {
-        Text('应用版本与更新').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground).layoutWeight(1)
+        Text('App 版本与更新').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground).layoutWeight(1)
         Button('关闭', { type: ButtonType.Normal }).height(44).borderRadius(9)
           .backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
           .onClick(() => { this.showAppUpdates = false; })
       }.width('100%')
-      Row() {
-        Text('当前安装版本').fontSize(14).fontColor(this.palette().muted).layoutWeight(1)
-        Text(this.installedVersion ? `v${this.installedVersion} · #${this.installedCode}` : '未知')
-          .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
-      }.width('100%')
-      if (this.source) {
-        Row({ space: 8 }) {
-          Column({ space: 3 }) {
-            Text('界面 OTA · ' + (this.ota || '未知')).fontSize(15).fontColor(this.palette().foreground)
-            Text(!this.latestOta ? '未获取到最新版本' : this.latestOta === this.ota ? '已是当前 Hub 最新版' :
-              '可更新到 ' + this.latestOta).fontSize(12).fontColor(this.palette().muted)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Button('刷新界面').backgroundColor(this.palette().raised).fontColor(this.palette().foreground)
-            .onClick(() => {
-              AlertDialog.show({ title: '重新加载当前 Hub？', message: '未发送的内容可能丢失。',
-                primaryButton: { value: '取消', action: () => {} },
-                secondaryButton: { value: '刷新', action: () => {
-                  this.showAppUpdates = false;
-                  this.controller.refresh();
-                } }
-              });
-            })
+      Column({ space: 12 }) {
+        Row() {
+          Text('App 版本').fontSize(15).fontColor(this.palette().foreground).layoutWeight(1)
+          Text(this.installedVersion || '未知').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
         }.width('100%')
-      }
+        if (this.source) {
+          Row() {
+            Text('界面 OTA').fontSize(15).fontColor(this.palette().foreground).layoutWeight(1)
+            Text(this.otaLabel || (this.ota ? '旧版' : '检测中')).fontSize(17).fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().foreground)
+          }.width('100%')
+          Text(this.otaMessage()).fontSize(13).fontColor(this.palette().muted).width('100%')
+        }
+      }.width('100%').padding(14).borderRadius(12).backgroundColor(this.palette().raised)
       Column({ space: 4 }) {
-        Text('更新来源').fontSize(12).fontColor(this.palette().muted)
+        Text('App 更新来源').fontSize(12).fontColor(this.palette().muted)
         Text(this.channel === UpdateChannel.Gallery ? '华为应用市场' :
           this.channel === UpdateChannel.Internal ? this.origin : (this.repository ? 'GitHub · ' + this.repository : '未配置 GitHub')).fontSize(14).fontColor(this.palette().foreground).maxLines(2)
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -892,7 +934,7 @@ struct Index {
       Text(this.updateStatus || '正在检查更新…')
         .fontSize(14).fontColor(this.palette().foreground).width('100%').padding(12)
         .borderRadius(10).backgroundColor(this.palette().selected)
-      if (this.channel !== UpdateChannel.Local || this.repository) {
+      if (this.source || this.channel !== UpdateChannel.Local || this.repository) {
         Row({ space: 10 }) {
           Button(this.checkingAppUpdate ? '检查中…' : '检查更新', { type: ButtonType.Normal })
             .height(44).borderRadius(10).layoutWeight(1)
@@ -910,7 +952,7 @@ struct Index {
         }.width('100%')
       }
       if (this.source) {
-        Button('切换 Hub', { type: ButtonType.Normal }).width('100%').height(44).borderRadius(10)
+        Button('切换 Hub 地址', { type: ButtonType.Normal }).width('100%').height(44).borderRadius(10)
           .fontColor(this.palette().foreground).backgroundColor(this.palette().raised)
           .onClick(() => this.editHub())
       }
@@ -920,7 +962,7 @@ struct Index {
   build() {
     Column() {
       if (this.source) {
-        if (this.loading) {
+        if (this.loading && !this.ota) {
           Text('正在连接 Hub…').fontColor(this.palette().foreground).padding({ left: 12, right: 12, bottom: 6 })
         }
         if (this.error) {
@@ -928,7 +970,7 @@ struct Index {
             Text(this.error).fontColor(this.palette().danger)
             Row({ space: 10 }) {
               Button('重试').backgroundColor(this.palette().accent).fontColor(this.palette().accentInk).onClick(() => this.retryHub())
-              Button('切换 Hub').backgroundColor(this.palette().raised).fontColor(this.palette().foreground).onClick(() => this.editHub())
+              Button('Hub 列表').backgroundColor(this.palette().raised).fontColor(this.palette().foreground).onClick(() => this.editHub())
             }
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 8 })
         }
@@ -938,14 +980,18 @@ struct Index {
       } else {
         Scroll() {
           Column({ space: 14 }) {
-            Text(this.bookmarks.length ? '我的 Hub' : 'AgentTether').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
-            if (this.installedVersion) Text(`App v${this.installedVersion}`).fontSize(13).fontColor(this.palette().muted)
-            ForEach(this.bookmarks, (item: HubBookmark) => {
+            Text(this.bookmarks.length ? '切换到其他 Hub' : 'AgentTether').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
+            if (this.bookmarks.length) {
+              Text(this.hubLine.peer ? '每个 Hub 有各自的电脑和会话。要切换主备线路，请返回设置。' : '每个 Hub 有各自的电脑和会话。')
+                .fontSize(14).fontColor(this.palette().muted)
+            }
+            if (this.installedVersion) Text(`App ${this.installedVersion}`).fontSize(13).fontColor(this.palette().muted)
+            ForEach(this.bookmarks.filter((item: HubBookmark) => item.origin !== this.hubLine.peer), (item: HubBookmark) => {
               Column({ space: 8 }) {
                 Text(item.name || item.origin.slice(8)).fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().foreground)
                 Text(item.origin).fontSize(13).fontColor(this.palette().muted)
-                Text((item.origin === this.origin ? '当前 · ' : '') +
-                  (item.role === '所有者' ? item.role : item.role ? '共享 · ' + item.role : '已保存 · 登录状态待确认'))
+                Text((item.origin === this.origin ? this.hubLine.title + ' · ' : '其他 Hub · ') +
+                  loginLabel(item))
                   .fontSize(13).fontColor(this.palette().muted)
                 if (this.renaming === item.origin) {
                   TextInput({ text: this.alias, placeholder: '显示名称' }).maxLength(64)
@@ -953,7 +999,7 @@ struct Index {
                   Button('保存').onClick(() => this.changeBookmark(item, false))
                 } else {
                   Row({ space: 8 }) {
-                    Button(item.origin === this.origin ? '返回' : '切换').backgroundColor(this.palette().accent)
+                    Button(item.origin === this.origin ? '返回' : '进入此 Hub').backgroundColor(this.palette().accent)
                       .fontColor(this.palette().accentInk).onClick(() => {
                         this.draft = item.origin;
                         this.openAddress();
@@ -996,16 +1042,17 @@ struct Index {
       .forceDarkAccess(false)
       .javaScriptAccess(true)
       .domStorageAccess(true)
+      .cacheMode(CacheMode.Online)
       .fileAccess(false)
       .mixedMode(MixedMode.None)
       .multiWindowAccess(false)
       .javaScriptProxy({ object: this.bridge, name: 'AgentTetherHarmony',
-        methodList: ['requestNotifications', 'startDictation', 'finishDictation', 'cancelDictation', 'receiveAppUpdate', 'setAppearance', 'openAppSettings', 'switchPairedHub', 'openHubDirectory', 'reportOta'],
+        methodList: ['requestNotifications', 'startDictation', 'finishDictation', 'cancelDictation', 'receiveAppUpdate', 'setAppearance', 'openAppSettings', 'switchPairedHub', 'openHubDirectory', 'reportOtaVersion', 'reportLogin'],
         controller: this.controller, permission: this.bridgePermission() })
       .javaScriptOnDocumentStart([{ script: 'window.AgentTetherShellAppearance = ' +
         shellAppearance(this.appearance, this.systemDark) + ';\n' +
-        'window.AgentTetherHarmonyVersion = ' + JSON.stringify('v' + this.installedVersion + ' #' + this.installedCode) +
-        ';\n' + this.speechScript + '\n' + this.otaScript, scriptRules: [this.origin] }])
+        'window.AgentTetherHarmonyVersion = ' + JSON.stringify(this.installedVersion) +
+        ';\n' + this.speechScript + '\n' + this.otaScript + '\n' + this.loginScript, scriptRules: [this.origin] }])
       .onControllerAttached(() => { this.attached = true; })
       .onLoadIntercept((event) => {
         if (!event) return true;

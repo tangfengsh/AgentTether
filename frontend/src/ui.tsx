@@ -1,5 +1,5 @@
 import React, { type ReactNode } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { label, useLanguage } from "./i18n";
 
@@ -97,21 +97,23 @@ export function Empty({ text }: { text: string }) {
   return <Text style={[common.muted, styles.empty]}>{text}</Text>;
 }
 
-export function Dialog({ title, close, closeLabel, bodyKey, footer, bottom, maxWidth, children }: {
-  title: string; close: () => void; closeLabel?: string; bodyKey?: string; footer?: ReactNode; children: ReactNode;
-  bottom?: boolean; maxWidth?: number;
+export function Dialog({ title, close, closeLabel, headerActions, bodyKey, bodyHeight, toolbar, footer, bottom, maxWidth, panelStyle, children }: {
+  title: string; close: () => void; closeLabel?: string; bodyKey?: string; toolbar?: ReactNode; footer?: ReactNode; children: ReactNode;
+  bottom?: boolean; maxWidth?: number; bodyHeight?: number; headerActions?: ReactNode; panelStyle?: StyleProp<ViewStyle>;
 }) {
   useLanguage();
   return (
     <Modal animationType="fade" transparent visible onRequestClose={close}>
       <SafeAreaView style={[styles.overlay, bottom && styles.sheetOverlay]}>
         <KeyboardAvoidingView style={[styles.dialogBounds, bottom && styles.sheetBounds]} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-        <View accessibilityViewIsModal style={[styles.dialog, maxWidth !== undefined && { maxWidth }]}>
+        <View accessibilityViewIsModal style={[styles.dialog, maxWidth !== undefined && { maxWidth }, panelStyle]}>
           <View style={[common.row, { justifyContent: "space-between" }]}>
             <Text accessibilityRole="header" style={common.section}>{title}</Text>
-            <Action label={closeLabel ?? label("关闭")} kind="quiet" onPress={close} />
+            {headerActions ?? <Action label={closeLabel ?? label("关闭")} kind="quiet" onPress={close} />}
           </View>
-          <ScrollView key={bodyKey} style={styles.dialogBody} contentContainerStyle={common.block} keyboardShouldPersistTaps="handled">
+          {toolbar}
+          <ScrollView key={bodyKey} style={[styles.dialogBody, bodyHeight !== undefined && { height: bodyHeight }]}
+            contentContainerStyle={common.block} keyboardShouldPersistTaps="handled">
             {children}
           </ScrollView>
           {footer}

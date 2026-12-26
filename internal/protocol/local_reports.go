@@ -20,8 +20,13 @@ const (
 	reportFileHost      = "file.report.invalid"
 )
 
+// ProjectOnlyMessageFile is a relative entry by design. Older session-file
+// Workers still check sensitive paths but never enable their absolute linked-
+// document exception. The actual requested path remains in URL.
+const ProjectOnlyMessageFile = "http://file.report.invalid/relative/project-only"
+
 type LocalReportRead struct {
-	// MessageFile is the original verified link, unchanged for nested assets.
+	// MessageFile is the verified link or ProjectOnlyMessageFile.
 	MessageFile string           `json:"messageFile,omitempty"`
 	ID          string           `json:"id"`
 	URL         string           `json:"url"`

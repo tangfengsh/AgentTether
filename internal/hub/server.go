@@ -446,7 +446,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 		delete(s.workerSeen, auth.DeviceID)
 		s.workerConnections[auth.DeviceID] = connection
 		s.workerLocalReports[auth.DeviceID] = reportCapabilities{
-			shared: auth.LocalReports, fromMessage: auth.MessageReports, lan: auth.LANReports, sessionFiles: auth.SessionFiles,
+			shared: auth.LocalReports, fromMessage: auth.MessageReports, lan: auth.LANReports, sessionFiles: auth.SessionFiles, memberCheckoutFiles: auth.MemberCheckoutFiles,
 		}
 		s.workerSessionDiffs[auth.DeviceID] = auth.SessionDiffs
 		delete(s.codexServices, auth.DeviceID)
@@ -501,6 +501,8 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, connection stri
 			heartbeat.WorkflowTasks = ready.WorkflowTasks
 			heartbeat.TeamWorkflows = ready.TeamWorkflows
 			heartbeat.SharedTurns = auth.SharedTurns
+			heartbeat.SharedStages = auth.SharedStages
+			heartbeat.BotDispatch = auth.BotDispatch
 			heartbeat.SharedTasks = auth.SharedTasks && (s.cluster == nil || s.sharingPrimary())
 			heartbeat.TaskModels = auth.TaskModels
 			response, err = s.syncTasks(r.Context(), auth.DeviceID, conn, heartbeat)
@@ -610,6 +612,13 @@ func (s *Server) authenticate(ctx context.Context, msg protocol.Message, nonce s
 		workflowCapability = "INSERT OR IGNORE INTO device_workflow_tasks(device_id) VALUES(?)"
 	}
 	if _, err := tx.ExecContext(ctx, workflowCapability, msg.DeviceID); err != nil {
+		return err
+	}
+	botCapability := "DELETE FROM device_bot_dispatch WHERE device_id=?"
+	if msg.BotDispatch && msg.WorkflowTasks {
+		botCapability = "INSERT OR IGNORE INTO device_bot_dispatch(device_id) VALUES(?)"
+	}
+	if _, err := tx.ExecContext(ctx, botCapability, msg.DeviceID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO device_worker_versions(device_id,version) VALUES(?,?)

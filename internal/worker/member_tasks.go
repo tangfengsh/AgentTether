@@ -281,6 +281,28 @@ func taskSkills(config string, cfg Config, ws sharedWorkspace) error {
 				sources[k[1]] = path
 			}
 		}
+		// Codex also discovers individual skills in the local AgentTether
+		// view. Do not copy the view wholesale, enumerate unrelated folders,
+		// or treat this Worker's Hub-managed installs as local grants.
+		if agent == protocol.AgentCodex {
+			for _, folder := range []string{"agenttether", "agenttether-shared"} {
+				view := filepath.Join(agentSkillCatalog(home, agent), folder)
+				entries, _ := os.ReadDir(view)
+				for _, entry := range entries {
+					name := entry.Name()
+					if !protocol.ValidSkillName(name) || sources[name] != "" || !p.AllSkills && !slices.Contains(p.Skills, name) {
+						continue
+					}
+					if slices.ContainsFunc(base.Bindings, func(b protocol.SkillBinding) bool { return b.Agent == agent && b.Name == name }) {
+						continue
+					}
+					path := filepath.Join(view, name)
+					if hasSkillManifest(path) && !sameSkillLink(path, l.Links[path]) {
+						sources[name] = path
+					}
+				}
+			}
+		}
 	}
 	if p.HubSkills {
 		for _, b := range base.Bindings {
@@ -397,12 +419,13 @@ func (w *taskWorker) executeShared(ctx context.Context, cfg Config, root string,
 		return
 	}
 	if job.Shared.ReuseAgent {
-		auth, err := sharedAgentAuth(cfg, ws)
+		auth, login, err := sharedAgentAuth(cfg, ws)
 		if err != nil {
 			fail(errors.New("无法加载授权的 Agent 配置"))
 			return
 		}
 		env = append(env, auth...)
+		session.login = login
 	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -422,25 +445,66 @@ func (w *taskWorker) executeShared(ctx context.Context, cfg Config, root string,
 		}
 	}()
 	var end protocol.Event
-	forward := func(e protocol.Event) {
-		switch e.Kind {
-		case "completed", "failed", "stopped":
-			end = e
-		default:
-			emit(e)
-			if e.Kind == "running" && job.Agent == protocol.AgentCodex && job.Shared.Turn == 0 {
-				emit(protocol.Event{Kind: "user_message", Text: job.Prompt})
+	if job.Bot != nil {
+		end = w.executeBot(run, cfg, ws.checkout, ws.home, job, env, session, controls, emit)
+	} else {
+		// Queued work from older clients can still finish with its original plan.
+		stages := job.Shared.Stages
+		original := job
+		if len(stages) == 0 {
+			stages = []protocol.SharedStage{{}}
+		}
+		for i, stage := range stages {
+			job = original
+			end = protocol.Event{}
+			var title string
+			if len(job.Shared.Stages) > 0 {
+				if _, err := ws.authorize(run, "check"); err != nil {
+					fail(err)
+					return
+				}
+				title = fmt.Sprintf("阶段 %d/%d · %s", i+1, len(stages), stage.Name)
+
+				job.Prompt = original.Prompt + "\n[" + title + "]\n" + stage.Instructions
+				if stage.Model != "" {
+					job.Model, job.ReasoningEffort = stage.Model, stage.ReasoningEffort
+				}
+			}
+			forward := func(e protocol.Event) {
+				switch e.Kind {
+				case "completed", "failed", "stopped":
+					end = e
+				default:
+					if title != "" && e.Kind == "user_message" && e.Text == job.Prompt {
+						return
+					}
+					if title != "" && e.Kind == "running" {
+						if i == 0 {
+							emit(e)
+							emit(protocol.Event{Kind: "user_message", Text: original.Prompt})
+						}
+						emit(protocol.Event{Kind: "output", Text: "\n\n### " + title + "\n\n"})
+						return
+					}
+					emit(e)
+					if e.Kind == "running" && job.Agent == protocol.AgentCodex && job.Shared.Turn == 0 {
+						emit(protocol.Event{Kind: "user_message", Text: original.Prompt})
+					}
+				}
+			}
+			switch job.Agent {
+			case protocol.AgentCodex:
+				codex.Run(run, codex.Options{Binary: cfg.CodexBinary, Root: ws.checkout, Task: job, Env: env, LocalLogin: session.login, ResumeThread: session.thread, SaveThread: session.save}, controls, forward)
+			case protocol.AgentClaudeCode:
+				end.Kind, end.Text = runClaudeWithEnv(run, claudeBinary(), ws.checkout, job.Prompt, job.Model, controls, forward, nil, env, session)
+			default:
+				fail(errors.New("未知 Agent"))
+				return
+			}
+			if end.Kind != "completed" || session.thread == "" {
+				break
 			}
 		}
-	}
-	switch job.Agent {
-	case protocol.AgentCodex:
-		codex.Run(run, codex.Options{Binary: cfg.CodexBinary, Root: ws.checkout, Task: job, Env: env, ResumeThread: session.thread, SaveThread: session.save}, controls, forward)
-	case protocol.AgentClaudeCode:
-		end.Kind, end.Text = runClaudeWithEnv(run, claudeBinary(), ws.checkout, job.Prompt, job.Model, controls, forward, nil, env, session)
-	default:
-		fail(errors.New("未知 Agent"))
-		return
 	}
 	if err := ws.cleanHome(); err != nil {
 		fail(errors.New("无法清理临时 Agent 配置"))
@@ -464,7 +528,10 @@ func (w *taskWorker) executeShared(ctx context.Context, cfg Config, root string,
 
 // Copy only approved provider settings. Do not transfer OAuth refresh tokens,
 // hooks, MCP servers, permissions or transcripts into the shared HOME.
-func sharedAgentAuth(cfg Config, ws sharedWorkspace) ([]string, error) {
+func sharedAgentAuth(cfg Config, ws sharedWorkspace) ([]string, *codex.LocalLogin, error) {
+	if ws.job.Shared == nil || !ws.job.Shared.ReuseAgent {
+		return nil, nil, nil
+	}
 	read := func(path string, v any) error {
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -480,36 +547,44 @@ func sharedAgentAuth(cfg Config, ws sharedWorkspace) ([]string, error) {
 		return json.Unmarshal(data, v)
 	}
 	if ws.job.Agent == protocol.AgentCodex {
+		home, err := codexHome(cfg.CodexHome)
+		if err != nil {
+			return nil, nil, err
+		}
 		key := os.Getenv("OPENAI_API_KEY")
 		if key == "" {
-			home, err := codexHome(cfg.CodexHome)
-			if err != nil {
-				return nil, err
-			}
 			var auth struct {
 				Key string `json:"OPENAI_API_KEY"`
 			}
 			if err = read(filepath.Join(home, "auth.json"), &auth); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			key = auth.Key
 		}
-		if key == "" {
-			return nil, nil
-		}
 		root := filepath.Join(ws.home, ".codex")
 		if err := os.MkdirAll(root, 0700); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if dir, err := os.Lstat(root); err != nil || !dir.IsDir() {
+			return nil, nil, errors.New("invalid task configuration directory")
+		}
+		if key == "" {
+			// Ask the local CLI after the Hub revalidates this exact task
+			// and turn. Each nested Bot and token refresh checks again.
+			return nil, &codex.LocalLogin{Home: home, Authorize: func(ctx context.Context) error {
+				_, err := ws.authorize(ctx, "codex-login")
+				return err
+			}}, nil
 		}
 		body, _ := json.Marshal(map[string]string{"OPENAI_API_KEY": key})
-		return nil, os.WriteFile(filepath.Join(root, "auth.json"), body, 0600)
+		return nil, nil, os.WriteFile(filepath.Join(root, "auth.json"), body, 0600)
 	}
 	if ws.job.Agent != protocol.AgentClaudeCode {
-		return nil, nil
+		return nil, nil, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if !filepath.IsAbs(dir) {
@@ -517,7 +592,7 @@ func sharedAgentAuth(cfg Config, ws sharedWorkspace) ([]string, error) {
 	}
 	var settings struct{ Env map[string]any }
 	if err = read(filepath.Join(dir, "settings.json"), &settings); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var env []string
 	for _, key := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"} {
@@ -529,5 +604,5 @@ func sharedAgentAuth(cfg Config, ws sharedWorkspace) ([]string, error) {
 			env = append(env, key+"="+v)
 		}
 	}
-	return env, nil
+	return env, nil, nil
 }

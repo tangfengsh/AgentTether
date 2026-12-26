@@ -17,7 +17,7 @@ type message struct {
 	ID     json.RawMessage
 	Method string
 	Params json.RawMessage
-	Result struct{ Decision string }
+	Result struct{ Decision, AccessToken, ChatGPTAccountID string }
 }
 
 func main() {
@@ -58,6 +58,8 @@ func main() {
 		Ephemeral       bool
 	}
 	resumed := false
+	var experimental, loggedIn, refreshed bool
+	var pendingThread json.RawMessage
 	for input.Scan() {
 		var m message
 		if json.Unmarshal(input.Bytes(), &m) != nil {
@@ -65,7 +67,39 @@ func main() {
 		}
 		switch m.Method {
 		case "initialize":
+			var init struct {
+				Capabilities struct{ ExperimentalAPI bool }
+			}
+			_ = json.Unmarshal(m.Params, &init)
+			experimental = init.Capabilities.ExperimentalAPI
 			response(m.ID, map[string]any{})
+		case "account/read", "getAuthStatus":
+			if !experimental || os.Getenv("AT_TEST_LOCAL_LOGIN") != "host" || os.Getenv("AGENTTETHER_BOT_CHANNEL") != "" {
+				os.Exit(50)
+			}
+			if m.Method == "account/read" {
+				response(m.ID, map[string]any{"account": map[string]string{"type": "chatgpt", "planType": "plus"}, "userId": "fixture-user", "workspaceRouting": map[string]string{"chatgptAccountId": "fixture-account"}})
+			} else {
+				var q struct{ IncludeToken, RefreshToken bool }
+				if json.Unmarshal(m.Params, &q) != nil || !q.IncludeToken {
+					os.Exit(51)
+				}
+				key := "fixture-access-only"
+				if q.RefreshToken {
+					key = "fixture-access-renewed"
+				}
+				response(m.ID, map[string]string{"authMethod": "chatgpt", "authToken": key})
+			}
+		case "account/login/start":
+			var q struct{ Type, AccessToken, ChatGPTAccountID string }
+			if !experimental || json.Unmarshal(m.Params, &q) != nil || q.Type != "chatgptAuthTokens" || q.ChatGPTAccountID != "fixture-account" || q.AccessToken != "fixture-access-only" || os.Getenv("AT_TEST_LOCAL_LOGIN") != "" {
+				os.Exit(52)
+			}
+			if _, err := os.Stat(filepath.Join(os.Getenv("CODEX_HOME"), "auth.json")); !os.IsNotExist(err) {
+				os.Exit(53)
+			}
+			loggedIn = true
+			response(m.ID, map[string]string{"type": q.Type})
 		case "model/list":
 			response(m.ID, map[string]any{"data": []any{map[string]any{"model": "fixture", "displayName": "Fixture", "isDefault": true, "defaultReasoningEffort": "high", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "high"}}}}})
 		case "thread/start", "thread/resume":
@@ -77,6 +111,11 @@ func main() {
 					os.Exit(21)
 				}
 			}
+			if loggedIn {
+				pendingThread = m.ID
+				send(map[string]any{"id": 883, "method": "account/chatgptAuthTokens/refresh", "params": map[string]string{"reason": "unauthorized", "previousAccountId": "fixture-account"}})
+				continue
+			}
 			response(m.ID, map[string]any{"thread": map[string]string{"id": "test-thread"}})
 		case "turn/start":
 			var p struct {
@@ -86,6 +125,7 @@ func main() {
 				SandboxPolicy  struct {
 					Type          string
 					NetworkAccess bool
+					WritableRoots []string
 				}
 			}
 			_ = json.Unmarshal(m.Params, &p)
@@ -94,7 +134,128 @@ func main() {
 			if !sameRoot || p.ApprovalPolicy != "on-request" || p.SandboxPolicy.Type != "workspaceWrite" || p.SandboxPolicy.NetworkAccess {
 				os.Exit(2)
 			}
-			if len(p.Input) == 1 && p.Input[0].Text == "Edit shared checkout fixture" {
+			if len(p.Input) == 1 && strings.Contains(p.Input[0].Text, "dispatch-fixture-") {
+				response(m.ID, map[string]any{"turn": turn("inProgress")})
+				output := func(text string) {
+					event("item/agentMessage/delta", map[string]any{"turnId": "test-turn", "delta": text})
+				}
+				text := p.Input[0].Text
+				if strings.Contains(text, "-login") != loggedIn || loggedIn != refreshed || strings.Contains(text, "fixture-access-") || strings.Contains(strings.Join(os.Environ(), "\n"), "fixture-access-") {
+					os.Exit(54)
+				}
+				channel := os.Getenv("AGENTTETHER_BOT_CHANNEL")
+				if channel != "" && (len(p.SandboxPolicy.WritableRoots) != 2 || p.SandboxPolicy.WritableRoots[1] != channel || !strings.Contains(text, channel)) {
+					os.Exit(31)
+				}
+				// The integration test builds the real Worker CLI beside this executable.
+				request := func(role, task string) (string, error) {
+					self, _ := os.Executable()
+					cli := filepath.Join(filepath.Dir(self), "agenttether-worker")
+					if runtime.GOOS == "windows" {
+						cli += ".exe"
+					}
+					response, err := exec.Command(cli, "bot-request", "--role", role, "--prompt", task).CombinedOutput()
+					return strings.TrimSpace(string(response)), err
+				}
+				switch {
+				case strings.HasPrefix(text, "dispatch-fixture-plain"):
+					if strings.Contains(text, "[Role]") || channel != "" {
+						os.Exit(55)
+					}
+					output("ordinary dispatch completed")
+				case strings.Contains(text, "dispatch-fixture-private"):
+					if channel != "" || !strings.Contains(text, "[Role] developer rubric") {
+						os.Exit(33)
+					}
+					output("no handoff available")
+				case strings.Contains(text, "dispatch-fixture-parent"):
+					if !resumed && !thread.Ephemeral && filepath.Base(root) == "checkout" {
+						dir := filepath.Join(os.Getenv("CODEX_HOME"), "sessions")
+						if os.MkdirAll(dir, 0700) != nil || os.WriteFile(filepath.Join(dir, "fixture"), []byte("original"), 0600) != nil {
+							os.Exit(42)
+						}
+					}
+					if strings.Contains(text, "dispatch-fixture-parent-resume") && !resumed {
+						os.Exit(43)
+					}
+					if !strings.Contains(text, "[Role] developer rubric") || !strings.Contains(text, "[Memory] saved instructions") || channel == "" {
+						os.Exit(34)
+					}
+					if os.WriteFile("handoff.txt", []byte("draft change"), 0600) != nil {
+						os.Exit(35)
+					}
+					child := "dispatch-fixture-child"
+					if loggedIn {
+						child += "-login"
+					}
+					reply, err := request("review", child)
+					if err != nil {
+						output("request denied: " + reply)
+					} else {
+						output("received: " + reply)
+					}
+				case strings.Contains(text, "dispatch-fixture-child") && strings.Contains(text, "[Role] test rubric"):
+					output("verified by tester")
+				case strings.Contains(text, "dispatch-fixture-child"):
+					data, err := os.ReadFile("handoff.txt")
+					if err != nil || string(data) != "draft change" || !thread.Ephemeral || !strings.Contains(text, "[Role] review rubric") || strings.Contains(text, "saved instructions") {
+						os.Exit(36)
+					}
+					home, _ := os.UserHomeDir()
+					manifest := func(name string) string { return filepath.Join(home, ".agents", "skills", name, "SKILL.md") }
+					if strings.Contains(text, "[Skills] allowed") {
+						name := "allowed"
+						if filepath.Base(root) != "checkout" {
+							name = filepath.Join("agenttether", name)
+						}
+						if _, err = os.Stat(manifest(name)); err != nil {
+							os.Exit(37)
+						}
+					}
+					if filepath.Base(root) == "checkout" {
+						if _, err = os.Stat(manifest("private")); !os.IsNotExist(err) {
+							os.Exit(38)
+						}
+					}
+					reply, err := request("develop", "dispatch-fixture-parent")
+					if err == nil || !strings.Contains(reply, "循环交接") {
+						output("missing loop protection: " + reply)
+					} else {
+						output("reviewed draft in checkout")
+					}
+				case strings.Contains(text, "dispatch-fixture-auto"):
+					if !strings.Contains(text, "[Role] review rubric") {
+						os.Exit(39)
+					}
+					output("review completed")
+				case strings.Contains(text, "dispatch-fixture-unmatched"):
+					if strings.Contains(text, "[Role]") || channel == "" {
+						os.Exit(40)
+					}
+					output("continued with local agent")
+				default:
+					os.Exit(41)
+				}
+				event("turn/completed", map[string]any{"turn": turn("completed")})
+				continue
+			}
+			if len(p.Input) == 1 && strings.HasPrefix(p.Input[0].Text, "Edit shared checkout fixture\n[阶段 2/2") {
+				if !resumed || !strings.Contains(p.Input[0].Text, "Review correctness") {
+					os.Exit(24)
+				}
+				if data, err := os.ReadFile("shared.txt"); err != nil || string(data) != "done" {
+					os.Exit(25)
+				}
+				response(m.ID, map[string]any{"turn": turn("inProgress")})
+				event("item/agentMessage/delta", map[string]any{"turnId": "test-turn", "delta": "reviewed shared checkout"})
+				event("turn/completed", map[string]any{"turn": turn("completed")})
+				continue
+			}
+			if len(p.Input) == 1 && strings.HasPrefix(p.Input[0].Text, "Edit shared checkout fixture") {
+				// A plain dispatch has no bot instructions. Only staged runs supply them.
+				if p.Input[0].Text != "Edit shared checkout fixture" && !strings.Contains(p.Input[0].Text, "Check the member fixture.") {
+					os.Exit(26)
+				}
 				dir := filepath.Join(os.Getenv("CODEX_HOME"), "sessions")
 				if thread.Ephemeral || os.MkdirAll(dir, 0700) != nil || os.WriteFile(filepath.Join(dir, "fixture"), []byte("original"), 0600) != nil {
 					os.Exit(22)
@@ -103,6 +264,7 @@ func main() {
 					os.Exit(17)
 				}
 				response(m.ID, map[string]any{"turn": turn("inProgress")})
+				event("item/agentMessage/delta", map[string]any{"turnId": "test-turn", "delta": "[base](./base.txt)"})
 				event("turn/completed", map[string]any{"turn": turn("completed")})
 				continue
 			}
@@ -216,6 +378,12 @@ func main() {
 			event("turn/completed", map[string]any{"turn": turn("interrupted")})
 		case "":
 			switch string(m.ID) {
+			case "883":
+				if m.Result.ChatGPTAccountID != "fixture-account" || m.Result.AccessToken != "fixture-access-renewed" {
+					os.Exit(56)
+				}
+				refreshed = true
+				response(pendingThread, map[string]any{"thread": map[string]string{"id": "test-thread"}})
 			case "101":
 				event("serverRequest/resolved", map[string]any{"requestId": 101})
 				event("item/agentMessage/delta", map[string]any{"turnId": "test-turn", "delta": "first approval " + m.Result.Decision})

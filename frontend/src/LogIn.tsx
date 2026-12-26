@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
-import { label } from "./i18n";
+import { label, t } from "./i18n";
 
 import { apiFor } from "./api";
 import type { PairLink } from "./links";
 import { LanguageSelector } from "./LanguageSelector";
-import { windowsDesktop } from "./platform";
+import { harmonySettings, windowsDesktop } from "./platform";
 import ScanPanel from "./ScanPanel";
 import { Action, Chip, colors, common, Field, Notice } from "./ui";
 
@@ -25,6 +25,8 @@ export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, o
   const [scan, setScan] = useState(false);
   const [password, setPassword] = useState(false);
   const desktop = windowsDesktop && Platform.OS === "web";
+  const settings = harmonySettings();
+  const directory = Platform.OS === "web" && window.AgentTetherHarmony?.openHubDirectory;
   const code = pending?.code ?? pendingWeb;
   const origin = pending?.origin ?? (Platform.OS === "web" ? window.location.origin : "");
   const [recipient, setRecipient] = useState<{ code: string; origin: string; name?: string }>();
@@ -77,7 +79,12 @@ export default function LogIn({ pending, pendingWeb, mobileWeb, onURL, onPair, o
             </View>
           </> : mobileWeb ? <>
             <Text accessibilityRole="header" style={common.section}>{label("扫码登录")}</Text>
+            {(directory || settings) && <Text selectable style={common.code}>{origin}</Text>}
             <Text style={common.muted}>{label("在 Hub 管理端选择「设置 → 连接手机 → 外网手机浏览器」，生成二维码后用手机相机扫码。")}</Text>
+            {(directory || settings) && <View style={common.row}>
+              {!!directory && <Action label={label("切换 Hub")} onPress={() => window.AgentTetherHarmony?.openHubDirectory?.()} />}
+              {settings && <Action label={t(directory ? "appVersion" : "appSettings")} onPress={settings} />}
+            </View>}
           </> : Platform.OS === "web" ? <>
             <Text accessibilityRole="header" style={common.section}>{label("登录控制台")}</Text>
             <Field label={label("Hub 密码或管理员令牌")} value={secret} onChangeText={setSecret}

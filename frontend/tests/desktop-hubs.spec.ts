@@ -24,7 +24,8 @@ test("Windows Hub selector shows local aliases and sends only bookmark metadata"
       ]));
       window.dispatchEvent(new Event("agenttether-hubs-changed"));
     }, { name, role });
-    const trigger = page.getByRole("button", {name:"切换 Hub"});
+    const trigger = page.getByRole("button", {name:"切换到其他 Hub"});
+    await expect(trigger).toHaveAttribute("title", /当前 Hub.*[\s\S]*切换到其他 Hub/);
     await expect(trigger).toContainText(name);
     await page.reload();
     await expect(trigger).toContainText(name);

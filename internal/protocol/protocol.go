@@ -80,6 +80,7 @@ type Device struct {
 	WorkerVersion  string                   `json:"workerVersion,omitempty"`
 	WorkerArch     string                   `json:"workerArch,omitempty"`
 	WorkflowTasks  bool                     `json:"workflowTasks,omitempty"`
+	BotDispatch    bool                     `json:"botDispatch,omitempty"`
 	CodexRuntime   *CodexRuntime            `json:"codexRuntime,omitempty"`
 	WorkerReleases []PublishedWorkerVersion `json:"workerReleases,omitempty"`
 	LastSeen       int64                    `json:"lastSeen,omitempty"`
@@ -134,6 +135,7 @@ type Message struct {
 	LocalReports          bool                `json:"localReports,omitempty"`
 	MessageReports        bool                `json:"messageReports,omitempty"`
 	LANReports            bool                `json:"lanReports,omitempty"`
+	MemberCheckoutFiles   bool                `json:"memberCheckoutFiles,omitempty"`
 	SessionFiles          bool                `json:"sessionFiles,omitempty"`
 	LocalReportSlots      int                 `json:"localReportSlots,omitempty"`
 	ReadLocalReports      []LocalReportRead   `json:"readLocalReports,omitempty"`
@@ -155,10 +157,13 @@ type Message struct {
 	RestoreReplyIDs       []string            `json:"restoreReplyIds,omitempty"`
 	DrainForUpdate        bool                `json:"drainForUpdate,omitempty"`
 	Reply                 *SessionReply       `json:"reply,omitempty"`
+	SharedStages          bool                `json:"sharedStages,omitempty"`
+	BotDispatch           bool                `json:"botDispatch,omitempty"`
 	SharedTurns           bool                `json:"sharedTurns,omitempty"`
 	SharedTasks           bool                `json:"sharedTasks,omitempty"`
 	TaskModels            bool                `json:"taskModels,omitempty"`
 	TeamWorkflows         bool                `json:"teamWorkflows,omitempty"`
+	DeferClaudeModels     bool                `json:"deferClaudeModels,omitempty"`
 	ClaudeModels          *[]CodexModel       `json:"claudeModels,omitempty"`
 	CodexModels           *[]CodexModel       `json:"codexModels,omitempty"`
 	ReplyEfforts          bool                `json:"replyEfforts,omitempty"`

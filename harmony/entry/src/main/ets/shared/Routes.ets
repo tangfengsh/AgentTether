@@ -105,6 +105,33 @@ export interface HubBookmark {
   origin: string;
   name: string;
   role: string;
+  login?: string;
+}
+
+export interface HubRouteLabel {
+  peer: string;
+  title: string;
+}
+
+interface WebBookmark {
+  origin: string;
+  pair?: string;
+}
+
+// A display hint only. The cached launcher can outlive an unpair, so require
+// the current login's directory entry to agree. Never use this for navigation.
+export function hubRouteLabel(current: string, entries: string, launcher: string): HubRouteLabel {
+  const single: HubRouteLabel = { peer: '', title: '当前 Hub' };
+  try {
+    const pair = JSON.parse(launcher) as HubPairStatus;
+    if (!pair || typeof pair.id !== 'string' || !secret.test(pair.id) || !pair.home || !pair.office ||
+      hubOrigin(pair.home) !== pair.home || hubOrigin(pair.office) !== pair.office || pair.home === pair.office) return single;
+    const saved = JSON.parse(entries) as WebBookmark[];
+    if (!Array.isArray(saved) || !saved.some((item: WebBookmark) => item && item.origin === current && item.pair === pair.id)) return single;
+    if (pair.node === 'home' && pair.home === current) return { peer: pair.office, title: '当前 Hub · 主线路' };
+    if (pair.node === 'office' && pair.office === current) return { peer: pair.home, title: '当前 Hub · 备用线路' };
+  } catch (_) {}
+  return single;
 }
 
 // Only retain display data. Cookies, pairing secrets and reply scopes belong to the site.
@@ -118,7 +145,11 @@ export function readBookmarks(raw: string): HubBookmark[] {
         result.some((h: HubBookmark) => h.origin === item.origin)) continue;
       const name = typeof item.name === 'string' ? item.name.trim().slice(0, 64) : '';
       const role = typeof item.role === 'string' ? item.role.trim().slice(0, 64) : '';
-      result.push({ origin: item.origin, name, role });
+      const bookmark: HubBookmark = { origin: item.origin, name, role };
+      if (item.login && ['owner', 'member', 'signedOut', 'expired', 'offline'].includes(item.login)) {
+        bookmark.login = item.login;
+      }
+      result.push(bookmark);
     }
   } catch (_) {}
   return result;
@@ -132,4 +163,19 @@ export function hubDestination(value: string, current: string): PairLink | null 
   if (current && current !== link.origin &&
     url.URL.parseURL(current).hostname === url.URL.parseURL(link.origin).hostname) return null;
   return link;
+}
+
+export function loginLabel(item: HubBookmark): string {
+  if (item.login === 'offline') return '暂时无法验证登录';
+  if (item.login === 'expired') return '登录已失效';
+  if (item.login === 'signedOut') return '尚未登录';
+  if (item.login === 'member') return '已登录 · 共享成员 ' + item.role;
+  if (item.login === 'owner') return '已登录 · 所有者';
+  return '切换时验证登录';
+}
+
+export function checkedBookmark(item: HubBookmark, status: string, name: string): HubBookmark {
+  const login = status === 'signedOut' && item.role ? 'expired' : status;
+  const role = status === 'member' ? name : status === 'owner' ? '所有者' : item.role;
+  return { origin: item.origin, name: item.name, role, login };
 }

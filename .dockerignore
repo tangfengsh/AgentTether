@@ -18,6 +18,7 @@ frontend/android
 frontend/test-results
 frontend/playwright-report
 harmony
+!harmony/entry/src/main/resources/rawfile/harmony-ota.js
 frontend/.env*
 secrets
 **/*.jks

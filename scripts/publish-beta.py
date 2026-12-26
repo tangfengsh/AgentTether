@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "v0.1.0-beta"
 SETUP = "AgentTether-Setup.zip"
 APP = "harmony/AppScope/app.json5"
+OTA = "frontend/ota-version.json"
+OTA_SCRIPT = "harmony/entry/src/main/resources/rawfile/harmony-ota.js"
 HAP = re.compile(r"AgentTether-harmony-\d+\.\d+\.\d+-(\d+)(?:-unsigned)?\.hap")
 EXTRA = re.compile(
     r"(?:AgentTether-(?:Harmony|Windows|macOS|Start-macOS|Setup-old|Setup-new)-\d+\.zip|"
@@ -77,6 +79,44 @@ def digest(path):
         for piece in iter(lambda: file.read(1024 * 1024), b""):
             hash_.update(piece)
     return hash_.hexdigest()
+
+
+def mobile_versions(src, previous):
+    """Number the shell and the web UI independently, starting at their source versions.
+
+    The previous successful rolling release is the checkpoint. Retries and
+    backend-only releases must not produce new user-visible mobile versions.
+    """
+    app = json.loads((src / APP).read_text())["app"]
+    version = app.pop("versionName")
+    app.pop("versionCode")
+    ota = json.loads((src / OTA).read_text())
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or type(ota) is not int or not 1 <= ota <= 999999999:
+        raise ValueError("Invalid HarmonyOS or OTA version")
+
+    def fingerprint(paths, metadata=None):
+        result = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode())
+        for path in sorted(paths):
+            if path.is_file() and ".test." not in path.name:
+                result.update(path.relative_to(src).as_posix().encode() + b"\0" + digest(path).encode())
+        return result.hexdigest()
+
+    # The input tree is a clean git archive, before compilation and signing.
+    native = fingerprint((p for p in (src / "harmony").rglob("*") if p != src / APP), app)
+    web = [src / OTA_SCRIPT]
+    for path in ("src", "public", "scripts"):
+        web.extend((src / "frontend" / path).rglob("*"))
+    web.extend(src / "frontend" / name for name in ("index.ts", "app.config.ts", "package.json", "package-lock.json"))
+    ui = fingerprint(web)
+    match = re.search(r"<!-- agenttether-mobile (\d+\.\d+\.\d+) ([a-f0-9]{64}) ([1-9]\d{0,8}) ([a-f0-9]{64}) -->",
+                      (previous or {}).get("body") or "")
+    if match:
+        old_version, old_native, old_ota, old_ui = match.groups()
+        prior = list(map(int, old_version.split(".")))
+        prior[2] += int(native != old_native)
+        version = ".".join(map(str, max(prior, list(map(int, version.split("."))))))
+        ota = max(ota, int(old_ota) + int(ui != old_ui))
+    return version, ota, f"<!-- agenttether-mobile {version} {native} {ota} {ui} -->"
 
 
 def mac_start(src, setup, target):
@@ -196,18 +236,18 @@ def refresh_desktops(source, target):
             staged.replace(target / path.name)
 
 
-def build(work, dest, revision, code, channel):
+def build(work, dest, revision, code, channel, previous):
     mobile = package_mobile(work, dest, code)
     src = work / "source"
     src.mkdir()
     archive = work / "source.tar"
     subprocess.run(["git", "archive", "-o", archive, revision], check=True)
     subprocess.run(["tar", "-xf", archive, "-C", src], check=True)
+    version, ota, checkpoint = mobile_versions(src, previous)
+    (src / OTA).write_text(f"{ota}\n")
     app = json.loads((src / APP).read_text())
     app["app"]["versionCode"] = code
-    version = app["app"]["versionName"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("Expected a numeric app version")
+    app["app"]["versionName"] = version
     (src / APP).write_text(json.dumps(app, indent=2) + "\n")
     if json.loads((src / "harmony/build-profile.json5").read_text())["app"]["signingConfigs"]:
         raise ValueError("Never publish a local signing configuration")
@@ -235,8 +275,10 @@ def build(work, dest, revision, code, channel):
     # Ship the tracked Docker build inputs so installation needs no private registry.
     context = work / "context.tar"
     subprocess.run(["git", "archive", "-o", context, revision, "Dockerfile", ".dockerignore",
-                    "go.mod", "go.sum", "cmd", "internal", "frontend", "scripts/Enable-Agent-Sessions.cmd"], check=True)
+                    "go.mod", "go.sum", "cmd", "internal", "frontend", OTA_SCRIPT, "scripts/Enable-Agent-Sessions.cmd",
+                    f":(exclude){OTA}"], check=True)
     with tarfile.open(context, "a") as archive:
+        archive.add(src / OTA, arcname=OTA)
         archive.add(src / DESKTOP_DIR, arcname=str(DESKTOP_DIR))
     hub = f"0.3.{code}"
     image = f"agenttether-beta-build:{code}"
@@ -246,6 +288,10 @@ def build(work, dest, revision, code, channel):
                    env=dict(os.environ, AGENTTETHER_BUILD_VERSION=hub, AGENTTETHER_BETA_CONTEXT=str(context)))
     shutil.move(src / "dist" / SETUP, dest / SETUP)
     with ZipFile(dest / SETUP) as setup:
+        if (setup.read(f"AgentTether-Setup/{OTA}") != (src / OTA).read_bytes() or
+                f'<meta name="agenttether-ota" content="{ota}">'.encode() not in
+                setup.read("AgentTether-Setup/hub-native/web/index.html")):
+            raise ValueError("Mismatched OTA versions in Hub installer")
         for path in (src / DESKTOP_DIR).iterdir():
             for folder in (str(DESKTOP_DIR), "hub-native/web/desktop-releases"):
                 if setup.read(f"AgentTether-Setup/{folder}/{path.name}") != path.read_bytes():
@@ -262,7 +308,7 @@ def build(work, dest, revision, code, channel):
     clients = desktops + mobile + [launcher, mac, *ubuntu]
     sums = dest / f"SHA256SUMS-{code}.txt"
     sums.write_text("".join(f"{digest(f)}  {f.name}\n" for f in [dest / SETUP, project, *clients, hap]))
-    return [dest / SETUP, project, *clients, sums, hap]
+    return [dest / SETUP, project, *clients, sums, hap], checkpoint
 
 
 def upload(release_id, path):
@@ -279,7 +325,7 @@ def rename(asset_id, name):
     api(f"releases/assets/{asset_id}", "-X", "PATCH", "-f", "name=" + name)
 
 
-def publish(revision, code, files):
+def publish(revision, code, files, checkpoint):
     rows = releases()
     previous = beta(rows)
     if next_build(rows, code) != code or api("commits/master")["sha"] != revision:
@@ -319,6 +365,7 @@ Connect to a trusted HTTPS Hub. The desktop downloads open the console in a dedi
 * **AgentTether-Harmony-{code}.zip** is the HarmonyOS project with versionCode {code}. Open it in DevEco Studio, configure your own signing profile, then build and run. Keep the same signing identity for upgrades.
 * **{files[-1].name}** requires signing before installation. It cannot be installed directly on a phone. For immediate mobile access, pair a phone browser from the private console.
 * Check downloads against **SHA256SUMS-{code}.txt**. [Setup guide]({repo_url}/blob/{revision}/README.md) · [中文说明]({repo_url}/blob/{revision}/README.zh-CN.md)"""
+    notes += "\n\n" + checkpoint
     if previous is None:
         previous = api("releases", "-X", "POST", "-f", "tag_name=" + TAG, "-f", "target_commitish=" + revision,
                        "-f", "name=" + title, "-F", "prerelease=true", "-F", "draft=true")
@@ -373,16 +420,16 @@ def main():
                              api("commits/master")["sha"] != revision):
             raise ValueError("Publish only from the current remote master")
         rows = releases()
-        beta(rows)
+        previous = beta(rows)
         code = next_build(rows, json.loads((ROOT / APP).read_text())["app"]["versionCode"])
         dest = dist / f"beta-{code}"
         dest.mkdir(exist_ok=True)
         channel = desktop_channel()
         mobile_build(Path(work), revision, code, args.mobile_run)
-        files = build(Path(work), dest, revision, code, channel)
+        files, checkpoint = build(Path(work), dest, revision, code, channel, previous)
         print(dest)
         if args.publish:
-            publish(revision, code, files)
+            publish(revision, code, files, checkpoint)
             target = Path(os.environ.get("AGENTTETHER_DESKTOP_RELEASES", HUB_HOME / "desktop-releases"))
             refresh_desktops(Path(work) / "source" / DESKTOP_DIR, target)
             print(f"Windows desktop updates published to {target}")

@@ -53,6 +53,12 @@ test("native Hub snapshots isolate login tokens, scope member requests and fail 
   await f.rememberHub(shared, { replyScope: member, member: { Name: "Teammate" } } as Profile);
   const list = await f.hubs();
   assert.equal(list.length, 2);
+  const entries = f.directoryEntries(pair.office, { replyScope: owner, hubPair: { ...pair, node: "office" } } as Profile,
+    [...list, { origin: pair.home }, { origin: pair.office }, { origin: "https://other.example" }]);
+  assert.deepEqual(entries.map(h => [h.origin, h.scope]), [
+    [pair.office, owner], [pair.home, member], ["https://other.example", undefined],
+  ]);
+  assert.deepEqual(await f.hubs(), list, "display grouping must not mutate saved logins");
   const paths: string[] = [];
   let revoked = false;
   t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {

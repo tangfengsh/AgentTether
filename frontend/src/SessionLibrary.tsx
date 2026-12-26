@@ -9,10 +9,9 @@ import { Action, common, Dialog, Empty, Field, Notice } from "./ui";
 const modes = ["all", "unread", "running", "star", "recent", "hidden"] as const;
 export type ListMode = (typeof modes)[number];
 const names = ["全部", "未读", "运行中", "收藏", "最近打开", "已隐藏"];
-export function ListFilters({ mode, change, feed }: { feed: () => void; mode: ListMode; change: (m: ListMode) => void }) {
+export function ListFilters({ mode, change }: { mode: ListMode; change: (m: ListMode) => void }) {
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 4 }} style={{ flexGrow: 0 }}>
-      <Action dense label={label("跨 Hub 会话")} glyph="⇄" onPress={feed} />
       {modes.map((m, i) => (
         <Action key={m} dense selected={mode === m} kind="quiet" label={label(names[i]!)} onPress={() => change(m)} />
       ))}

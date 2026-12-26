@@ -53,9 +53,9 @@ page. Copy the one-time link, paste it into the desktop app and confirm sign-in.
 The desktop app remembers that login. The Hub management address also supports
 password login. The public mobile address uses mobile QR sign-in.
 Choose the current space at the top right to switch or create spaces.
-Add or rename Hubs in Settings → My Hubs. Click the Hub name next to
+Add or rename Hubs in Settings → Manage saved Hubs. Click the Hub name next to
 AgentTether or press Ctrl+Shift+H to switch. Restarting reopens the last Hub.
-If the page is unavailable, press Alt+Space and choose 切换 Hub.
+If the page is unavailable, press Alt+Space and choose 切换到其他 Hub.
 If supplied, keep hub-cert.pem with hub-url.txt for the private Hub connection.
 
 解压整个文件夹。普通 Intel 或 AMD 电脑双击 AgentTether.exe，ARM64 电脑双击
@@ -64,8 +64,8 @@ AgentTether-arm64.exe。请让 hub-url.txt 和程序放在一起。
 打开「设置 → 配对桌面版」，复制一次性链接并粘贴到桌面版确认登录。之后会记住登录。
 Hub 管理地址也可使用密码登录。公网手机入口使用手机扫码登录。
 打开后登录，点网页右上方当前空间名称，即可切换、创建或管理空间。
-在「设置 → 我的 Hub」添加或改名。点左上角 Hub 名称或按 Ctrl+Shift+H 切换。
-重启后恢复上次使用的 Hub。页面打不开时，按 Alt+空格并选择「切换 Hub」。
+在「设置 → 管理 Hub 列表」添加或改名。点左上角 Hub 名称或按 Ctrl+Shift+H 切换。
+重启后恢复上次使用的 Hub。页面打不开时，按 Alt+空格并选择「切换到其他 Hub」。
 hub-url.txt 中的启动地址始终排在首位。
 程序使用 Microsoft WebView2 Runtime 显示 Hub 界面。
 如果包中包含 hub-cert.pem，请和 hub-url.txt 一起保留以便连接内网 Hub。

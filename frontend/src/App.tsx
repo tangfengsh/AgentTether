@@ -467,13 +467,13 @@ function Entry() {
   const switchPair = profile ? profile.hubPair : restoring ? connection?.hubPair : undefined;
   const paired = trustedHubPair(switchPair);
   const other = paired && connection && profile?.client !== "web" ? peerOrigin(paired, connection.origin) : undefined;
-  const switchTitle = label(other === paired?.office ? "切换到备用 Hub" : "切换到主 Hub");
+  const switchTitle = label(other === paired?.office ? "切换到备用线路" : "切回主线路");
   const switchPairedHub = async (selectedRoute: SessionRoute | null) => {
     if (!paired || !other || !api || !connection) return;
     if (!connection.token) {
       if (!await waitForBrowserHub(other, paired)) {
         throw new Error(label("{target} 暂时无法连接，仍使用{current}", {
-          target: label(paired.node === "home" ? "备用 Hub" : "主 Hub"), current: label(paired.node === "home" ? "主 Hub" : "备用 Hub"),
+          target: label(paired.node === "home" ? "备用线路" : "主线路"), current: label(paired.node === "home" ? "主线路" : "备用线路"),
         }));
       }
       const withoutHandoff = () => {
@@ -492,7 +492,7 @@ function Entry() {
       if (grant.origin !== other) throw new Error(label("备用地址与已配置的 Hub 不符"));
       if (!await switchBrowserHub(other, selectedRoute, grant.code, paired.id)) {
         if (harmonyShell()) return withoutHandoff();
-        throw new Error(label("暂时无法切换 Hub，仍使用当前 Hub。"));
+        throw new Error(label("暂时无法切换线路，仍使用当前线路。"));
       }
       return;
     }

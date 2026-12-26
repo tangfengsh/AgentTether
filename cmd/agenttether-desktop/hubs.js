@@ -21,7 +21,7 @@ function installHubSwitcher() {
         if (button) {
             const title = name + "  ⌄";
             if (button.textContent !== title) button.textContent = title;
-            button.title = [name, current?.role, location.origin, "切换 Hub (Ctrl+Shift+H)"].filter(Boolean).join("\n");
+            button.title = ["当前 Hub · " + name, current?.role, location.origin, "切换到其他 Hub (Ctrl+Shift+H)"].filter(Boolean).join("\n");
         }
         const snapshot = JSON.stringify(items);
         if (open || previous !== snapshot) {
@@ -37,7 +37,7 @@ function installHubSwitcher() {
         if (!brand) return;
         button = document.createElement("button");
         button.type = "button";
-        button.setAttribute("aria-label", "切换 Hub");
+        button.setAttribute("aria-label", "切换到其他 Hub");
         button.setAttribute("aria-haspopup", "menu");
         button.style.cssText = "cursor:pointer;color:inherit;font:inherit;font-size:14px;border:0;border-radius:6px;background:rgba(30,145,106,.12);padding:1px 7px;margin-left:7px;vertical-align:middle;overflow-wrap:anywhere;";
         button.onclick = event => { if (event.isTrusted) sync(true); };

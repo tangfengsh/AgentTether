@@ -1,3 +1,4 @@
+import { useBotDispatch } from "./BotDispatch";
 import { ImageNotes } from "./ImageNotes";
 import { BrowserPreview, ProjectFiles, Quota, Terminal, type Tool } from "./WorkspaceTools";
 import { LibraryProvider, MarkDialog, useLibrary } from "./Library";
@@ -28,9 +29,10 @@ import { useReplyDraft } from "./useReplyDraft";
 import { LoginSessionsDialog } from "./LoginSessions";
 import { LoadMore, useListPagination } from "./ListPagination";
 import { DraftPreview } from "./Media";
-import { ModelPicker, ModelPickerButton, TaskModelPicker, reasoningLabel } from "./ModelPicker";
+import { ModelPicker, ModelPickerButton, TaskModelPicker } from "./ModelPicker";
+import { reasoningLabel } from "./ReasoningLevels";
 import { NewProjectDialog, canCreateProject } from "./NewProject";
-import { WorkflowDetail, WorkflowDialog } from "./Workflows";
+import { ManageBotsDialog, WorkflowDetail, WorkflowDialog } from "./Workflows";
 import { WorkflowAcceptanceCard, WorkflowAcceptanceDialog } from "./WorkflowAcceptance";
 import { ProjectPicker, ProjectRow } from "./ProjectPicker";
 import { hasReportReference } from "./reportLinks";
@@ -105,7 +107,7 @@ function keepEqual<T>(previous: T | undefined, next: T): T {
 type Tab = "sessions" | "inbox" | "devices";
 type SessionView = "recent" | "projects" | "history";
 const detailTabs = [{ id: "chat", title: "对话" }, { id: "changes", title: "改动" }, { id: "reports", title: "报告" }] as const;
-type Panel = "member-account" | "skills" | "dispatch" | "project" | "link" | "desktop-link" | "worker" | "settings" | "worker-updates" | "login-sessions" | "hub-password" | "hub-join";
+type Panel = "member-account" | "skills" | "dispatch" | "project" | "link" | "desktop-link" | "worker" | "settings" | "worker-updates" | "login-sessions" | "hub-password" | "hub-join" | "hub-feed" | "sharing" | "bots" | "workflows";
 type HistoryPage = { filter: HistoryFilter; items: Session[]; cursor?: Session; more: boolean };
 type ControlInput = Omit<Extract<Control, { kind: "steer" }>, "id"> | Omit<Extract<Control, { kind: "approve" }>, "id"> |
   Omit<Extract<Control, { kind: "answer" }>, "id"> | { kind: "stop" };
@@ -268,6 +270,7 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
   const [acceptanceID, setAcceptanceID] = useState<string>();
   const resolvedAcceptances = useRef(new Map<string, string>());
   const devices = deviceInfo?.devices ?? emptyRows;
+  const legacySpace = spaceId ?? devices.find(d => d.workflowTasks && !d.revoked)?.spaceId ?? defaultSpaceId;
   const sessions = recentSessions ?? emptyRows;
   const approvals = pendingApprovals ?? emptyRows;
   const closeQuestions = useCallback((sessionId: string, resolved: Set<string>) => {
@@ -652,7 +655,6 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
   }, [approvals]);
   const registered = useMemo(() => supportedProvider(profile), [profile, panel]);
   const dispatchOrigin = profile.linkedDispatches && tab === "sessions" && session?.source === "manual" && !belongsElsewhere ? session.id : undefined;
-  const [feed, setFeed] = useState(false);
   const [listMode, setListMode] = useState<ListMode>("all");
   const [organize, setOrganize] = useState<Session>();
   const sorted = useSortedSessions(api, sessions, listMode, active && !creator && !browsingHistory && sessionView === "recent", spaceId);
@@ -673,7 +675,7 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
     {creator && <Action dense={wide} glyph="×" label="全部会话" kind="quiet" onPress={() => setCreator(undefined)} />}
   </View>;
   const separateHistoryFilters = !wide && !!memberFilter && !!switchSpace;
-  const switchLabel = label(profile.hubPair?.node === "home" ? "切换到备用 Hub" : "切换到主 Hub");
+  const switchLabel = label(profile.hubPair?.node === "home" ? "切换到备用线路" : "切回主线路");
   const recoverySwitch = onSwitchHub && (hubStatus === "offline" || (!spaces.item && spaces.error) ||
     (detail && slowSummary === detail.sessionId)) ?
     <HubSwitchAction title={switchLabel} onSwitch={() => onSwitchHub(route)} /> : null;
@@ -737,7 +739,7 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
           <View style={{ flexShrink: 1 }}>
             <Text testID="hub-brand" accessibilityRole="header" style={[styles.product, wide && styles.smallProduct]}>AgentTether</Text>
             <Text style={common.muted} numberOfLines={1}>
-              <Text style={styles.entrance}>{profile.member?.Name ?? (profile.hubPair ? (profile.hubPair.node === "home" ? label("主 Hub") : label("备用 Hub")) : profile.client === "web" ? label("Hub 管理端") : label("手机端"))}</Text>
+              <Text style={styles.entrance}>{profile.member?.Name ?? (profile.hubPair ? (profile.hubPair.node === "home" ? label("主线路") : label("备用线路")) : profile.client === "web" ? label("Hub 管理端") : label("手机端"))}</Text>
               {" · "}{hubStatus === "offline" ? label("Hub 重连中") : hubStatus === "connecting" ? label("正在连接 Hub…") :
                 presenceKnown ? t("onlineComputers", { count: devices.filter((d) => d.online || d.peerOnline).length }) : label("正在确认电脑状态")}
             </Text>
@@ -760,7 +762,7 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
 
       {!!feedback && <View style={styles.banner}><Notice message={feedback} /></View>}
       {recoverySwitch && <View style={[common.row, styles.banner]}>
-        <Text style={common.muted}>{label(profile.hubPair?.node === "home" ? "主 Hub" : "备用 Hub")} · {label(hubStatus === "offline" ? "Hub 重连中" : "正在连接 Hub…")}</Text>
+        <Text style={common.muted}>{label(profile.hubPair?.node === "home" ? "主线路" : "备用线路")} · {label(hubStatus === "offline" ? "Hub 重连中" : "正在连接 Hub…")}</Text>
         {recoverySwitch}
       </View>}
       {!spaces.item ? <View style={styles.page}>
@@ -808,7 +810,7 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
             </View>
             <ScrollView key={listKey} ref={listPagination.scrollView} testID="session-list-scroll" style={styles.scroll} contentContainerStyle={[styles.page, styles.board]}
               keyboardShouldPersistTaps="handled" onScroll={listPagination.onScroll} scrollEventThrottle={64}>
-              {sessionView === "recent" && <ListFilters mode={listMode} change={setListMode} feed={() => setFeed(true)} />}
+              {sessionView === "recent" && <ListFilters mode={listMode} change={setListMode} />}
               {browsingHistory && !historyProject && profile.member && <View style={styles.sessionModes}>
                 <Action dense={wide} label="会话" selected={!archived} onPress={() => setArchived(false)} />
                 <Action dense={wide} label="已归档" selected={archived} onPress={() => setArchived(true)} />
@@ -972,17 +974,18 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
       {profile.member && panel === "member-account" && <Dialog title={label("共享账号")} close={() => setPanel("settings")}>
         <MemberDashboard mode="settings" profile={profile} api={api} expire={onExpired} logout={onLogout} />
       </Dialog>}
-      {feed && <HubFeed api={client} profile={profile} choose={chooseHub} open={select} active={active} close={() => setFeed(false)} />}
+      {panel === "hub-feed" && <HubFeed api={client} profile={profile} choose={chooseHub} open={select} active={active} close={() => setPanel(null)} />}
+      {panel === "sharing" && profile.sharing && !profile.member && <Sharing api={client} close={() => setPanel("settings")} />}
+      {panel === "workflows" && profile.workflows && !profile.member && <WorkflowDialog key={legacySpace} api={client}
+        pair={profile.hubPair} space={legacySpace} devices={devices.filter(d => (d.spaceId ?? defaultSpaceId) === legacySpace)}
+        initialPrompt="" close={() => setPanel("settings")} projectReady={() => { setProjectRevision(n => n + 1); void refresh(); }}
+        done={id => { desktopNotifications.watch(id, legacySpace); setPanel(null); select(id); void refresh(); }} />}
+      {panel === "bots" && profile.workflows && !profile.member && <ManageBotsDialog key={spaceId} api={client}
+        space={spaceId ?? ""} devices={devices} close={() => setPanel("settings")} />}
       {organize && <MarkDialog api={api} refresh={spaces.refresh} item={organize} close={() => setOrganize(undefined)} />}
-      {panel === "dispatch" && <DispatchDialog api={api} pair={profile.hubPair}
+      {panel === "dispatch" && <DispatchDialog api={api} manageBots={!profile.member && !!profile.workflows}
         spaceId={spaceId ?? (dispatchOrigin ? session?.spaceId ?? defaultSpaceId : undefined)}
         originSessionId={dispatchOrigin} devices={devices} knownAgents={knownAgents} close={() => setPanel(null)}
-        workflow={!profile.member && !dispatchOrigin && profile.workflows ? (id, targetSpace) => {
-          desktopNotifications.watch(id, targetSpace);
-          setPanel(null);
-          select(id);
-          void refresh();
-        } : undefined}
         projectReady={() => { setProjectRevision((revision) => revision + 1); void refresh(); }}
         deviceSettings={() => { setPanel(null); navigate("devices"); }} done={(id, targetSpace) => {
           desktopNotifications.watch(`t-${id}`, targetSpace, dispatchOrigin);
@@ -1004,6 +1007,9 @@ function SpaceDashboard({ chooseHub, hubMenu, api: client, profile, route, onRou
       {panel === "hub-join" && <HubJoinDialog api={api} close={() => setPanel(null)} />}
       {panel === "skills" && <Skills api={api} close={() => setPanel("settings")} />}
       {panel === "settings" && <SettingsDialog onRules={spaces.refresh} hubMenu={hubMenu} onSkills={() => setPanel("skills")} api={api} profile={profile} provider={registered}
+        onFeed={() => setPanel("hub-feed")} onSharing={profile.sharing && !profile.member ? () => setPanel("sharing") : undefined}
+        onWorkflows={profile.workflows && !profile.member ? () => setPanel("workflows") : undefined}
+        onBots={profile.workflows && !profile.member ? () => setPanel("bots") : undefined}
         desktopNotifications={desktopNotifications} close={() => setPanel(null)} onMemberAccount={() => setPanel("member-account")}
         onSpaces={spaces.legacy || !spaces.list ? undefined : () => { setPanel(null); openSpaces({ kind: "manage" }); }}
         onSwitchHub={onSwitchHub ? () => onSwitchHub(route) : undefined}
@@ -1975,7 +1981,7 @@ function SessionDetail({ onRules, searchHint, api, session, id, approvalId, devi
             <Action dense kind="quiet" label={label("待发队列") + (plan ? " · " + plan.items.length : "")} onPress={() => tool("queue")} />
             {plan && <Text style={common.muted} numberOfLines={1}>{label(plan.paused ? "已暂停" : "逐轮发送中")} · {plan.items[0]?.text.slice(0,26)}</Text>}
           </View>}
-          <View testID="reply-box" style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox]}>
+          <View testID="reply-box" accessibilityState={{ busy: composer.saving || busy }} style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox]}>
             {!!composer.error && <Notice danger message={composer.error} />}
             {composer.saving ? <Text style={common.muted}>{label("正在保存草稿附件…")}</Text> : mobile && composer.persisted && <Text style={common.muted}>{label("草稿已保存在此设备")}</Text>}
             {textReplyOnly ? <View style={mobile ? styles.mobileReplyRow : undefined}>
@@ -1989,7 +1995,7 @@ function SessionDetail({ onRules, searchHint, api, session, id, approvalId, devi
                 const input = <TextInput {...inputProps} accessibilityLabel={label("给原会话发指令")} editable={composer.ready && !busy && !deletionPending && !deleteSending}
                   placeholder={steering ? (mobile ? `${label("插话")}…` : label("插话：给当前回合追加指令…"))
                     : running ? label("给下一回合留言…") : mobile ? label("回复…") : label("继续这条 Codex 会话…")} />;
-                const files = draft.length > 0 && <ScrollView style={[styles.draftList, !mobile && styles.desktopDraftList]} contentContainerStyle={common.row} keyboardShouldPersistTaps="handled">
+                const files = draft.length > 0 && <ScrollView testID="reply-draft-files" style={[styles.draftList, !mobile && styles.desktopDraftList]} contentContainerStyle={common.row} keyboardShouldPersistTaps="handled">
                   {draft.map((file) => <DraftPreview annotate={canAnnotate ? startNotes : undefined} dense={!mobile} key={file.id} file={file} disabled={!composerReady} remove={() => {
                     composer.removeFile(file.id);
                     setReplyError("");
@@ -2017,7 +2023,7 @@ function SessionDetail({ onRules, searchHint, api, session, id, approvalId, devi
               }}
             </AttachmentPicker>}
           </View>
-          {chooseModel && <ModelPicker models={models} initialModel={model} initialEffort={reasoningEffort} hasImage={draftHasImage && !steering}
+          {chooseModel && <ModelPicker models={models} initialModel={model} initialEffort={reasoningEffort} inherited={observed} hasImage={draftHasImage && !steering}
             steering={steering} load={modelLoad} emptyMessage={label(emptyModels)} problem={composer.error} refresh={reloadModels}
             close={() => setChooseModel(false)} apply={(next, effort) => {
               if (!composer.chooseModel(next, effort)) return;
@@ -2075,7 +2081,7 @@ function SessionDetail({ onRules, searchHint, api, session, id, approvalId, devi
         <View style={[styles.composer, mobile ? styles.mobileComposer : styles.desktopComposer, detailTab !== "chat" && styles.hidden]}>
           {!!replyError && <Notice message={replyError} danger />}
           {canFollowUp && <Text style={common.muted}>{api.workspace ? "在原会话和工作目录继续，保留未提交的修改。" : label("将在同一项目新建任务，带上原问题和最近输出的摘录。")}</Text>}
-          <View testID="reply-box" style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox, mobile && styles.mobileReplyRow]}>
+          <View testID="reply-box" accessibilityState={{ busy: composer.saving || busy }} style={[styles.replyBox, mobile ? styles.mobileReplyBox : styles.desktopReplyBox, mobile && styles.mobileReplyRow]}>
             <TextInput {...inputProps} editable={!busy && !deletionPending && composer.ready} accessibilityLabel={label(canFollowUp ? "继续追问" : "追加指令")}
               placeholder={canFollowUp ? label("继续追问…") : session?.agent === "claude-code" ? label("当前回合结束后发送…") : label("给当前回合追加指令…")} />
             {mobile && dictation}
@@ -2115,6 +2121,9 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
   const [busy, setBusy] = useState(false);
   const [queued, setQueued] = useState(false);
   const [reviewAnswer, setReviewAnswer] = useState("");
+  const [handoff, setHandoff] = useState<{ approval: string; role: string }>();
+  const choices = approval.botChoices;
+  const botRole = handoff?.approval === approval.id ? handoff.role : undefined;
   const priorDecision = approval.decisionState;
   const [failure, setFailure] = useState("");
   const place = position(devices, approval.deviceId, approval.projectId);
@@ -2202,7 +2211,7 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
     setBusy(true);
     try {
       if (approval.taskId) {
-        await control(approval.taskId, { kind: "approve", decision, approvalId: approval.id });
+        await control(approval.taskId, { kind: "approve", decision, approvalId: approval.id, botRole: decision === "accept" ? botRole : undefined });
       } else {
         await api.desktopDecision(approval.sessionId, approval.id, decision);
         setQueued(true);
@@ -2221,6 +2230,17 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
         <Chip tone="warn">{approval.remoteDecision ? label("待远程审批") : label("回本机审批")}</Chip>
       </View>
       {!!approval.text && <Text selectable style={common.code}>{approval.text}</Text>}
+      {!!choices?.length && approval.remoteDecision && !priorDecision && !queued && approval.canApprove && <>
+        <Text style={common.label}>{label("本次交给")}</Text>
+        <View style={common.row}>
+          {choices.map((item, index) => <Action dense key={item.role} disabled={busy}
+            selected={botRole ? botRole === item.role : index === 0}
+            label={item.role === "_current" ? label("当前 Agent") : item.name} onPress={() => {
+              setHandoff(index ? { approval: approval.id, role: item.role } : undefined);
+              setConfirm(false);
+            }} />)}
+        </View>
+      </>}
       {!approval.liveStatus && <Text style={common.muted}>{label("有效至 {time}", { time: localTime(approval.expiresAt) })}</Text>}
       {!!failure && <Notice message={failure} danger />}
       {priorDecision === "failed" ? <Notice message={label("原会话未确认这个决定，请打开会话检查当前状态。")} danger />
@@ -2238,9 +2258,9 @@ function ApprovalCard({ api, approval, devices, open, highlighted, control, onAn
   );
 }
 
-function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAgents, close, deviceSettings, projectReady, done, workflow }: {
-  api: API; pair?: Profile["hubPair"]; spaceId?: string; originSessionId?: string; devices: Device[]; knownAgents?: Record<string, Agent[]>; close: () => void;
-  deviceSettings: () => void; projectReady: () => void; done: (id: string, space?: string) => void; workflow?: (id: string, space: string) => void;
+function DispatchDialog({ api, manageBots, spaceId, originSessionId, devices, knownAgents, close, deviceSettings, projectReady, done }: {
+  api: API; manageBots: boolean; spaceId?: string; originSessionId?: string; devices: Device[]; knownAgents?: Record<string, Agent[]>; close: () => void;
+  deviceSettings: () => void; projectReady: () => void; done: (id: string, space?: string) => void;
 }) {
   const member = api.workspace;
   const mobile = useWindowDimensions().width < 900;
@@ -2254,7 +2274,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   useEffect(() => { if (!deviceId && initial) setDevice(initial.id); }, [deviceId, initial]);
   const [agentId, setAgent] = useState("");
   const [projectId, setProject] = useState("");
-  const [orchestrating, setOrchestrating] = useState(false);
+  const [botPanel, setBotPanel] = useState<"rules" | "bots">();
   const [projectPanel, setProjectPanel] = useState<"pick" | "create" | null>(null);
   const [created, setCreated] = useState<ProjectCreation | null>(null);
   const projects = device?.projects.filter((item) => !item.observeOnly) ?? [];
@@ -2279,6 +2299,9 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const shared = useMemberDispatch(member, device?.id ?? "", busy);
+  const plan = useBotDispatch(api, { spaceId: workflowSpace ?? "", deviceId: device?.id ?? "", agent: agent ?? "", projectId: project?.id ?? "" },
+    !!device?.botDispatch && !!agent && !!projects.length && (member ? shared.rights.includes("create") && shared.rights.includes("useBot") : manageBots),
+    prompt, busy, manageBots ? rules => setBotPanel(rules ? "rules" : "bots") : undefined);
   const request = useRef<{ key: string; id: string } | null>(null);
 
   async function send(value = prompt) {
@@ -2287,18 +2310,19 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
     setBusy(true);
     setError("");
     try {
+      const bot = await plan.pick(text);
       if (member) {
         const result = await api.memberAction({
           Action: "create", Device: device.id, Agent: agent, Project: project.id, Prompt: text,
-          ...chosen, ...shared.payload,
+          ...chosen, ...shared.payload, Bot: bot,
         });
         if (!result?.id) throw new Error("未收到共享任务编号");
         done(result.id, targetSpace);
         return;
       }
-      const key = JSON.stringify([target, project.id, chosen, text]);
+      const key = JSON.stringify([target, project.id, chosen, text, bot]);
       if (request.current?.key !== key) request.current = { key, id: randomID("task") };
-      const result = await api.create({ id: request.current.id, deviceId: device.id, spaceId: targetSpace, originSessionId, agent, projectId: project.id, prompt: text, ...chosen });
+      const result = await api.create({ id: request.current.id, deviceId: device.id, spaceId: targetSpace, originSessionId, agent, projectId: project.id, prompt: text, bot, ...chosen });
       done(result.id, targetSpace);
     } catch (error) { setError(spaceError(error)); }
     finally { setBusy(false); }
@@ -2327,13 +2351,11 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
         setError("");
       }} />;
   }
-  if (orchestrating && workflow && workflowSpace) {
-    const workflowDevices = options.filter((item) => (item.spaceId ?? defaultSpaceId) === workflowSpace);
-    return <WorkflowDialog key={workflowSpace} api={api} pair={pair} space={workflowSpace}
-      devices={created ? workflowDevices.map((item) => item.id === created.deviceId && !item.projects.some((p) => p.id === created.project.id)
-        ? { ...item, projects: [...item.projects, created.project] } : item) : workflowDevices}
-      initialDevice={device?.id} initialProject={project?.id} initialPrompt={prompt} projectReady={projectReady}
-      close={() => setOrchestrating(false)} done={(id) => workflow(id, workflowSpace)} />;
+  if (botPanel && manageBots && workflowSpace) {
+    const available = options.filter(item => (item.spaceId ?? defaultSpaceId) === workflowSpace);
+    return <ManageBotsDialog key={workflowSpace} api={api} space={workflowSpace} devices={available}
+      initialDevice={device?.id} initialAgent={agent} initialProject={project?.id} initialRules={botPanel === "rules"}
+      close={() => { setBotPanel(undefined); plan.refresh(); }} />;
   }
   if (projectPanel === "create" && device) return <NewProjectDialog api={api} devices={devices} initialDevice={device.id} fixedDevice
     close={() => setProjectPanel("pick")} onCreated={(result) => {
@@ -2346,9 +2368,8 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
 
   return <Dialog title={label(originSessionId ? "从本会话派活" : "给电脑派活")} close={close}
     footer={<Action label={label("发送任务")} kind="primary" onPress={() => void send()}
-      disabled={busy || !device || !agent || !project || !prompt.trim()} />}>
+      disabled={busy || !plan.valid || !device || !agent || !project || !prompt.trim()} />}>
     <View style={common.block}>
-      {workflow && workflowSpace && <View style={common.row}><Action label={label("编排任务")} onPress={() => setOrchestrating(true)} /></View>}
       {!options.length && <Empty text={member ? "当前空间没有已授权的电脑。" : label("先在设备页接入一台电脑。")} />}
       {!!options.length && <>
         <Text style={common.label}>{label("电脑")}</Text>
@@ -2382,6 +2403,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
             onPress={() => setProjectPanel("pick")} disabled={busy || (!projects.length && !canCreateProject(device))} />
         </>}
         {!!device && <>
+          {plan.controls}
           {member && !!agent && !!projects.length && shared.controls}
           {!device.online && <Text style={common.muted}>{label("任务会在电脑上线后执行。")}</Text>}
           {project && <View style={common.row}>
@@ -2397,7 +2419,7 @@ function DispatchDialog({ api, pair, spaceId, originSessionId, devices, knownAge
             <View style={styles.mobileTaskPrompt}>
               <Field label={label("任务指令")} value={prompt} onChangeText={setPrompt} multiline maxLength={composerTextLimit} placeholder={label("描述要执行的工作")} />
             </View>
-            <DictationButton desktop={!mobile} disabled={busy} sendTarget={agent && project ? JSON.stringify([target, project.id, chosen]) : ""}
+            <DictationButton desktop={!mobile} disabled={busy} sendTarget={agent && project ? JSON.stringify([target, project.id, chosen, plan.selection]) : ""}
               onDictated={applyDictation} onError={setError} />
           </View>
         </>}
