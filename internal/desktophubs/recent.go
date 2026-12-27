@@ -96,6 +96,11 @@ func (d *Directory) Visit(origin string, bookmarks []Hub) {
 		} else if origin == d.Home && valid(h.Origin) {
 			i := d.index(h.Origin)
 			if i < 0 || d.Hubs[i].Name == "" || (h.Name != "" && h.Role == "") {
+				// A stale management bookmark must not replace a login
+				// reported by the site that owns the cookie.
+				if i >= 0 && d.Hubs[i].Role != "" {
+					h.Role = d.Hubs[i].Role
+				}
 				d.merge(h)
 			}
 		}
@@ -110,10 +115,27 @@ func (d Directory) Startup(fallback string) string {
 	return fallback
 }
 
-// Choices groups only the pair verified by the desktop host. The directory
-// stays intact in case the pair is removed or a different Hub is configured.
+// Older versions could remember a pair before they saved both bookmarks.
+// Recover those addresses without changing the last selection or any label.
+func (d *Directory) RememberRoutes(primary, standby string) {
+	for _, origin := range []string{primary, standby} {
+		if d.index(origin) < 0 {
+			d.merge(Hub{Origin: origin})
+		}
+	}
+}
+
+// The two origins have separate WebView cookies. Pairing servers does not
+// make an owner's login interchangeable with a shared member's login.
+func (d Directory) SameAccount(primary, standby string) bool {
+	a, b := d.index(primary), d.index(standby)
+	return a >= 0 && b >= 0 && a != b && d.Hubs[a].Role != "" && d.Hubs[a].Role == d.Hubs[b].Role
+}
+
+// Choices only receives routes verified by the host on this launch. Keep
+// both bookmarks when either account is unknown or the accounts differ.
 func (d Directory) Choices(current, primary, standby, ready string) []Hub {
-	if primary == standby || !valid(primary) || !valid(standby) {
+	if !d.SameAccount(primary, standby) {
 		return d.Hubs
 	}
 	isRoute := func(origin string) bool { return origin == primary || origin == standby }

@@ -120,7 +120,7 @@ HarmonyOS release asset. If you only need mobile access, use a phone browser.
 
 In **Connect a phone** or **Pair the desktop app**, choose the Hub owner or an existing member. Owner codes grant full access and are for your own devices only. A new member code replaces that member’s unused invitation. Check the name before confirming. In **Sign-ins**, you can see who signed in and disconnect a single device.
 
-Owners and shared members can use **Settings → Switch to another Hub**. On Windows, use **Manage saved Hubs** to add or rename connections. The native app keeps the most recent connection as the startup default in secure storage. A primary and standby form one entry. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
+Owners and shared members can use **Settings → Switch to another Hub**. On Windows, use **Manage saved Hubs** to add or rename connections. The native app keeps the most recent connection as the startup default in secure storage. The primary and standby appear together when they are paired and use the same account. An owner login and a shared member login stay separate. Browser bookmarks and cookies stay on each origin. Use different hostnames for independent Hubs because cookies are shared between ports on the same host. Removing a bookmark does not revoke the remote login.
 
 On a paired Hub, **Use standby connection** and **Return to primary connection** change the address for the same Hub. **Switch to another Hub** opens a separate set of computers and sessions.
 
@@ -142,7 +142,7 @@ Update the Hub, Worker and client together. In Recent sessions, hold a row or op
 
 In a replyable local session, open **⋯ → Message queue** to add, reorder, edit or merge up to 30 text prompts. Press **Start sending in order** and keep this Hub in the foreground. Each next prompt waits for a successful turn. Editing, a failed turn or an uncertain receipt pauses the queue. Review the send history before resuming. Use **Send** for attachments. Drafts, shortcuts and queued prompts can contain private data. Use a trusted device.
 
-**Settings → Sessions across Hubs** combines recent sessions and pending decisions from saved iOS and Android logins. A paired primary and standby appear once. Browsers keep logins separate by site. Use **Settings → Notification categories** to opt into local results, or mute one session. **Usage snapshot** shows the last limits reported by that Codex session, when available.
+**Settings → Sessions across Hubs** combines recent sessions and pending decisions from saved iOS and Android logins. Each account on a paired Hub appears once. Browsers keep logins separate by site. Use **Settings → Notification categories** to opt into local results, or mute one session. **Usage snapshot** shows the last limits reported by that Codex session, when available.
 
 For Hub owners, **⋯ → Project files** lists files under the session directory of a registered project that accepts tasks. Search by name, open or download a text file or supported image up to 1 MiB, or type `@` to reference a path. Hidden and sensitive paths and symbolic links are excluded. Use only projects whose contents you trust the owner to read.
 
@@ -167,6 +167,8 @@ update. This affects only your Windows client. If the app has no update channel,
 choose **Download desktop package**, exit the app and replace only the executable
 for your architecture. Keep `hub-url.txt` and your certificate. Subsequent updates
 can be installed in the app.
+
+If installation or restart fails, download the repair tool from **Settings → Desktop app**. Close all desktop windows, run `AgentTether-Upgrade.exe` and select the original app. If the tool is unavailable, use the desktop ZIP and replace only the matching executable. Keep `hub-url.txt` and `hub-cert.pem` if present.
 
 **Settings → Desktop notifications** is off by default. Enable it to receive
 Windows notifications while the app is in the background or minimized.

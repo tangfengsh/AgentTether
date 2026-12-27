@@ -112,9 +112,6 @@ func showHub(origin string, pinned *x509.Certificate, check *os.File) error {
 		app.notifications.path = filepath.Join(filepath.Dir(profile), "desktop-notifications")
 		app.notifications.load()
 		app.pair = readDesktopPair(app.pairPath, origin)
-		if app.pair.ID != "" {
-			app.startOrigin = app.pair.launchOrigin()
-		}
 	}
 	app.loadAppearance()
 	if err := app.create(); err != nil {

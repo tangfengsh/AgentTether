@@ -15,7 +15,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -32,6 +34,8 @@ type desktopUpdate struct {
 	Step     string `json:"step,omitempty"`
 	Received int64  `json:"received,omitempty"`
 	Total    int64  `json:"total,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Code     uint32 `json:"code,omitempty"`
 }
 
 type desktopUpdateRun struct {
@@ -174,7 +178,7 @@ func fetchDesktopUpdate(request desktopUpdateRequest) desktopUpdate {
 	})
 	latest := candidates[0].release.Version
 	if !protocol.WorkerVersionNewer(latest, request.current) {
-		if request.install && request.expected != "" {
+		if request.install && protocol.WorkerVersionNewer(request.expected, request.current) {
 			return desktopUpdate{Status: "failed", Latest: request.expected}
 		}
 		return desktopUpdate{Status: "current", Latest: latest}
@@ -194,28 +198,60 @@ func fetchDesktopUpdate(request desktopUpdateRequest) desktopUpdate {
 	if target == "" {
 		target, err = os.Executable()
 		if err != nil {
-			return desktopUpdate{Status: "failed", Latest: latest}
+			return status.failed(err)
 		}
 	}
+	var failure error
 	for _, option := range candidates {
 		if option.release.Version != latest {
 			break
 		}
 		file, err := downloadDesktopRelease(option.client, option.origin, option.release, filepath.Dir(target), report)
 		if err != nil {
+			failure = err
 			continue
 		}
 		defer os.Remove(file)
 		report("replace", 0, 0)
 		err = replaceDesktopExecutable(target, file, request.original, request.args, func() { report("restart", 0, 0) })
 		if err != nil {
-			break
+			return status.failed(err)
 		}
 		status.Status = "restarting"
 		return status
 	}
-	status.Status = "failed"
-	return status
+	return status.failed(failure)
+}
+
+var (
+	errUpdateBusy     = errors.New("desktop update is already running")
+	errDesktopChanged = errors.New("the installed desktop has changed")
+	errRestoreFailed  = errors.New("could not restore the previous desktop")
+)
+
+// Only expose a known reason and the OS code to the WebView, never a local
+// path, a request URL, or the contents of an error from a remote server.
+func (s desktopUpdate) failed(err error) desktopUpdate {
+	s.Status = "failed"
+	var code syscall.Errno
+	if errors.As(err, &code) {
+		s.Code = uint32(code)
+	}
+	switch {
+	case errors.Is(err, errRestoreFailed):
+		s.Reason = "restore"
+	case errors.Is(err, errDesktopChanged):
+		s.Reason = "changed"
+	case errors.Is(err, errUpdateBusy):
+		s.Reason = "busy"
+	case errors.Is(err, windows.ERROR_DISK_FULL), errors.Is(err, windows.ERROR_HANDLE_DISK_FULL):
+		s.Reason = "disk"
+	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
+		s.Reason = "denied"
+	case desktopFileBusy(err):
+		s.Reason = "locked"
+	}
+	return s
 }
 
 func desktopHTTPClient(pinned *x509.Certificate) *http.Client {
@@ -272,7 +308,10 @@ func downloadDesktopRelease(client *http.Client, origin string, release protocol
 	hash := sha256.New()
 	progress := &desktopDownloadProgress{size: release.Size, report: report}
 	size, err := io.Copy(io.MultiWriter(file, hash, progress), io.LimitReader(response.Body, release.Size+1))
-	if err != nil || size < release.Size {
+	if err != nil {
+		return "", err
+	}
+	if size < release.Size {
 		return "", errors.New("incomplete desktop update download")
 	}
 	report("verify", 0, 0)
@@ -300,9 +339,53 @@ func (p *desktopDownloadProgress) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+func desktopFileBusy(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_USER_MAPPED_FILE) || errors.Is(err, windows.ERROR_DELETE_PENDING)
+}
+
+// Windows can briefly lock a freshly written executable during inspection.
+// Keep the wait bounded and never retry an identity or integrity failure.
+func retryDesktopFile(action func() error) error {
+	err := action()
+	for _, delay := range []time.Duration{75, 150, 300, 600, 900} {
+		if !desktopFileBusy(err) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			break
+		}
+		time.Sleep(delay * time.Millisecond)
+		err = action()
+	}
+	return err
+}
+
+// MoveFile fails if the destination exists. Never overwrite a file another
+// installer placed in the gap between moving the old program and the new one.
+func moveDesktopFile(from, to string) error {
+	src, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	dest, err := windows.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFile(src, dest)
+}
+
+func checkDesktopFile(path string, original os.FileInfo) error {
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !current.Mode().IsRegular() || original == nil || !os.SameFile(original, current) {
+		return errDesktopChanged
+	}
+	return nil
+}
+
 func replaceDesktopExecutable(installed, staged string, original os.FileInfo, args []string, restarting func()) error {
 	dir := filepath.Dir(installed)
-	pathHash := sha256.Sum256([]byte(installed))
+	pathHash := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(installed))))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	mutexName, _ := windows.UTF16PtrFromString(`Local\AgentTether-Desktop-Update-` + hex.EncodeToString(pathHash[:]))
@@ -312,37 +395,79 @@ func replaceDesktopExecutable(installed, staged string, original os.FileInfo, ar
 	}
 	defer windows.CloseHandle(mutex)
 	wait, err := windows.WaitForSingleObject(mutex, 0)
-	if err != nil || (wait != windows.WAIT_OBJECT_0 && wait != windows.WAIT_ABANDONED) {
-		return errors.New("desktop update is already running")
-	}
-	defer windows.ReleaseMutex(mutex)
-	current, err := os.Stat(installed)
-	if err != nil || original == nil || !os.SameFile(original, current) {
-		return errors.New("the installed desktop has changed")
-	}
-	backup := installed + ".previous"
-	if previous, statErr := os.Lstat(backup); statErr == nil {
-		if !previous.Mode().IsRegular() {
-			return errors.New("unexpected desktop backup path")
-		}
-		if err := os.Remove(backup); err != nil {
-			return err
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return statErr
-	}
-	if err := os.Rename(installed, backup); err != nil {
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(staged, installed); err != nil {
-		return errors.Join(err, os.Rename(backup, installed))
+	if wait != windows.WAIT_OBJECT_0 && wait != windows.WAIT_ABANDONED {
+		return errUpdateBusy
+	}
+	defer windows.ReleaseMutex(mutex)
+	var next os.FileInfo
+	if err := retryDesktopFile(func() error {
+		var err error
+		next, err = os.Lstat(staged)
+		if err != nil {
+			return err
+		}
+		if !next.Mode().IsRegular() || !os.SameFile(next, next) {
+			return errDesktopChanged
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Preserve the existing backup until the new app has actually started.
+	// A locked .previous from a prior update must not block this installation.
+	previous := installed + ".previous"
+	backup := previous
+	if _, err := os.Lstat(previous); !errors.Is(err, os.ErrNotExist) {
+		backup = previous + "-" + protocol.Token()[:12]
+	}
+	if err := retryDesktopFile(func() error {
+		if err := checkDesktopFile(installed, original); err != nil {
+			return err
+		}
+		return moveDesktopFile(installed, backup)
+	}); err != nil {
+		return err
+	}
+	rollback := func(cause error) error {
+		if err := retryDesktopFile(func() error { return moveDesktopFile(backup, installed) }); err != nil {
+			return errors.Join(errRestoreFailed, err, cause)
+		}
+		return cause
+	}
+	if err := retryDesktopFile(func() error { return moveDesktopFile(staged, installed) }); err != nil {
+		return rollback(err)
 	}
 	restarting()
-	app := exec.Command(installed, args...)
-	app.Dir = dir
-	if err := app.Start(); err != nil {
-		return errors.Join(err, os.Rename(backup, installed))
+	err = retryDesktopFile(func() error {
+		if err := checkDesktopFile(installed, next); err != nil {
+			return err
+		}
+		app := exec.Command(installed, args...)
+		app.Dir = dir
+		if err := app.Start(); err != nil {
+			return err
+		}
+		_ = app.Process.Release()
+		return nil
+	})
+	if err != nil {
+		if moveErr := retryDesktopFile(func() error {
+			if err := checkDesktopFile(installed, next); err != nil {
+				return err
+			}
+			return moveDesktopFile(installed, staged)
+		}); moveErr != nil {
+			return errors.Join(errRestoreFailed, moveErr, err)
+		}
+		return rollback(err)
 	}
-	_ = app.Process.Release()
+	if backup != previous {
+		if info, err := os.Lstat(previous); err == nil && info.Mode().IsRegular() {
+			_ = os.Rename(backup, previous) // best effort; retain the unique backup if still locked
+		}
+	}
 	return nil
 }

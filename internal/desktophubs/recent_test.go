@@ -9,6 +9,49 @@ import (
 
 const home, a, b = "https://local.test:8443", "https://one.test", "https://two.test"
 
+func TestRecoverMissingBookmarkFromPair(t *testing.T) {
+	d := Load(home, nil)
+	d.Visit(a, []Hub{{a, "工作", "所有者"}})
+	d.RememberRoutes(a, b)
+	d.RememberRoutes(a, b)
+	d.RememberRoutes("http://bad.test", b+"#secret")
+	d = restart(d)
+	if d.Last != a || !slices.Equal(d.Choices(a, a, b, a), []Hub{{Origin: home}, {a, "工作", "所有者"}, {Origin: b}}) {
+		t.Fatal(d)
+	}
+}
+
+func TestManagementBookmarksPreserveSharedLogin(t *testing.T) {
+	d := Load(home, nil)
+	d.Visit(b, []Hub{{Origin: b, Role: "fanson"}})
+	d.Visit(home, []Hub{{b, "Mac mini", "所有者"}})
+	d.Visit(home, []Hub{{b, "团队", ""}})
+	if d.Hubs[1] != (Hub{b, "团队", "fanson"}) {
+		t.Fatal(d.Hubs)
+	}
+	d.Visit(b, []Hub{{Origin: b, Role: "所有者"}})
+	if d.Hubs[1].Role != "所有者" {
+		t.Fatal("could not change account after login", d.Hubs)
+	}
+}
+
+func TestChoicesPreserveSharedAndUnknownAccounts(t *testing.T) {
+	for _, role := range []string{"fanson", ""} {
+		d := Load(home, nil)
+		d.Visit(home, []Hub{{a, "工作", "所有者"}, {b, "Mac mini", role}})
+		d.Visit(b, []Hub{{b, "Mac mini", role}})
+		d = restart(d)
+		if d.SameAccount(a, b) || d.Startup(a) != b {
+			t.Fatal("member login must remain independently selectable", d)
+		}
+		for _, current := range []string{a, b, home} {
+			if rows := d.Choices(current, a, b, a); len(rows) != 3 || rows[2].Origin != b || rows[2].Role != role {
+				t.Fatal("shared or unknown account hidden by primary", rows)
+			}
+		}
+	}
+}
+
 func TestChoicesKeepOneRouteAndIndependentHubs(t *testing.T) {
 	d := Load(home, nil)
 	d.Visit(home, []Hub{{home, "工作", "所有者"}, {a, "另一台", "成员"}, {b, "外网", "所有者"}})

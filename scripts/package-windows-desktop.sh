@@ -57,6 +57,9 @@ Add or rename Hubs in Settings → Manage saved Hubs. Click the Hub name next to
 AgentTether or press Ctrl+Shift+H to switch. Restarting reopens the last Hub.
 If the page is unavailable, press Alt+Space and choose 切换到其他 Hub.
 If supplied, keep hub-cert.pem with hub-url.txt for the private Hub connection.
+If installation fails, download AgentTether-Upgrade.exe from Settings → Desktop,
+close all desktop windows, run it and select the original app. For a manual
+update, replace only the matching .exe. Keep hub-url.txt and hub-cert.pem.
 
 解压整个文件夹。普通 Intel 或 AMD 电脑双击 AgentTether.exe，ARM64 电脑双击
 AgentTether-arm64.exe。请让 hub-url.txt 和程序放在一起。
@@ -69,6 +72,8 @@ Hub 管理地址也可使用密码登录。公网手机入口使用手机扫码�
 hub-url.txt 中的启动地址始终排在首位。
 程序使用 Microsoft WebView2 Runtime 显示 Hub 界面。
 如果包中包含 hub-cert.pem，请和 hub-url.txt 一起保留以便连接内网 Hub。
+安装更新失败时，在「设置 → 桌面版」下载 AgentTether-Upgrade.exe。关闭所有桌面版
+窗口后运行修复工具，选择原程序。手动更新时只替换对应的 .exe，保留原地址和证书。
 EOF
 # UTF-8 with a BOM and CRLF keeps both languages readable in Windows editors.
 { printf '\357\273\277'; sed 's/$/\r/' "$stage/README.txt"; } > "$bundle/README.txt"

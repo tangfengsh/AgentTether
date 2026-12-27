@@ -52,7 +52,7 @@ Selecione os agentes, as Skills locais para enviar, as do Hub para baixar e as i
 
 Ao parear um celular ou computador, selecione o proprietário do Hub ou um membro já cadastrado. O código do proprietário concede acesso total e só deve ser usado nos dispositivos dele. Um novo código de membro substitui o convite pendente dessa pessoa. Confira o nome antes de confirmar. Em sessões de login, veja quem usa cada dispositivo e desconecte apenas o que desejar.
 
-Proprietários e membros podem trocar de Hub em **Configurações → Mudar para outro Hub**. No Windows, use **Gerenciar Hubs salvos** para adicionar ou renomear conexões. O primário e o reserva aparecem como uma entrada. No navegador, use nomes de host distintos para Hubs independentes. Atualize os dois nós e o Worker. No Hub primário, convide pessoas de confiança para todo o Hub ou para Workers específicos e configure projetos, tarefas, Git e Skills. O convite vale por dez minutos e permite um uso. Cada membro só precisa do cliente. Os logins e pareamentos existentes são mantidos.
+Proprietários e membros podem trocar de Hub em **Configurações → Mudar para outro Hub**. No Windows, use **Gerenciar Hubs salvos** para adicionar ou renomear conexões. O primário e o reserva aparecem juntos quando o pareamento é confirmado e usam a mesma conta. O proprietário e o membro compartilhado mantêm acessos separados. No navegador, use nomes de host distintos para Hubs independentes. Atualize os dois nós e o Worker. No Hub primário, convide pessoas de confiança para todo o Hub ou para Workers específicos e configure projetos, tarefas, Git e Skills. O convite vale por dez minutos e permite um uso. Cada membro só precisa do cliente. Os logins e pareamentos existentes são mantidos.
 
 Em um Hub pareado, alternar entre as conexões principal e reserva só muda o endereço. Ao mudar para outro Hub, você vê os computadores e as sessões desse Hub.
 
@@ -66,7 +66,7 @@ Cada tarefa usa uma cópia separada do Git. Por padrão, usa as credenciais do W
 
 Atualize o Hub, o Worker e o cliente juntos. Toque e segure uma sessão recente ou abra «⋯» para fixar, favoritar, definir um apelido, ocultar ou marcar como não lida neste dispositivo. Pesquise mensagens antigas, cite um trecho ou use `/` para escolher instruções globais, do projeto ou Skills do computador. A fila aceita até 30 instruções de texto que podem ser reordenadas, editadas ou combinadas. Inicie a fila e mantenha este Hub em primeiro plano. O envio avança após o sucesso do turno anterior e pausa com edição, falha ou confirmação incerta. Envie anexos diretamente.
 
-No iOS e Android, **Configurações → Sessões de vários Hubs** reúne sessões recentes e aprovações dos Hubs conectados. Cada par principal e reserva aparece uma vez. O navegador mantém um login por site. Você pode escolher categorias de notificações, silenciar sessões e consultar a última cota informada pelo Codex.
+No iOS e Android, **Configurações → Sessões de vários Hubs** reúne sessões recentes e aprovações dos Hubs conectados. Cada par principal e reserva aparece uma vez por conta. O navegador mantém um login por site. Você pode escolher categorias de notificações, silenciar sessões e consultar a última cota informada pelo Codex.
 
 O proprietário do Hub pode pesquisar arquivos por nome em projetos cadastrados que aceitam tarefas, abrir ou baixar textos e imagens compatíveis de até 1 MiB e mencionar caminhos com `@`. O terminal independente vem desativado. Ao ativá-lo, o proprietário recebe as permissões da conta do Worker no sistema, inclusive fora do projeto. A prévia usa Chromium ou Chrome e só permite GET no caminho local compartilhado. Você pode interagir com a página e adicionar uma captura anotada ao rascunho em PNG.
 
@@ -86,6 +86,8 @@ No Windows, clique no nome do Hub ao lado de AgentTether ou pressione **Ctrl+Shi
 Extraia `AgentTether-Windows-BUILD.zip` na pasta de sua preferência. Abra `AgentTether.exe` em computadores Intel ou AMD x64 e `AgentTether-arm64.exe` em computadores ARM64. Mantenha `hub-url.txt` ao lado do executável e informe nele o endereço HTTPS do Hub. Após entrar, selecione o nome do espaço no canto superior direito para alternar ou gerenciar espaços. Preserve `hub-url.txt` nas atualizações. [Como gerar o pacote (em inglês)](README.md#windows-desktop-console)
 
 O proprietário e os membros podem atualizar o cliente Windows em **Configurações → Aplicativo para desktop**. Se não houver um canal configurado, baixe o pacote do Hub, feche o aplicativo e substitua apenas o executável. Mantenha `hub-url.txt` e o certificado. [Publicação automática no Hub](README.md#rolling-beta)
+
+Se a instalação ou a reinicialização falhar, baixe a ferramenta de reparo em **Configurações → Aplicativo para desktop**. Feche todas as janelas do aplicativo, execute `AgentTether-Upgrade.exe` e selecione o programa original. Se a ferramenta estiver indisponível, extraia o ZIP e substitua apenas o executável correspondente. Mantenha `hub-url.txt` e o certificado, se houver.
 
 Em Settings → Pair the desktop app, selecione o endereço exibido no Windows, gere o link de uso único e copie-o. Se houver um endereço público, ele será selecionado por padrão. A senha só funciona no endereço de administração.
 

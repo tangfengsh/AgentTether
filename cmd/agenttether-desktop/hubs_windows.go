@@ -4,9 +4,11 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"agenttether/internal/desktophubs"
@@ -22,6 +24,7 @@ const sysShowHubs = 0x6100
 type hubSwitcher struct {
 	path               string
 	directory          desktophubs.Directory
+	verifiedPair       bool
 	rows               []hubRow
 	dpi                int32
 	titleFont, urlFont uintptr
@@ -36,16 +39,30 @@ func (w *hubWindow) initSwitcher() {
 		data, _ = os.ReadFile(filepath.Join(dir, "desktop-hubs.json"))
 	}
 	s.directory = desktophubs.Load(w.origin, data)
-	// Keep automatic failover for a paired primary and standby.
-	if last := s.directory.Startup(w.startOrigin); last != w.pair.Home && last != w.pair.Office {
-		w.startOrigin = last
-	}
+	w.startOrigin = s.startup(w.startOrigin, w.pair)
 	// Also reachable via Alt+Space when the last site cannot load.
 	menu, _, _ := user32.NewProc("GetSystemMenu").Call(w.hwnd, 0)
 	if menu != 0 {
 		caption, _ := windows.UTF16PtrFromString("切换到其他 Hub")
 		user32.NewProc("AppendMenuW").Call(menu, 0, sysShowHubs, uintptr(unsafe.Pointer(caption)))
 	}
+}
+
+func (s *hubSwitcher) startup(fallback string, p desktopPair) string {
+	last := s.directory.Startup(fallback)
+	if p.valid() {
+		s.directory.RememberRoutes(p.Home, p.Office)
+		client := &http.Client{Timeout: 1600 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		route, verified := p.launchOrigin(client)
+		s.verifiedPair = verified
+		// Preserve the previous account selection. A member on the other
+		// origin may have a completely different set of computers.
+		if s.directory.Last == "" || s.directory.Last == p.Management ||
+			((last == p.Home || last == p.Office) && s.directory.SameAccount(p.Home, p.Office)) {
+			last = route
+		}
+	}
+	return last
 }
 
 func (w *hubWindow) hubMessage(source string, data []byte) bool {
@@ -158,7 +175,8 @@ func (w *hubWindow) showHubs() {
 	defer func() { s.rows = nil }()
 	current := webOrigin(readCOMString(w.view, webviewGetSource))
 	dc, _, _ := user32.NewProc("GetDC").Call(w.hwnd)
-	for i, h := range s.directory.Choices(current, w.pair.Home, w.pair.Office, w.pair.Ready) {
+	p := s.displayPair(w.pair)
+	for i, h := range s.directory.Choices(current, p.Home, p.Office, p.Ready) {
 		title := h.Name
 		if title == "" {
 			title = strings.TrimPrefix(h.Origin, "https://")
@@ -167,9 +185,9 @@ func (w *hubWindow) showHubs() {
 			title += "  ·  " + h.Role
 		}
 		switch h.Origin {
-		case w.pair.Home:
+		case p.Home:
 			title += "  ·  主线路"
-		case w.pair.Office:
+		case p.Office:
 			title += "  ·  备用线路"
 		case w.origin:
 			title += "  ·  启动入口"
@@ -195,6 +213,13 @@ func (w *hubWindow) showHubs() {
 			s.save(w, nil)
 		}
 	}
+}
+
+func (s *hubSwitcher) displayPair(p desktopPair) desktopPair {
+	if s.verifiedPair && s.directory.SameAccount(p.Home, p.Office) {
+		return p
+	}
+	return desktopPair{}
 }
 
 // Win32 MEASUREITEMSTRUCT and DRAWITEMSTRUCT for owner-drawn menus.

@@ -12,8 +12,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const legacyDesktopVersion = "0.1.1"
-
 func repairDesktop() error {
 	const ok = 1
 	if repairMessage(repairText(
@@ -30,13 +28,16 @@ func repairDesktop() error {
 	if err != nil {
 		return err
 	}
-	if !original.Mode().IsRegular() {
+	// Resolve the file ID now. On Windows FileInfo may otherwise look up the
+	// ID by name only after the download, when the file may have changed.
+	if !original.Mode().IsRegular() || !os.SameFile(original, original) {
 		return errors.New(repairText("Select a regular AgentTether program file.", "请选择 AgentTether 的原始程序文件。"))
 	}
-	arch, err := legacyDesktopArch(target)
+	arch, current, err := desktopTarget(target)
 	if err != nil {
 		return err
 	}
+	fmt.Printf("AgentTether %s · %s\n", current, arch)
 	origin, pinned, err := desktopConnection(filepath.Dir(target), nil)
 	if err != nil {
 		return err
@@ -49,7 +50,7 @@ func repairDesktop() error {
 	lastStep := ""
 	result := fetchDesktopUpdate(desktopUpdateRequest{
 		origins: []string{pair.Home, pair.Office, origin}, management: origin, pinned: pinned,
-		current: legacyDesktopVersion, expected: desktopVersion, arch: arch, target: target, install: true, original: original,
+		current: current, expected: desktopVersion, arch: arch, target: target, install: true, original: original,
 		report: func(update desktopUpdate) {
 			if update.Step == "download" && update.Total > 0 {
 				fmt.Printf("\r%s %3d%%", repairText("Downloading update", "正在下载更新"), update.Received*100/update.Total)
@@ -59,8 +60,28 @@ func repairDesktop() error {
 			lastStep = update.Step
 		},
 	})
+	if result.Status == "current" {
+		repairMessage(repairText("This desktop app is already up to date.", "所选桌面程序已是最新版本。"), windows.MB_OK|windows.MB_ICONINFORMATION)
+		return nil
+	}
 	if result.Status != "restarting" {
-		return fmt.Errorf("%s\n%s", repairText("The desktop update could not be installed.", "桌面版更新未完成。"), repairStep(result.Step))
+		hint := repairStep(result.Step)
+		switch result.Reason {
+		case "denied":
+			hint = repairText("Windows denied access. Check that you can write to the program folder.", "Windows 拒绝了访问。请检查程序目录是否可写。")
+		case "locked", "busy":
+			hint = repairText("Close all AgentTether desktop windows and retry.", "请退出所有 AgentTether 桌面窗口后重试。")
+		case "changed":
+			hint = repairText("The program file changed. Select it again.", "程序文件已变更，请重新选择。")
+		case "disk":
+			hint = repairText("Free up disk space and retry.", "请清理磁盘空间后重试。")
+		case "restore":
+			hint = repairText("Keep the .previous backup and restore the app from the desktop ZIP.", "请保留 .previous 备份，用桌面版安装包恢复程序。")
+		}
+		if result.Code != 0 {
+			hint += fmt.Sprintf(" (Windows %d)", result.Code)
+		}
+		return fmt.Errorf("%s\n%s", repairText("The desktop update could not be installed.", "桌面版更新未完成。"), hint)
 	}
 	return nil
 }
@@ -132,33 +153,36 @@ func selectDesktopExecutable() (string, error) {
 	return "", nil
 }
 
-func legacyDesktopArch(path string) (string, error) {
-	invalid := errors.New(repairText("Select an original AgentTether v0.1.1 executable.", "请选择原来的 AgentTether v0.1.1 程序。"))
+func desktopTarget(path string) (arch, current string, err error) {
+	invalid := errors.New(repairText("Select the installed AgentTether desktop executable.", "请选择已安装的 AgentTether 桌面程序。"))
 	info, err := buildinfo.ReadFile(path)
 	if err != nil || !(info.Path == "agenttether/cmd/agenttether-desktop" ||
 		strings.HasPrefix(info.Path, "agenttether/dist/.windows-desktop.") && strings.HasSuffix(info.Path, "/launcher")) {
-		return "", invalid
+		return "", "", invalid
 	}
 	var handle windows.Handle
 	size, err := windows.GetFileVersionInfoSize(path, &handle)
 	if err != nil || size < 52 || size > 1024*1024 {
-		return "", invalid
+		return "", "", invalid
 	}
 	version := make([]byte, size)
 	buffer := unsafe.Pointer(&version[0])
 	if err := windows.GetFileVersionInfo(path, 0, size, buffer); err != nil {
-		return "", invalid
+		return "", "", invalid
 	}
 	var data *[13]uint32
 	var length uint32
 	if err := windows.VerQueryValue(buffer, `\`, unsafe.Pointer(&data), &length); err != nil || length < 52 ||
-		data == nil || data[0] != 0xFEEF04BD || data[2] != 1 || data[3] != 1<<16 {
-		return "", invalid
+		data == nil || data[0] != 0xFEEF04BD || data[3]&0xffff != 0 {
+		return "", "", invalid
 	}
+	// The package script writes major.minor.patch.0 into VS_FIXEDFILEINFO.
+	// Use the actual version, so a newer client can never be downgraded.
+	current = fmt.Sprintf("%d.%d.%d", data[2]>>16, data[2]&0xffff, data[3]>>16)
 	for _, setting := range info.Settings {
 		if setting.Key == "GOARCH" && (setting.Value == "amd64" || setting.Value == "arm64") {
-			return setting.Value, nil
+			return setting.Value, current, nil
 		}
 	}
-	return "", invalid
+	return "", "", invalid
 }

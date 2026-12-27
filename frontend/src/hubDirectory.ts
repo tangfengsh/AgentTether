@@ -13,9 +13,16 @@ export function directoryEntries(origin: string, profile: Profile, saved: SavedH
   const pair = trustedHubPair(profile.hubPair);
   const peer = pair && peerOrigin(pair, origin);
   const current = saved.find(h => profile.replyScope ? h.scope === profile.replyScope : h.origin === origin);
-  const routes = (h: SavedHub) => h.origin === origin || h.origin === peer;
-  const others = saved.filter(h => !routes(h) || (Platform.OS !== "web" && !!h.scope));
-  return hubList({ ...current, origin, scope: profile.replyScope, role: profile.member?.Name ?? "所有者" }, others);
+  const role = profile.member?.Name ?? "所有者";
+  const others = saved.filter((h) => {
+    if (h.origin === origin) return Platform.OS !== "web" && !!h.scope;
+    if (h.origin !== peer) return true;
+    // A standby address can also hold a separate shared login. Compare
+    // identity before folding the route, even in a desktop WebView.
+    if (h.scope) return h.scope !== profile.replyScope;
+    return !!h.role && h.role !== role;
+  });
+  return hubList({ ...current, origin, scope: profile.replyScope, role }, others);
 }
 
 const indexKey = "agenttether.hubs.v2";
@@ -48,9 +55,7 @@ export async function rememberHub(connection: Connection, profile: Profile) {
     const origin = connection.origin;
     // A second native invitation on the same server must not discard an
     // existing owner login. The two nodes of one login share a reply scope.
-    const i = items.findIndex(
-      (h) => h.scope === scope || (Platform.OS === "web" && (h.origin === origin || (pair && pair.id === h.pair))),
-    );
+    const i = items.findIndex((h) => h.scope === scope || (Platform.OS === "web" && h.origin === origin));
     const item = { ...items[i], origin, scope, pair: pair?.id, role: profile.member?.Name ?? "所有者" };
     if (Platform.OS !== "web" && connection.token) {
       if (!items.length && !profile.member) await migrateNotificationPreference(scope);

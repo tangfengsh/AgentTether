@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"time"
 
 	"agenttether/internal/protocol"
 )
@@ -68,10 +67,10 @@ func writeDesktopPreference(path string, data []byte) error {
 	return os.Rename(file.Name(), path)
 }
 
-func (p desktopPair) launchOrigin() string {
-	// Enter through the public standby once its cookie is installed. It can
-	// hand off to the primary, including when the primary has a fresh cookie jar.
-	client := http.Client{Timeout: 1600 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+// A remembered pair can outlive the deployment. Only collapse the menu when
+// both servers still confirm the same pair. Probe concurrently so an offline
+// endpoint adds at most one timeout. These requests carry no WebView cookies.
+func (p desktopPair) launchOrigin(client *http.Client) (string, bool) {
 	reachable := func(origin, node string) bool {
 		response, err := client.Get(origin + "/v1/app/hub-pair/status")
 		if err != nil {
@@ -82,11 +81,12 @@ func (p desktopPair) launchOrigin() string {
 		return response.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&status) == nil &&
 			status.ID == p.ID && status.Home == p.Home && status.Office == p.Office && status.Node == node
 	}
-	if p.Ready == p.Home && reachable(p.Home, protocol.HomeHub) {
-		return p.Home
+	home := make(chan bool, 1)
+	go func() { home <- reachable(p.Home, protocol.HomeHub) }()
+	officeOK := reachable(p.Office, protocol.OfficeHub)
+	homeOK := <-home
+	if officeOK && (!homeOK || p.Ready != p.Home) {
+		return p.Office, homeOK
 	}
-	if reachable(p.Office, protocol.OfficeHub) {
-		return p.Office
-	}
-	return p.Home
+	return p.Home, homeOK && officeOK
 }

@@ -224,6 +224,9 @@ func (w *hubWindow) rememberPair(args *comObject) {
 	message.Management = w.origin
 	message.Ready = w.pair.Ready
 	if message.Kind == "pair" && source == w.origin && message.desktopPair.valid() {
+		if message.desktopPair != w.pair {
+			w.switcher.verifiedPair = false
+		}
 		message.Ready = ""
 		w.pair = message.desktopPair
 	} else if message.Kind == "ready" && (source == w.pair.Home || source == w.pair.Office) && message.desktopPair == w.pair {

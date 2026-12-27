@@ -58,7 +58,9 @@ export function HubMenu({
       if (u.username || u.password || u.search || u.pathname !== "/" || (u.hash && !/^#pair=[\w-]{43}$/.test(u.hash)))
         throw Error("请使用 Hub 地址或邀请链接");
       if (sameHub) {
-        if (u.hash) return window.location.assign(target);
+        // A visible peer entry belongs to a separate saved login. Opening
+        // it must not trigger a route handoff for the current account.
+        if (u.hash || (origin === peer && entries.some(h => h.origin === origin))) return window.location.assign(target);
         return fail(label(origin === peer ? "这是当前 Hub 的另一条线路，请在设置中切换线路。" : "已连接这个 Hub。"));
       }
       if (u.hostname === window.location.hostname && origin !== window.location.origin) {

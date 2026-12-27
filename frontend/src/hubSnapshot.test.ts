@@ -7,7 +7,7 @@ type Fixture = typeof import("./hubSnapshot") & typeof import("./hubDirectory") 
 
 // Bundle the native client logic as shipped. Only device storage and network
 // I/O are substituted so this can run without a phone or production logins.
-async function nativeFixture(): Promise<Fixture> {
+async function nativeFixture(platform: "ios" | "web" = "ios"): Promise<Fixture> {
   const module = await build({
     stdin: {
       contents: 'export * from "./src/hubSnapshot"; export * from "./src/hubDirectory"; export * from "./src/feedRows";',
@@ -27,7 +27,7 @@ async function nativeFixture(): Promise<Fixture> {
           }));
           b.onLoad({ filter: /.*/, namespace: "device" }, () => ({
             contents: `
-        export const Platform={OS:"ios"};
+        export const Platform={OS:"${platform}"};
         const preferences=new Map();
         export const readClientPreference=async key=>preferences.get(key);
         export const writeClientPreference=async (key,value)=>preferences.set(key,value);
@@ -41,6 +41,21 @@ async function nativeFixture(): Promise<Fixture> {
   });
   return import("data:text/javascript;base64," + Buffer.from(module.outputFiles[0]!.contents).toString("base64"));
 }
+
+test("WebView keeps the other route's shared login when the owner returns", async () => {
+  const f = await nativeFixture("web");
+  const pair = { home: "https://home.test", office: "https://office.test", id: "p".repeat(43), node: "home" as const };
+  const owner = { replyScope: "a".repeat(43), hubPair: pair } as Profile;
+  const member = { replyScope: "b".repeat(43), member: { Name: "fanson" }, hubPair: { ...pair, node: "office" } } as Profile;
+  await f.rememberHub({ origin: pair.office }, member);
+  await f.rememberHub({ origin: pair.home }, owner);
+  const saved = await f.hubs();
+  assert.equal(saved.length, 2);
+  assert.deepEqual(f.directoryEntries(pair.home, owner, saved).map(h => h.role), ["所有者", "fanson"]);
+  assert.deepEqual(f.directoryEntries(pair.office, member, saved).map(h => h.role), ["fanson", "所有者"]);
+  assert.equal(f.directoryEntries(pair.home, owner, [{ origin: pair.office, scope: owner.replyScope }]).length, 1);
+  assert.equal(f.directoryEntries(pair.home, owner, [{ origin: pair.office }]).length, 1);
+});
 
 test("native Hub snapshots isolate login tokens, scope member requests and fail over within a pair", async (t) => {
   const f = await nativeFixture();

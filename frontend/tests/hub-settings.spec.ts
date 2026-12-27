@@ -13,19 +13,19 @@ const device = {
 };
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
-async function fixture(page: Page, node: "home" | "office" | "single") {
+async function fixture(page: Page, node: "home" | "office" | "single", shared = false) {
   const origin = node === "office" ? office : home;
   const peer = node === "office" ? home : office;
   const probes: string[] = [];
   const bots: { id: string; name: string }[] = [];
   const writes: string[] = [];
-  await page.addInitScript(({ origin, peer, independent, scope }) => {
+  await page.addInitScript(({ origin, peer, independent, scope, shared }) => {
     localStorage.setItem("agenttether.hubs.v2", JSON.stringify([
       { origin, scope, name: "工作 Hub", role: "所有者" },
-      { origin: peer, name: "旧的主备书签" },
+      shared ? { origin: peer, role: "fanson", scope: "m".repeat(43), name: "Mac mini" } : { origin: peer, name: "旧的主备书签" },
       { origin: independent, name: "家里的电脑", role: "共享成员" },
     ]));
-  }, { origin, peer, independent, scope });
+  }, { origin, peer, independent, scope, shared });
   await page.route("https://**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -102,6 +102,70 @@ for (const node of ["home", "office", "single"] as const) {
     }
   });
 }
+
+test("另一条线路保存的共享成员可以独立打开，不转交所有者登录", async ({ page }) => {
+  const { peer, writes } = await fixture(page, "home", true);
+  await button(page, "切换到其他 Hub").click();
+  const dialog = page.getByRole("dialog").last();
+  await expect(dialog.getByText("同一 Hub 的其他账号")).toBeVisible();
+  await expect(dialog.getByText("fanson", { exact: true })).toBeVisible();
+  await button(page, "切换账号").click();
+  await page.waitForURL(peer + "/");
+  expect(writes.filter(path => path.includes("hub-pair"))).toEqual([]);
+});
+
+test("旧桌面版安装失败后可以下载修复工具、手动更新或重试", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    window.AgentTetherDesktopVersion = "0.1.144";
+    const bridge = new EventTarget();
+    Reflect.set(bridge, "postMessage", ({ kind }: { kind: string }) => {
+      if (kind !== "desktop-update-state" && kind !== "desktop-install-update") return;
+      const detail = kind === "desktop-install-update" ? { reason: "locked", code: 32 } : {};
+      bridge.dispatchEvent(new MessageEvent("message", {
+        data: { kind: "desktop-update", latest: "0.1.148", status: "failed", step: "replace", ...detail },
+      }));
+    });
+    Reflect.set(window.chrome ??= {}, "webview", bridge);
+  });
+  const { origin } = await fixture(page, "single");
+  let available = false;
+  await page.route(origin + "/desktop-releases/**", route => {
+    const filename = new URL(route.request().url()).pathname.split("/").pop();
+    return available ? route.fulfill({ body: "fixture", contentType: "application/octet-stream",
+      headers: { "Content-Disposition": "attachment; filename=" + filename } }) : route.fulfill({ status: 404 });
+  });
+  await button(page, "桌面版").click();
+  await expect(page.getByText("桌面版更新在「安装更新」阶段失败")).toBeVisible();
+  await button(page, "下载修复工具").click();
+  await expect(page.getByText("这个 Hub 暂未提供自动更新修复工具。")).toBeVisible();
+  available = true;
+  for (const [action, filename] of [["下载修复工具", "AgentTether-Upgrade.exe"], ["下载桌面版安装包", "AgentTether-Windows.zip"]] as const) {
+    const file = page.waitForEvent("download");
+    await button(page, action).click();
+    expect((await file).suggestedFilename()).toBe(filename);
+  }
+  await expect(page.getByText(/保留 hub-url.txt 和证书/)).toBeVisible();
+  await button(page, "重试更新").click();
+  await expect(page.getByText(/程序文件正被占用。.*Windows 32/)).toBeVisible();
+  await expect(page.getByText(/AgentTether-Upgrade.exe/)).toBeVisible();
+  await expect(page.getByText(/保留 hub-url.txt 和证书/)).toHaveCount(0);
+  const dialog = page.getByRole("dialog").last();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ animations: "disabled", path: info.outputPath("desktop-repair.png") });
+});
+
+test("独立共享 Hub 无权查询客户端更新时仍可手动下载", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.AgentTetherDesktopVersion = "0.1.147";
+    Reflect.set(window.chrome ??= {}, "webview", Object.assign(new EventTarget(), { postMessage() {} }));
+  });
+  await fixture(page, "single");
+  await button(page, "桌面版").click();
+  await expect(page.getByText("暂时无法检查桌面版更新")).toBeVisible({ timeout: 9000 });
+  await expect(button(page, "下载桌面版安装包")).toBeVisible();
+  await expect(button(page, "安装并重启桌面版")).toHaveCount(0);
+});
 
 test("所有者在设置配置 Bot，派活直接进入管理且保留草稿", async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
